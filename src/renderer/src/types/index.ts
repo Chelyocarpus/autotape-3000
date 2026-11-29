@@ -1,7 +1,6 @@
 export type {
   MediaFormat,
   DuplicateAction,
-  TrimPreset,
   GsmtcTrack,
   UserSettings,
   SourceSessionOption,

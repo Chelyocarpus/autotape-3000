@@ -57,7 +57,7 @@ export function NowPlaying({ track }: NowPlayingProps) {
       {/* Status pill */}
       <span
         className={cn(
-          'inline-flex items-center gap-1 text-[10px] font-semibold tracking-widest uppercase px-2 py-0.5 rounded-full border',
+          'inline-flex items-center gap-1 text-[11px] font-semibold tracking-widest uppercase px-2 py-0.5 rounded-full border',
           track.isPlaying
             ? 'playing-pill'
             : 'bg-zinc-800/80 text-zinc-500 border-zinc-700/50'

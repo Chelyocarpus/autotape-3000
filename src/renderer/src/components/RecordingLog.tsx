@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   XCircle,
@@ -17,7 +17,26 @@ import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
+export type ThumbSize = 'small' | 'medium' | 'big'
+export const THUMB_SIZE_KEY = 'autotape-thumb-size'
+
+/** Unknown/missing stored values fall back to big, the default. */
+export function parseThumbSize(value: string | null): ThumbSize {
+  return value === 'small' || value === 'medium' ? value : 'big'
+}
+
+// Per-size look of the album-art thumbnail: the frame, the fallback/spinner icon, and
+// the row height estimate for the virtualizer (thumb + row padding + hairline; the real
+// height is measured, this only keeps scrollbar length and first paint close).
+const THUMB_SIZES: Record<ThumbSize, { box: string; icon: string; rowHeight: number }> = {
+  small: { box: 'w-6 h-6 rounded-sm', icon: 'w-3 h-3', rowHeight: 37 },
+  medium: { box: 'w-8 h-8 rounded', icon: 'w-4 h-4', rowHeight: 45 },
+  big: { box: 'w-10 h-10 rounded-md', icon: 'w-5 h-5', rowHeight: 53 }
+}
+
 interface RecordingLogProps {
+  /** Album-art thumbnail size. Defaults to big. */
+  thumbSize?: ThumbSize
   entries: RecordingEntry[]
   onTrimEntry: (entry: RecordingEntry) => void
   /** A just-stopped recording currently being encoded/written — shown as a pending row. */
@@ -49,13 +68,96 @@ function formatRecordedAt(ms: number): string {
   )
 }
 
+/**
+ * "Skipped" / "Error" label whose reason is reachable without a mouse. The reason used to live
+ * only in a hover tooltip on a non-focusable span, so keyboard users never saw it and screen
+ * readers got a bare "Skipped". Now the label takes focus (which opens the tooltip) and the
+ * reason is also in the text itself, visually hidden, for screen-reader browsing.
+ */
+function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label: string; reason: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          className={cn(
+            'text-[0.65625rem] font-semibold uppercase tracking-widest truncate max-w-full mr-[-0.1em] cursor-default rounded-sm',
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500',
+            tone === 'error' ? 'text-[var(--rec-500)]' : 'text-zinc-500'
+          )}
+        >
+          {label}
+          {reason && <span className="sr-only">: {reason}</span>}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="select-text">{reason || label}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** What a screen reader hears when a recording lands in the list. */
+function describeArrival(entry: RecordingEntry, trackNumber: number): string {
+  const name = entry.artist ? `${entry.title || 'Unknown'} by ${entry.artist}` : entry.title || 'Unknown'
+  if (entry.status === 'ok') return `Track ${trackNumber} saved: ${name}`
+  if (entry.status === 'skipped') return `Track ${trackNumber} skipped: ${name}${entry.error ? `. ${entry.error}` : ''}`
+  return `Track ${trackNumber} failed: ${name}${entry.error ? `. ${entry.error}` : ''}`
+}
+
 function StatusIcon({ status }: { status: RecordingEntry['status'] }) {
-  if (status === 'error') return <XCircle className="w-4 h-4 text-[var(--rec-500)] shrink-0" />
-  if (status === 'skipped') return <SkipForward className="w-4 h-4 text-zinc-500 shrink-0" />
+  if (status === 'error') return <XCircle className="w-3.5 h-3.5 text-[var(--rec-500)] shrink-0" />
+  if (status === 'skipped') return <SkipForward className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
   return null
 }
 
-function RecordingThumb({ entry }: { entry: RecordingEntry }) {
+// Back-of-a-CD-case tracklist: "01  Title — Artist ········ 3:45". One hairline-ruled
+// line per track, no card chrome, so the list reads as printed liner-note type.
+const TRACK_ROW_BASE =
+  'relative flex items-center gap-2 px-3 py-1.5 border-b border-zinc-700/30 overflow-hidden'
+
+function formatTrackNumber(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function TrackNumber({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <span
+      className={cn(
+        'w-7 shrink-0 text-right font-mono tabular-nums text-[11px] text-zinc-500 transition-colors',
+        className
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+function TrackTitle({ title, artist }: { title: string; artist: string }) {
+  return (
+    <p className="min-w-0 truncate leading-snug" title={artist ? `${title} — ${artist}` : title}>
+      <span className="text-[0.875rem] font-semibold text-zinc-200">{title}</span>
+      {artist && (
+        <>
+          <span className="text-[11px] text-zinc-500" aria-hidden="true"> — </span>
+          <span className="text-[11px] text-zinc-500">{artist}</span>
+        </>
+      )}
+    </p>
+  )
+}
+
+/** The dotted run between a track's name and its time, like a printed tracklist. */
+function Leader() {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex-1 min-w-3 h-0 translate-y-[3px] border-b border-dotted border-zinc-600/60"
+    />
+  )
+}
+
+// Big (40px) by default; small (24px) and medium (32px) are available in Settings for
+// a denser, more text-first tracklist.
+function RecordingThumb({ entry, iconClass }: { entry: RecordingEntry; iconClass: string }) {
   const [imageError, setImageError] = useState(false)
 
   useEffect(() => {
@@ -68,7 +170,7 @@ function RecordingThumb({ entry }: { entry: RecordingEntry }) {
   }, [entry.albumArtFile])
 
   if (!src || imageError) {
-    return <Music2 className="w-4 h-4 text-zinc-500" />
+    return <Music2 className={cn(iconClass, 'text-zinc-500')} />
   }
 
   return (
@@ -82,23 +184,18 @@ function RecordingThumb({ entry }: { entry: RecordingEntry }) {
   )
 }
 
-function FinalizingRow({ track }: { track: GsmtcTrack }) {
+function FinalizingRow({ track, thumbSize }: { track: GsmtcTrack; thumbSize: ThumbSize }) {
+  const thumb = THUMB_SIZES[thumbSize]
   return (
-    <div className="relative flex items-center gap-3 rounded-lg px-3 py-2.5 overflow-hidden bg-zinc-800/40 border border-amber-500/25">
-      <div className="absolute left-0 inset-y-1.5 w-0.5 rounded-full bg-amber-500/50" />
-
-      <div className="w-10 h-10 rounded-md overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40">
-        <Loader2 className="w-4 h-4 text-amber-400 animate-spin" />
+    <div data-track-row className={cn(TRACK_ROW_BASE, 'bg-zinc-800/30 border-b-amber-500/25')}>
+      <div className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-amber-500/50" />
+      <TrackNumber>··</TrackNumber>
+      <div className={cn(thumb.box, 'overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40')}>
+        <Loader2 className={cn(thumb.icon, 'text-amber-400 animate-spin')} />
       </div>
-
-      <div className="min-w-0 flex-1">
-        <p className="text-[0.875rem] font-semibold text-zinc-200 truncate leading-snug" title={track.title || 'Unknown'}>
-          {track.title || 'Unknown'}
-        </p>
-        <p className="text-[11px] text-zinc-500 truncate leading-snug mt-0.5" title={track.artist}>{track.artist}</p>
-      </div>
-
-      <span className="text-[11px] text-zinc-500 tracking-wide shrink-0">encoding…</span>
+      <TrackTitle title={track.title || 'Unknown'} artist={track.artist} />
+      <Leader />
+      <span className="text-[11px] text-zinc-500 tracking-wide shrink-0">Rewinding…</span>
     </div>
   )
 }
@@ -109,7 +206,7 @@ function EmptyState() {
       <div className="w-14 h-14 rounded-xl bg-zinc-800/60 flex items-center justify-center ring-1 ring-zinc-700/30">
         <svg
           viewBox="0 0 256 256"
-          className="w-7 h-7 text-zinc-600"
+          className="w-7 h-7 text-zinc-500"
           fill="currentColor"
           aria-hidden="true"
         >
@@ -117,8 +214,8 @@ function EmptyState() {
         </svg>
       </div>
       <div className="flex flex-col items-center gap-1 text-center">
-        <p className="text-[0.65625rem] font-semibold text-zinc-400 uppercase tracking-widest">No tracks yet</p>
-        <p className="text-[11px] text-zinc-600 max-w-40 leading-relaxed">Hit record to start building your collection.</p>
+        <p className="text-[0.65625rem] font-semibold text-zinc-400 uppercase tracking-widest">No tapes yet</p>
+        <p className="text-[11px] text-zinc-500 max-w-40 leading-relaxed">Press play on tape to start your first mixtape.</p>
       </div>
     </div>
   )
@@ -126,11 +223,16 @@ function EmptyState() {
 
 function RecordingRow({
   entry,
+  trackNumber,
+  thumbSize,
   onTrimEntry,
   isNew,
   filterMatchDelayMs
 }: {
   entry: RecordingEntry
+  /** 1-based position in recording order (oldest = 01). */
+  trackNumber: number
+  thumbSize: ThumbSize
   onTrimEntry: (entry: RecordingEntry) => void
   isNew: boolean
   /** Set only for a row that just started matching a search as the user typed —
@@ -142,8 +244,10 @@ function RecordingRow({
 }) {
   return (
     <div
+      data-track-row
       className={cn(
-        'relative flex items-center gap-3 rounded-lg px-3 py-2.5 bg-zinc-800/30 border border-zinc-700/30 hover:bg-zinc-800/55 hover:border-amber-500/30 transition-colors group overflow-hidden',
+        TRACK_ROW_BASE,
+        'hover:bg-zinc-800/45 hover:border-b-amber-500/30 transition-colors group',
         isNew && 'motion-safe:animate-[entry-in_550ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-[entry-in-reduced_400ms_ease-out]',
         !isNew && filterMatchDelayMs !== undefined &&
           'motion-safe:animate-[filter-match-in_260ms_cubic-bezier(0.16,1,0.3,1)_backwards] motion-reduce:animate-[filter-match-in-reduced_200ms_ease-out_backwards]'
@@ -155,72 +259,63 @@ function RecordingRow({
       }
     >
       {/* Left accent bar */}
-      <div className="absolute left-0 inset-y-1.5 w-0.5 rounded-full bg-transparent group-hover:bg-amber-500/50 transition-colors" />
+      <div className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-transparent group-hover:bg-amber-500/50 transition-colors" />
 
-      <div className="w-10 h-10 rounded-md overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40 group-hover:ring-amber-500/40 transition-all">
-        <RecordingThumb entry={entry} />
+      <TrackNumber className="group-hover:text-amber-400">{formatTrackNumber(trackNumber)}</TrackNumber>
+      <div className={cn(THUMB_SIZES[thumbSize].box, 'overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40 group-hover:ring-amber-500/40 transition-all')}>
+        <RecordingThumb entry={entry} iconClass={THUMB_SIZES[thumbSize].icon} />
       </div>
-
-      <div className="min-w-0 flex-1">
-        <p className="text-[0.875rem] font-semibold text-zinc-200 truncate leading-snug" title={entry.title || 'Unknown'}>
-          {entry.title || 'Unknown'}
-        </p>
-        <p className="text-[11px] text-zinc-500 truncate leading-snug mt-0.5" title={entry.artist}>{entry.artist}</p>
-      </div>
+      <TrackTitle title={entry.title || 'Unknown'} artist={entry.artist} />
+      <Leader />
 
       {/* Two groups, not one flat row: what happened (metadata) vs. what you can
           do about it (actions). 12px between the groups, 8px within each —
-          matching the project's group-vs-related-item spacing scale so the
-          gap itself signals the split, without adding a divider this small. */}
+          the gap itself signals the split, without adding a divider this small. */}
+      {/* Fixed-width, right-aligned columns (recorded-at | status/duration | actions)
+          so every row's time, duration and buttons line up regardless of which
+          pieces a row has — a skipped row or one without a file keeps its slots. */}
       <div className="flex items-center gap-3 shrink-0">
         <div className="flex items-center gap-2">
-          {entry.startedAt > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex items-center gap-1 text-[11px] text-zinc-600 whitespace-nowrap cursor-default">
-                  <Clock className="w-3 h-3 shrink-0" />
-                  {formatRecordedAt(entry.startedAt)}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top" className="select-text">
-                {new Date(entry.startedAt).toLocaleString()}
-              </TooltipContent>
-            </Tooltip>
-          )}
+          <div className="w-19 flex justify-end">
+            {entry.startedAt > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 whitespace-nowrap cursor-default">
+                    <Clock className="w-3 h-3 shrink-0" />
+                    {formatRecordedAt(entry.startedAt)}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="select-text">
+                  {new Date(entry.startedAt).toLocaleString()}
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+          {/* Wide enough for icon + label ("SKIPPED"), right-aligned so its text ends
+              on the same edge as a plain duration on the other rows. */}
+          <div className="w-24 flex items-center justify-end gap-1.5">
           <StatusIcon status={entry.status} />
           {entry.status === 'ok' && entry.durationSec > 0 && (
-            <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
+            <span className="text-[11px] text-zinc-400 font-mono tabular-nums">
               {formatDuration(entry.durationSec)}
             </span>
           )}
           {entry.status === 'skipped' && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="text-[0.65625rem] font-semibold uppercase tracking-widest text-zinc-500 truncate max-w-20 cursor-default">
-                  Skipped
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top" className="select-text">{entry.error || 'Skipped'}</TooltipContent>
-            </Tooltip>
+            <StatusLabel tone="skipped" label="Skipped" reason={entry.error ?? ''} />
           )}
           {entry.status === 'error' && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="text-[0.65625rem] font-semibold uppercase tracking-widest text-[var(--rec-500)] truncate max-w-20 cursor-default">
-                  Error
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top" className="select-text">{entry.error}</TooltipContent>
-            </Tooltip>
+            <StatusLabel tone="error" label="Error" reason={entry.error ?? ''} />
           )}
+          </div>
         </div>
 
+        <div className="w-14 flex items-center justify-end gap-2">
         {entry.filePath && (
-          <div className="flex items-center gap-2">
+          <>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
-                  className="p-1 rounded opacity-30 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-500 hover:text-amber-400 hover:bg-zinc-700/50"
+                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-400 hover:text-amber-400 hover:bg-zinc-700/50"
                   onClick={() => onTrimEntry(entry)}
                   aria-label="Trim recording"
                 >
@@ -232,7 +327,7 @@ function RecordingRow({
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
-                  className="p-1 rounded opacity-30 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-500 hover:text-zinc-300 hover:bg-zinc-700/50"
+                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-400 hover:text-zinc-300 hover:bg-zinc-700/50"
                   onClick={() => window.electronAPI.openPath(entry.filePath)}
                   aria-label="Open file location"
                 >
@@ -241,8 +336,9 @@ function RecordingRow({
               </TooltipTrigger>
               <TooltipContent side="top">Open file location</TooltipContent>
             </Tooltip>
-          </div>
+          </>
         )}
+        </div>
       </div>
     </div>
   )
@@ -252,11 +348,11 @@ function NoMatchesState({ query, onClear }: { query: string; onClear: () => void
   return (
     <div className="flex flex-col items-center justify-center gap-3 py-10">
       <div className="w-14 h-14 rounded-xl bg-zinc-800/60 flex items-center justify-center ring-1 ring-zinc-700/30">
-        <Search className="w-6 h-6 text-zinc-600" />
+        <Search className="w-6 h-6 text-zinc-500" />
       </div>
       <div className="flex flex-col items-center gap-1 text-center px-6">
         <p className="text-[0.65625rem] font-semibold text-zinc-400 uppercase tracking-widest">No matches</p>
-        <p className="text-[11px] text-zinc-600 max-w-52 leading-relaxed truncate">
+        <p className="text-[11px] text-zinc-500 max-w-52 leading-relaxed truncate">
           Nothing found for &ldquo;{query}&rdquo;
         </p>
       </div>
@@ -270,7 +366,10 @@ function NoMatchesState({ query, onClear }: { query: string; onClear: () => void
   )
 }
 
-export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: RecordingLogProps) {
+// memo: App re-renders every second while recording (the elapsed timer lives there). None of this
+// list's props change on those ticks, so skip re-rendering it — with 500 rows that was the bulk of
+// the per-second JavaScript (measured 6.5 ms/s vs 1.8 ms/s without a list).
+export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, finalizingTrack, thumbSize = 'big' }: RecordingLogProps) {
   const [query, setQuery] = useState('')
   const viewportRef = useRef<HTMLDivElement>(null)
 
@@ -281,13 +380,18 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
   // (search, virtualizer re-measure, etc.) or on the initial data load.
   const lastEntryIdRef = useRef<string | null>(entries.at(-1)?.id ?? null)
   const [justAddedId, setJustAddedId] = useState<string | null>(null)
+  // Screen-reader announcement for the same arrival. The region itself is always mounted (see the
+  // return below) — a live region that appears together with its first message is often not read.
+  const [announcement, setAnnouncement] = useState('')
 
   useEffect(() => {
-    const lastId = entries.at(-1)?.id ?? null
+    const last = entries.at(-1)
+    const lastId = last?.id ?? null
     const isNewArrival = lastId !== null && lastId !== lastEntryIdRef.current
     lastEntryIdRef.current = lastId
-    if (!isNewArrival) return
+    if (!isNewArrival || !last) return
 
+    setAnnouncement(describeArrival(last, entries.length))
     setJustAddedId(lastId)
     const t = setTimeout(() => setJustAddedId(null), 600)
     return () => clearTimeout(t)
@@ -311,6 +415,10 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
     () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
     []
   )
+
+  // Track numbers follow recording order (oldest = 01) even though the list
+  // shows newest first, so a number keeps identifying its track through searches.
+  const trackNumbers = useMemo(() => new Map(entries.map((e, i) => [e.id, i + 1])), [entries])
 
   const visibleEntries = useMemo(() => {
     const reversed = [...entries].reverse()
@@ -406,17 +514,29 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
   const rowVirtualizer = useVirtualizer({
     count: visibleEntries.length,
     getScrollElement: () => viewportRef.current,
-    estimateSize: () => 66,
+    estimateSize: () => THUMB_SIZES[thumbSize].rowHeight,
     overscan: 8,
     getItemKey: (index) => visibleEntries[index].id
   })
 
+  const liveRegion = (
+    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+      {announcement}
+    </div>
+  )
+
   if (entries.length === 0 && !finalizingTrack) {
-    return <EmptyState />
+    return (
+      <>
+        {liveRegion}
+        <EmptyState />
+      </>
+    )
   }
 
   return (
     <div className="flex flex-col h-full min-h-0">
+      {liveRegion}
       <div className="flex items-center gap-2 px-5 pb-2 shrink-0">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500" />
@@ -441,12 +561,12 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
           {query ? (
             <>
               {visibleEntries.length}
-              <span className="text-zinc-600"> / {entries.length}</span>
+              <span className="text-zinc-500"> / {entries.length}</span>
             </>
           ) : (
             <>
               {entries.length}{' '}
-              <span className="uppercase tracking-widest text-[0.65625rem] font-semibold text-zinc-600">
+              <span className="uppercase tracking-widest text-[0.65625rem] font-semibold text-zinc-500">
                 {entries.length === 1 ? 'recording' : 'recordings'}
               </span>
             </>
@@ -455,8 +575,8 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
       </div>
 
       <ScrollArea className="flex-1 min-h-0" viewportRef={viewportRef}>
-        <div className="flex flex-col gap-1 px-2 pt-1 pb-3">
-          {finalizingTrack && <FinalizingRow track={finalizingTrack} />}
+        <div className="flex flex-col px-2 pt-1 pb-3">
+          {finalizingTrack && <FinalizingRow track={finalizingTrack} thumbSize={thumbSize} />}
           {visibleEntries.length === 0 ? (
             // With no completed entries yet but a search wasn't the reason —
             // e.g. the very first recording is still finalizing — "no
@@ -464,13 +584,22 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
             // list is empty.
             query && <NoMatchesState query={query} onClear={() => setQuery('')} />
           ) : (
-            <div style={{ position: 'relative', height: rowVirtualizer.getTotalSize(), width: '100%' }}>
+            // Only the mounted window of rows exists in the DOM, so each item states its place in the
+            // full set — otherwise a screen reader would announce "list, 12 items" for a 500-row list.
+            <div
+              role="list"
+              aria-label="Recordings"
+              style={{ position: 'relative', height: rowVirtualizer.getTotalSize(), width: '100%' }}
+            >
               {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                 const entry = visibleEntries[virtualRow.index]
                 const isFilterMatch = justMatchedIds.has(entry.id)
                 return (
                   <div
                     key={entry.id}
+                    role="listitem"
+                    aria-posinset={virtualRow.index + 1}
+                    aria-setsize={visibleEntries.length}
                     data-index={virtualRow.index}
                     ref={rowVirtualizer.measureElement}
                     style={{
@@ -479,12 +608,13 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
                       left: 0,
                       width: '100%',
                       transform: `translateY(${virtualRow.start}px)`,
-                      transition: isRepositioning ? 'transform 300ms cubic-bezier(0.16,1,0.3,1)' : undefined,
-                      paddingBottom: 4
+                      transition: isRepositioning ? 'transform 300ms cubic-bezier(0.16,1,0.3,1)' : undefined
                     }}
                   >
                     <RecordingRow
                       entry={entry}
+                      trackNumber={trackNumbers.get(entry.id) ?? 0}
+                      thumbSize={thumbSize}
                       onTrimEntry={onTrimEntry}
                       isNew={entry.id === justAddedId}
                       filterMatchDelayMs={
@@ -502,4 +632,4 @@ export function RecordingLog({ entries, onTrimEntry, finalizingTrack }: Recordin
       </ScrollArea>
     </div>
   )
-}
+})

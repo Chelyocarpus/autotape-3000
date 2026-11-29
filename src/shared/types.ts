@@ -8,13 +8,6 @@
 export type MediaFormat = 'mp3' | 'wav'
 export type DuplicateAction = 'skip' | 'overwrite' | 'increment'
 
-export interface TrimPreset {
-  /** Extra seconds to trim from the start of the recorded file. */
-  startOffsetSec: number
-  /** Extra seconds to trim from the end of the recorded file. */
-  endOffsetSec: number
-}
-
 export interface GsmtcTrack {
   artist: string
   title: string
@@ -34,6 +27,11 @@ export interface UserSettings {
   duplicateAction: DuplicateAction
   sessionFilter: string
   minSaveSeconds: number
+  /**
+   * Folder pattern for saved files, relative to outputDir — e.g. "{artist}/{album}" or "{date}".
+   * Empty string = everything in outputDir itself. See shared/folderTemplate.ts.
+   */
+  folderTemplate: string
   /** Explicit path to the ffmpeg binary. Empty string = auto-detect. */
   ffmpegPath: string
 }

@@ -1,0 +1,80 @@
+import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
+import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
+import type { DuplicateAction, MediaFormat, UserSettings } from '../../shared/types'
+import { log } from './log'
+
+const FORMATS: readonly MediaFormat[] = ['mp3', 'wav']
+const DUPLICATE_ACTIONS: readonly DuplicateAction[] = ['skip', 'overwrite', 'increment']
+const MIN_BITRATE = 64
+const MAX_BITRATE = 320
+const MAX_MIN_SAVE_SECONDS = 3600
+const MAX_SHORT_STRING = 512
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/**
+ * Turn whatever the renderer sent for "save settings" into a valid UserSettings.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Untrusted input: the renderer's TypeScript types are erased at the IPC boundary, so a value can
+ *   be any type, any length, or a field can be missing. Every field is re-checked here, and only
+ *   the known fields are kept (extra keys are dropped, not written to disk).
+ * - Code execution via ffmpegPath: it's executed, so it must be empty (auto-detect) or a full path
+ *   to an .exe (see isValidFfmpegPath).
+ * - Garbage into the recorder: a NaN/negative/huge bitrate or minimum length, or a device id that
+ *   isn't one the app lists, would reach ffmpeg or the splitter; each is clamped or rejected.
+ * - One bad field must not lose the rest: an invalid field keeps its current stored value instead
+ *   of failing the whole save, and the rejected field names are returned (and logged) so the
+ *   caller can say so — never a silent success.
+ */
+export function sanitizeSettings(
+  input: unknown,
+  current: UserSettings
+): { settings: UserSettings; rejected: string[] } {
+  const src = isRecord(input) ? input : {}
+  const rejected: string[] = []
+  const out: UserSettings = { ...current }
+
+  function field<K extends keyof UserSettings>(key: K, parse: (v: unknown) => UserSettings[K] | undefined): void {
+    if (!(key in src)) return // not sent: keep what is stored (not a rejection)
+    const parsed = parse(src[key])
+    if (parsed === undefined) rejected.push(key)
+    else out[key] = parsed
+  }
+
+  const shortString = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.length <= MAX_SHORT_STRING ? v : undefined
+
+  field('outputDir', (v) => {
+    const s = typeof v === 'string' ? v.trim() : ''
+    return isAbsoluteWindowsPath(s) ? s : undefined
+  })
+  field('format', (v) => FORMATS.find((f) => f === v))
+  field('bitrate', (v) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.min(MAX_BITRATE, Math.max(MIN_BITRATE, Math.round(v)))
+      : undefined
+  )
+  field('deviceId', (v) => {
+    const s = shortString(v)
+    return s !== undefined && (s === 'default' || s.startsWith('dshow:audio=')) ? s : undefined
+  })
+  field('duplicateAction', (v) => DUPLICATE_ACTIONS.find((a) => a === v))
+  field('sessionFilter', shortString)
+  field('minSaveSeconds', (v) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? Math.min(MAX_MIN_SAVE_SECONDS, Math.max(0, Math.floor(v)))
+      : undefined
+  )
+  field('folderTemplate', (v) => (typeof v === 'string' && v.length <= MAX_TEMPLATE_LENGTH ? v : undefined))
+  field('ffmpegPath', (v) => {
+    const s = typeof v === 'string' ? v.trim() : undefined
+    if (s === undefined) return undefined
+    return s === '' || isValidFfmpegPath(s) ? s : undefined
+  })
+
+  if (rejected.length > 0) log(`[Settings] ignored invalid value(s) for: ${rejected.join(', ')}`)
+  return { settings: out, rejected }
+}

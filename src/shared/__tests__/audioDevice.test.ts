@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest'
+import { AUTO_DEVICE_ID, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../audioDevice'
+
+describe('isLoopbackDevice', () => {
+  it('recognises virtual cables and Stereo Mix, not microphones', () => {
+    expect(isLoopbackDevice('CABLE Output (VB-Audio Virtual Cable)')).toBe(true)
+    expect(isLoopbackDevice('Stereo Mix (Realtek(R) Audio)')).toBe(true)
+    expect(isLoopbackDevice('Microphone (Realtek(R) Audio)')).toBe(false)
+  })
+})
+
+describe('pickAutoDevice', () => {
+  const mic = { name: 'Microphone (Realtek)' }
+  const cable = { name: 'CABLE Output (VB-Audio Virtual Cable)' }
+  const mix = { name: 'Stereo Mix (Realtek)' }
+
+  it('prefers a loopback device over an earlier-listed microphone', () => {
+    expect(pickAutoDevice([mic, cable])).toBe(cable)
+  })
+
+  it('takes the first loopback device when there are several', () => {
+    expect(pickAutoDevice([mic, mix, cable])).toBe(mix)
+  })
+
+  it('falls back to the first device when none is a loopback device', () => {
+    expect(pickAutoDevice([mic, { name: 'Line In' }])).toBe(mic)
+  })
+
+  it('returns null when there are no devices', () => {
+    expect(pickAutoDevice([])).toBeNull()
+  })
+
+  it('keeps the settings id stable for configs saved before the rename', () => {
+    expect(AUTO_DEVICE_ID).toBe('default')
+  })
+})
+
+describe('parseDshowAudioNames', () => {
+  const output = [
+    '[dshow @ 0000] DirectShow video devices (some may be both video and audio devices)',
+    '[dshow @ 0000]  "Integrated Camera"',
+    '[dshow @ 0000]     Alternative name "@device_pnp_\\\\?\\usb#vid_04f2"',
+    '[dshow @ 0000] DirectShow audio devices',
+    '[dshow @ 0000]  "Microphone (Realtek(R) Audio)"',
+    '[dshow @ 0000]     Alternative name "@device_cm_{33D9A762}\\wave_{1}"',
+    '[dshow @ 0000]  "CABLE Output (VB-Audio Virtual Cable)"',
+    '[dshow @ 0000]  "CABLE Output (VB-Audio Virtual Cable)"',
+    '[dshow @ 0000]  "dummy"',
+    'dummy: Immediate exit requested'
+  ].join('\n')
+
+  it('lists audio devices only, once each, without alternative names or the placeholder', () => {
+    expect(parseDshowAudioNames(output)).toEqual([
+      'Microphone (Realtek(R) Audio)',
+      'CABLE Output (VB-Audio Virtual Cable)'
+    ])
+  })
+
+  it('returns an empty list for output with no devices', () => {
+    expect(parseDshowAudioNames('ffmpeg version x\nI/O error')).toEqual([])
+  })
+})

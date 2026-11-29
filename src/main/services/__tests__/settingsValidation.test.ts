@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../log', () => ({ log: vi.fn() }))
+
+import { sanitizeSettings } from '../settingsValidation'
+import type { UserSettings } from '../../../shared/types'
+
+const current: UserSettings = {
+  outputDir: 'C:\\Music\\Autotape 3000',
+  format: 'mp3',
+  bitrate: 320,
+  deviceId: 'default',
+  duplicateAction: 'increment',
+  sessionFilter: 'auto',
+  minSaveSeconds: 0,
+  folderTemplate: '',
+  ffmpegPath: ''
+}
+
+describe('sanitizeSettings', () => {
+  it('passes a valid full settings object through unchanged', () => {
+    const input: UserSettings = {
+      outputDir: 'D:\\Tapes',
+      format: 'wav',
+      bitrate: 192,
+      deviceId: 'dshow:audio=CABLE Output (VB-Audio Virtual Cable)',
+      duplicateAction: 'skip',
+      sessionFilter: 'Spotify.exe',
+      minSaveSeconds: 30,
+      folderTemplate: '{artist}/{album}',
+      ffmpegPath: 'C:\\Tools\\ffmpeg.exe'
+    }
+    const { settings, rejected } = sanitizeSettings(input, current)
+    expect(settings).toEqual(input)
+    expect(rejected).toEqual([])
+  })
+
+  it('keeps the stored value, and reports the field, when one value is invalid', () => {
+    const { settings, rejected } = sanitizeSettings({ ...current, bitrate: 128, ffmpegPath: 'calc.exe' }, current)
+    expect(settings.bitrate).toBe(128) // the valid change still lands
+    expect(settings.ffmpegPath).toBe('') // the invalid one does not
+    expect(rejected).toEqual(['ffmpegPath'])
+  })
+
+  it('only lets an .exe full path (or empty = auto-detect) through as ffmpegPath', () => {
+    const stored = { ...current, ffmpegPath: 'C:\\ok\\ffmpeg.exe' }
+    for (const p of ['ffmpeg', '.\\ffmpeg.exe', 'C:\\x\\run.bat', 'C:\\x\\ffmpeg.exe --evil', '\\\\?\\foo']) {
+      const { settings, rejected } = sanitizeSettings({ ...current, ffmpegPath: p }, stored)
+      expect(settings.ffmpegPath, p).toBe('C:\\ok\\ffmpeg.exe')
+      expect(rejected, p).toEqual(['ffmpegPath'])
+    }
+    expect(sanitizeSettings({ ...current, ffmpegPath: '  ' }, stored).settings.ffmpegPath).toBe('')
+  })
+
+  it('rejects a relative or empty output folder', () => {
+    for (const p of ['', 'Music', '..\\x', 'C:']) {
+      const { settings, rejected } = sanitizeSettings({ ...current, outputDir: p }, current)
+      expect(settings.outputDir, p).toBe(current.outputDir)
+      expect(rejected, p).toEqual(['outputDir'])
+    }
+  })
+
+  it('trims the output folder', () => {
+    expect(sanitizeSettings({ ...current, outputDir: '  D:\\Tapes  ' }, current).settings.outputDir).toBe('D:\\Tapes')
+  })
+
+  it('clamps the bitrate and the minimum save length to their limits', () => {
+    expect(sanitizeSettings({ ...current, bitrate: 1 }, current).settings.bitrate).toBe(64)
+    expect(sanitizeSettings({ ...current, bitrate: 9999 }, current).settings.bitrate).toBe(320)
+    expect(sanitizeSettings({ ...current, bitrate: 191.6 }, current).settings.bitrate).toBe(192)
+    expect(sanitizeSettings({ ...current, minSaveSeconds: -5 }, current).settings.minSaveSeconds).toBe(0)
+    expect(sanitizeSettings({ ...current, minSaveSeconds: 1e9 }, current).settings.minSaveSeconds).toBe(3600)
+    expect(sanitizeSettings({ ...current, minSaveSeconds: 4.9 }, current).settings.minSaveSeconds).toBe(4)
+  })
+
+  it('rejects NaN/Infinity numbers and wrong types without touching the stored value', () => {
+    const { settings, rejected } = sanitizeSettings(
+      { ...current, bitrate: NaN, minSaveSeconds: Infinity, format: 'flac', duplicateAction: 'delete', deviceId: 42 },
+      current
+    )
+    expect(settings).toEqual(current)
+    expect([...rejected].sort()).toEqual(['bitrate', 'deviceId', 'duplicateAction', 'format', 'minSaveSeconds'])
+  })
+
+  it('only accepts device ids the app can list', () => {
+    expect(sanitizeSettings({ ...current, deviceId: 'dshow:audio=Mic' }, current).settings.deviceId).toBe('dshow:audio=Mic')
+    expect(sanitizeSettings({ ...current, deviceId: 'video=Camera' }, current).settings.deviceId).toBe('default')
+    expect(sanitizeSettings({ ...current, deviceId: 'dshow:audio=' + 'x'.repeat(600) }, current).settings.deviceId).toBe('default')
+  })
+
+  it('bounds the folder template and session filter lengths', () => {
+    expect(sanitizeSettings({ ...current, folderTemplate: 'x'.repeat(201) }, current).rejected).toEqual(['folderTemplate'])
+    expect(sanitizeSettings({ ...current, sessionFilter: 'x'.repeat(513) }, current).rejected).toEqual(['sessionFilter'])
+  })
+
+  it('keeps stored values for fields that were not sent, and drops unknown keys', () => {
+    const { settings, rejected } = sanitizeSettings({ bitrate: 128, evil: 'x' }, current)
+    expect(settings).toEqual({ ...current, bitrate: 128 })
+    expect(settings).not.toHaveProperty('evil')
+    expect(rejected).toEqual([])
+  })
+
+  it('treats a non-object payload as "nothing sent"', () => {
+    for (const input of [null, undefined, 'x', 5, [1, 2]]) {
+      expect(sanitizeSettings(input, current)).toEqual({ settings: current, rejected: [] })
+    }
+  })
+})

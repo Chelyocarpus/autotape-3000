@@ -19,7 +19,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes
 - **ID3 metadata & album art**: tags each file with artist, title, album, and cover art; files stay untagged if the source doesn't expose that metadata
 - **MP3 and WAV output**: configurable format and bitrate (128–320 kbps)
-- **Audio trimming**: drag-to-select waveform editor with per-song and global presets; re-encodes in place
+- **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Session filter**: lock recording to a specific source or follow whichever app is active
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
@@ -49,7 +49,9 @@ A Windows desktop app that records system audio per track. It watches the Window
 
 ## Audio Device Setup
 
-Autotape 3000 records from a DirectShow audio input device. To isolate music from the rest of your system audio (notifications, calls, browser tabs, etc.), route only your music app through a virtual audio cable and point Autotape 3000 at that device.
+Autotape 3000 records from a DirectShow audio *input* device, so the device you pick has to carry your music. A microphone records the room, not your PC. There is no "default output" to record from. Use a virtual audio cable (or "Stereo Mix", if your sound driver offers it). A cable also isolates music from the rest of your system audio (notifications, calls, browser tabs, etc.) when you route only your music app through it.
+
+The **Automatic** choice (the default) uses a virtual cable or Stereo Mix if it finds one, otherwise the first device Windows lists, which may be a microphone. Its label in Settings shows which device it picked.
 
 **Recommended: [VB-Cable Virtual Audio Device](https://vb-audio.com/Cable/)** (free)
 
@@ -69,8 +71,6 @@ You can trim any recorded track after Autotape saves it. Open a track from the *
 ![Audio trimming editor](docs/screenshots/trim-editor.png)
 
 - **Drag to select** the region you want to keep on the waveform
-- **Per-song presets**: save a trim range for a specific track and reuse it on re-encode
-- **Global presets**: apply the same head/tail trim to every track (useful for consistent intros/outros)
 - Re-encodes the file in place and discards the original
 
 ---
@@ -81,14 +81,14 @@ All settings are in the **Settings** tab:
 
 | Setting | Default | Description |
 |---|---|---|
-| Output folder | `~/Music/Autotape 3000` | Where recordings are saved |
+| Output folder | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
 | Format | `mp3` | `mp3` or `wav` |
 | Bitrate | `320 kbps` | MP3 only |
-| Audio device | `default` | DirectShow capture device |
+| Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |
 | Session filter | `auto` | Lock to one source or follow active media |
 | Min save duration | `0 s` | Discard clips shorter than this |
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
-| ffmpeg binary | _(auto)_ | Leave blank to auto-detect |
+| ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
 
 ---
 

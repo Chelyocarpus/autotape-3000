@@ -1,26 +1,72 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Square, Play } from 'lucide-react'
 import { cn } from '../lib/utils'
 
-const IDLE_TAGLINES = [
-  'Drop the needle.',
-  'Ready to roll tape.',
-  'Cue the music.',
-] as const
+export type RecordStyle = 'vinyl' | 'cassette'
 
-const RECORDING_STATUSES = [
-  'Rolling tape',
-  'Capturing the groove',
-  'Laying down tracks',
-  'In the booth',
-] as const
+/** The slice of the now-playing track the idle caption reacts to. */
+export interface IdleTrack {
+  title: string
+  artist: string
+  isPlaying: boolean
+}
+
+/**
+ * What the caption under the record button says while idle: whether music is playing, paused or
+ * absent, and — while the pointer or keyboard focus is on the button (`hot`) — what pressing it
+ * will actually do. The song's name is deliberately not repeated here; Now Playing above already
+ * shows it.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Over-promising: recording starts from wherever the song already is, and with nothing playing
+ *   it only arms and waits, so the hints say "start taping" / "arm", never "tape this track".
+ * - Missing or blank metadata: a track with no title is treated as "no music".
+ */
+export function idleCaption(track: IdleTrack | undefined, hot: boolean): { status: string; detail: string } {
+  if (!track?.title?.trim()) {
+    return {
+      status: 'Waiting for music',
+      detail: hot ? 'Press to arm. Taping starts with the music' : 'Play something to get going'
+    }
+  }
+  if (track.isPlaying) {
+    return { status: 'Ready to roll', detail: hot ? 'Press to start taping' : '' }
+  }
+  return { status: 'Paused', detail: hot ? 'Taping starts when you hit play' : '' }
+}
+
+export const RECORD_STYLE_KEY = 'autotape-record-style'
+
+/** Unknown/missing stored values fall back to cassette, the default look. */
+export function parseRecordStyle(value: string | null): RecordStyle {
+  return value === 'vinyl' ? 'vinyl' : 'cassette'
+}
 
 interface RecordButtonProps {
+  /** Which artwork the button wears. Defaults to the cassette. */
+  recordStyle?: RecordStyle
   isRecording: boolean
   elapsed: number
   trackCount: number
+  /** What's playing now; the idle caption and the cassette's ready light follow it. */
+  track?: IdleTrack
   onStart: () => void
   onStop: () => void
+}
+
+/** Longest time the counter shows (99:59:59) — keeps a bad elapsed value from ever
+ *  producing an absurd number of digit cells. */
+const MAX_COUNTER_SEC = 99 * 3600 + 59 * 60 + 59
+
+/** Tape-counter time: minutes aren't zero-padded ("0:22", "12:05", "1:02:05"). */
+export function formatCounter(seconds: number): string {
+  const total = Math.min(MAX_COUNTER_SEC, Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0)))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, '0')
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${ss}`
+  return `${m}:${ss}`
 }
 
 function formatElapsed(seconds: number): string {
@@ -76,50 +122,399 @@ function VinylDisc({ isRecording }: { isRecording: boolean }) {
   )
 }
 
+// Vivid "on air" red for the cassette's LED — the one red on the cassette. Everything
+// else stays neutral/amber so red never floods the button.
+const LIVE_RED = '#ff4d4d'
+
+const REEL_SPOKES = [0, 60, 120, 180, 240, 300] as const
+
+// Palette: the app's warm shell, a cream label and reel window (so the tape reads on
+// dark themes), and brown magnetic tape. No red here on purpose — the LED is the
+// cassette's only red.
+const SHELL = '#5a4636'
+const SHELL_EDGE = '#a88a70'
+const LABEL_CREAM = '#efe6d2'
+// Inside of the reel eye (around the hubs and center window), like the dark plastic
+// in a real cassette's window.
+const EYE_DARK = '#120b09'
+const INK = '#3a2f22'
+const HUB_ORANGE = '#e8952a'
+// Magnetic tape: a warm mid-brown body with a darker wound-edge ring, so a pack is
+// readable against the cream window rather than just a dark blob.
+const TAPE_BROWN = '#7a4a2a'
+const TAPE_DARK = '#4a2c18'
+
+// The orange hub is as tall as the center window (18 units, outer radius 9). The tape
+// is only a thin rim around it — packs run r 9.4 → 11 — and is clipped to the eye, so
+// what shows is a slim dark band on each side of the hub whose thickness is the cue
+// for how much tape is on that reel.
+const HUB_R = 9
+const STRIP_X = 40.5
+const STRIP_W = 31
+const STRIP_Y = 18.5
+const STRIP_H = 15
+// The brown areas are big circles centered this far outside the strip's edges (the
+// reels), clipped to the strip — so each brown edge is a curve of a round tape pack, not
+// a straight line. 10 keeps even the smallest circle tall enough to cover the full strip.
+const STRIP_ARC_D = 10
+const REEL_CY = 26
+const REEL_LEFT_CX = 28
+const REEL_RIGHT_CX = 84
+const PACK_MAX_R = 11
+const PACK_MIN_R = 9.4
+// One full there-and-back sweep of the tape. A triangle wave (not a sawtooth) so the
+// packs trade size smoothly and never snap back to where they started.
+export const TAPE_SWEEP_SEC = 600
+
+/** 0 → 1 → 0 progress of the tape moving from the left pack to the right and back. */
+export function tapeProgress(elapsedSec: number): number {
+  const t = ((elapsedSec % TAPE_SWEEP_SEC) + TAPE_SWEEP_SEC) % TAPE_SWEEP_SEC
+  const half = TAPE_SWEEP_SEC / 2
+  return t < half ? t / half : (TAPE_SWEEP_SEC - t) / half
+}
+
+/** Pack radius for a given progress. Area is traded between the packs (r² sums to a
+ *  constant), like real tape: as one pack shrinks the other grows by the same length. */
+export function packRadii(progress: number): { left: number; right: number } {
+  const p = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0))
+  const max2 = PACK_MAX_R ** 2
+  const min2 = PACK_MIN_R ** 2
+  return {
+    left: Math.sqrt(max2 * (1 - p) + min2 * p),
+    right: Math.sqrt(min2 * (1 - p) + max2 * p)
+  }
+}
+
+// Share of the center strip's width each side's brown tape can take. A full reel
+// reaches the middle of the window (MAX, half the strip) and the other side is never
+// empty (MIN). MAX + MIN < 1, so the two brown edges can never overlap.
+const STRIP_SHARE_MIN = 0.08
+const STRIP_SHARE_MAX = 0.5
+
+/** How much of the center strip each side's brown tape covers. The left starts at the
+ *  max and the right at the min; they swap as the tape moves across, always summing to
+ *  the same total (tape is conserved). */
+export function stripShares(progress: number): { left: number; right: number } {
+  const p = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0))
+  const span = STRIP_SHARE_MAX - STRIP_SHARE_MIN
+  return { left: STRIP_SHARE_MIN + span * (1 - p), right: STRIP_SHARE_MIN + span * p }
+}
+
+// One drum of a mechanical counter. It always holds two stacked digits — the one that
+// was showing and the one now showing — rolled up by one cell whenever the value changes.
+// Dark drum, cream digits, fixed width: easy to read at a glance, and the roll is short.
+function CounterDigit({ value }: { value: number }) {
+  // "Adjusting state while rendering": the outgoing digit is captured in the same render
+  // that receives the new value, so there is never a frame showing the new digit early.
+  const [shown, setShown] = useState({ cur: value, prev: value, roll: 0 })
+  if (shown.cur !== value) setShown({ cur: value, prev: shown.cur, roll: shown.roll + 1 })
+
+  const cell = 'flex h-8 items-center justify-center'
+  return (
+    <span className="relative block h-8 w-6 overflow-hidden rounded-[3px] bg-[#17110d]">
+      <span
+        // key restarts the roll animation on every change
+        key={shown.roll}
+        className="absolute left-0 top-0 flex w-full flex-col motion-safe:animate-[digit-roll_260ms_cubic-bezier(0.3,0,0.2,1)] motion-reduce:animate-none"
+        style={{ translate: '0 -50%' }}
+      >
+        <span className={cell}>{shown.prev}</span>
+        <span className={cell}>{shown.cur}</span>
+      </span>
+      {/* Curved-drum shading: darker toward the top and bottom edges, lit in the middle */}
+      <span className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-white/[0.07] to-black/60" />
+    </span>
+  )
+}
+
+/** Mechanical tape counter. Visually rolling digits, but exposed to assistive tech as
+ *  one plain time string (not ten changing single characters). */
+function TapeCounter({ seconds }: { seconds: number }) {
+  const text = formatCounter(seconds)
+  const chars = text.split('')
+  return (
+    // Housing: the cassette shell's warm brown with a light edge, so the dark drums are
+    // framed and stand out on the near-black dark theme (bare drums melted into it).
+    <p className="mx-auto flex w-fit items-center rounded-md bg-[#5a4636] p-[3px] font-mono text-xl font-semibold tabular-nums text-[#f3e9d2] ring-1 ring-[#a88a70] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_0_rgba(0,0,0,0.4)]">
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true" className="flex items-center gap-px">
+        {chars.map((ch, i) =>
+          ch === ':' ? (
+            <span key={`c${chars.length - i}`} className="px-1 text-[#f3e9d2]/80">:</span>
+          ) : (
+            // Keyed from the right, so when "9:59" becomes "10:00" the existing drums
+            // keep their identity and only the new leading one appears.
+            <CounterDigit key={`d${chars.length - i}`} value={Number(ch)} />
+          )
+        )}
+      </span>
+    </p>
+  )
+}
+
+function CassetteReel({ cx, packR, isRecording }: { cx: number; packR: number; isRecording: boolean }) {
+  return (
+    <g
+      className={cn(
+        'transform-fill origin-center motion-reduce:animate-none',
+        isRecording && 'motion-safe:animate-[vinyl-spin_1.4s_linear_infinite]'
+      )}
+    >
+      {/* Magnetic tape pack — brown body, dark wound edge. Its radius is the
+          "how much tape is on this reel" cue. */}
+      <circle
+        cx={cx}
+        cy={REEL_CY}
+        r={packR}
+        fill={TAPE_BROWN}
+        stroke={TAPE_DARK}
+        strokeWidth="1.4"
+        // No transition on purpose: the radius moves well under a pixel per second, so a
+        // glide is invisible — but a 1 s transition restarted every second kept the whole
+        // window redrawing every screen refresh (measured as constant per-frame layout).
+        style={{ r: `${packR}px` }}
+      />
+      {/* Big orange-ringed hub, as tall as the center window. White disc, a light
+          center hole, and six drive teeth pointing in. */}
+      <circle cx={cx} cy={REEL_CY} r={HUB_R - 1} fill="#fbf7ee" stroke={HUB_ORANGE} strokeWidth="2" />
+      {REEL_SPOKES.map((deg) => (
+        <line
+          key={deg}
+          x1={cx}
+          y1={REEL_CY - 3.4}
+          x2={cx}
+          y2={REEL_CY - 5.6}
+          stroke={HUB_ORANGE}
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          transform={`rotate(${deg} ${cx} ${REEL_CY})`}
+        />
+      ))}
+      <circle cx={cx} cy={REEL_CY} r={3.4} fill={LABEL_CREAM} stroke={HUB_ORANGE} strokeWidth="0.8" />
+    </g>
+  )
+}
+
+function TapeCassette({
+  isRecording,
+  elapsed,
+  ready
+}: {
+  isRecording: boolean
+  elapsed: number
+  /** Music is playing and the deck is idle: the light turns amber, like a deck that hears a signal. */
+  ready: boolean
+}) {
+  // At rest the tape sits fully on the left reel (start of the side); while recording
+  // it moves across as time passes.
+  const progress = isRecording ? tapeProgress(elapsed) : 0
+  const shares = stripShares(progress)
+  const { left, right } = packRadii(progress)
+  const text = { fontFamily: "'Segoe UI Variable','Segoe UI',system-ui,sans-serif" }
+  return (
+    <svg
+      className="absolute inset-0 w-full h-full pointer-events-none"
+      viewBox="0 0 112 72"
+      fill="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <clipPath id="cassette-strip-clip">
+          <rect x={STRIP_X} y={STRIP_Y} width={STRIP_W} height={STRIP_H} rx="1" />
+        </clipPath>
+        {/* Keeps the tape packs inside the cream reel window */}
+        <clipPath id="cassette-reel-window">
+          <rect x="16.5" y="16.5" width="79" height="19" rx="9.5" />
+        </clipPath>
+      </defs>
+
+      {/* Shell — mid warm brown with a light edge, readable on dark and light cards */}
+      <rect x="1" y="1" width="110" height="70" rx="5" fill={SHELL} stroke={SHELL_EDGE} strokeWidth="1.5" />
+      {[[5, 5.5], [107, 5.5], [5, 66.5], [107, 66.5]].map(([x, y]) => (
+        <circle key={`${x}-${y}`} cx={x} cy={y} r="1.5" fill="#2a1b16" />
+      ))}
+
+      {/* Cream label: writing lines and two warm stripes (amber / yellow) */}
+      <rect x="7" y="5" width="98" height="42" rx="3" fill={LABEL_CREAM} />
+      <line x1="10" y1="9" x2="102" y2="9" stroke="#b9ad94" strokeWidth="0.5" />
+      <line x1="10" y1="12" x2="102" y2="12" stroke="#b9ad94" strokeWidth="0.5" />
+      <rect x="7" y="17" width="98" height="3" fill="var(--color-amber-500)" />
+      <rect x="7" y="20" width="98" height="3" fill="#f0c15a" />
+
+      {/* Reel "eye": dark rim around a cream window */}
+      <rect x="14" y="14" width="84" height="24" rx="12" fill={INK} />
+      <rect x="16.5" y="16.5" width="79" height="19" rx="9.5" fill={EYE_DARK} />
+
+      {/* Center tape window — sized like a real cassette's: about 40% of the eye's width
+          and nearly its full height, with the tape passing behind tick marks. */}
+      <rect x="39" y="17" width="34" height="18" rx="2" fill={INK} />
+      {/* Tape seen through the window: a grey middle, with brown tape building up from the
+          left edge (tape on the left reel) and the right edge (tape on the right reel) —
+          they trade sizes as the tape moves. Each is a round pack's edge, so it curves. */}
+      <rect x={STRIP_X} y="18.5" width={STRIP_W} height="15" rx="1" fill="#a5a39d" />
+      <g clipPath="url(#cassette-strip-clip)">
+        <circle
+          cx={STRIP_X - STRIP_ARC_D}
+          cy={REEL_CY}
+          fill="#8a5a3c"
+          style={{ r: `${STRIP_ARC_D + shares.left * STRIP_W}px` }}
+        />
+        <circle
+          cx={STRIP_X + STRIP_W + STRIP_ARC_D}
+          cy={REEL_CY}
+          fill="#8a5a3c"
+          style={{ r: `${STRIP_ARC_D + shares.right * STRIP_W}px` }}
+        />
+      </g>
+      <rect x="40.5" y="18.5" width="31" height="4" rx="1" fill="rgba(255,255,255,0.12)" />
+      {[47, 51.5, 56, 60.5, 65].map((x) => (
+        <line key={x} x1={x} y1="21.5" x2={x} y2="30.5" stroke={LABEL_CREAM} strokeWidth="0.7" opacity="0.9" />
+      ))}
+
+      <g clipPath="url(#cassette-reel-window)">
+        {/* Tape strand from the bottom of one pack to the bottom of the other */}
+        <line
+          x1={REEL_LEFT_CX}
+          y1={REEL_CY + left}
+          x2={REEL_RIGHT_CX}
+          y2={REEL_CY + right}
+          stroke={TAPE_BROWN}
+          strokeWidth="2"
+        />
+        <CassetteReel cx={REEL_LEFT_CX} packR={left} isRecording={isRecording} />
+        <CassetteReel cx={REEL_RIGHT_CX} packR={right} isRecording={isRecording} />
+      </g>
+
+      {/* Side / title / length — ink only, no red */}
+      <text x="10" y="45" fontSize="8" fontWeight="800" fill={INK} style={text}>A</text>
+      <text x="17" y="44.5" fontSize="3.2" fontWeight="700" fill={INK} style={text}>SIDE</text>
+      <text x="56" y="45" fontSize="6.4" fontWeight="800" fontStyle="italic" fill={INK} textAnchor="middle" style={text}>
+        STEREO
+      </text>
+      <text x="97" y="43" fontSize="7.5" fontWeight="800" fill={INK} textAnchor="middle" style={text}>60</text>
+      <text x="97" y="46.2" fontSize="2.6" fontWeight="700" fill={INK} textAnchor="middle" style={text}>2X30 MIN</text>
+
+      {/* Bottom trapezoid with capstan holes */}
+      <path d="M 20 71 L 27 50 L 85 50 L 92 71 Z" fill="#241611" stroke={SHELL_EDGE} strokeWidth="0.8" />
+      <circle cx="33" cy="60" r="2.4" fill={SHELL} />
+      <circle cx="79" cy="60" r="2.4" fill={SHELL} />
+      {/* "Live" LED: dark at rest, steady amber when music is playing and the deck is ready,
+          softly pulsing red while recording — the only red */}
+      <circle
+        cx="100"
+        cy="60"
+        r="2.4"
+        fill={isRecording ? LIVE_RED : ready ? HUB_ORANGE : '#2a1b16'}
+        className={cn(
+          'transition-[fill] duration-500',
+          isRecording && 'motion-safe:animate-[rec-blink_3.2s_ease-in-out_infinite]'
+        )}
+      />
+    </svg>
+  )
+}
+
 export function RecordButton({
+  recordStyle = 'cassette',
   isRecording,
   elapsed,
   trackCount,
+  track,
   onStart,
   onStop,
 }: RecordButtonProps) {
-  const [taglineIndex, setTaglineIndex] = useState(0)
-  const [statusIndex, setStatusIndex] = useState(0)
-
-  useEffect(() => {
-    if (isRecording) return
-    const id = setInterval(() => setTaglineIndex((i) => (i + 1) % IDLE_TAGLINES.length), 3500)
-    return () => clearInterval(id)
-  }, [isRecording])
-
-  useEffect(() => {
-    if (!isRecording) return
-    const id = setInterval(() => setStatusIndex((i) => (i + 1) % RECORDING_STATUSES.length), 4000)
-    return () => clearInterval(id)
-  }, [isRecording])
+  const isCassette = recordStyle === 'cassette'
+  // Pointer over the button, or keyboard focus on it: the caption then says what pressing does.
+  // Focus from a mouse click doesn't count (it would leave the hint stuck after a click).
+  const [pointerOver, setPointerOver] = useState(false)
+  const [keyboardFocus, setKeyboardFocus] = useState(false)
+  const caption = idleCaption(track, pointerOver || keyboardFocus)
+  const musicReady = Boolean(track?.title?.trim()) && track?.isPlaying === true
 
   return (
     <div className="record-button-stack flex flex-col items-center gap-5 pt-1">
-      {/* Vinyl record button */}
+      {/* Record button — vinyl disc or cassette, per the Settings choice */}
       <div className="flex items-center justify-center">
         <button
           className={cn(
-            'record-button-disc group relative w-28 h-28 rounded-full cursor-pointer',
+            'group relative cursor-pointer',
+            isCassette
+              ? 'record-button-cassette w-40 aspect-112/72 rounded-xl'
+              : 'record-button-disc w-28 h-28 rounded-full',
             'transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900',
             isRecording
-              ? 'focus-visible:ring-[var(--rec-500)] motion-safe:animate-[record-ring_1.8s_ease_infinite] motion-reduce:shadow-[0_0_0_4px_color-mix(in_srgb,var(--rec-500)_35%,transparent)]'
-              : 'focus-visible:ring-[var(--color-amber-500)] hover:scale-[1.08] hover:shadow-[0_0_40px_color-mix(in_srgb,var(--color-amber-500)_50%,transparent)] active:scale-[1.02]'
+              ? 'focus-visible:ring-[var(--rec-500)] motion-reduce:shadow-[0_0_0_4px_color-mix(in_srgb,var(--rec-500)_35%,transparent)]'
+              : cn(
+                  'focus-visible:ring-[var(--color-amber-500)]',
+                  isCassette
+                    // The sidebar clips to its own width and a hovered cassette nearly fills it, so a wide
+                    // glow was cut off at both sides and read as a hard-edged smudge. A small lift
+                    // (1.05, not 1.08) with a tight contact shadow under it, inset from the sides by the
+                    // negative spread, stays inside and matches the cassette's rectangular shape.
+                    ? 'hover:scale-[1.05] hover:shadow-[0_12px_14px_-10px_rgba(0,0,0,0.4)] active:scale-[1.01]'
+                    : 'hover:scale-[1.08] hover:shadow-[0_0_40px_color-mix(in_srgb,var(--color-amber-500)_50%,transparent)] active:scale-[1.02]'
+                )
           )}
           onClick={isRecording ? onStop : onStart}
+          onMouseEnter={() => setPointerOver(true)}
+          onMouseLeave={() => setPointerOver(false)}
+          onFocus={(e) => setKeyboardFocus(e.currentTarget.matches(':focus-visible'))}
+          onBlur={() => setKeyboardFocus(false)}
           aria-label={isRecording ? 'Stop recording' : 'Start recording'}
+          title={isRecording ? 'Click to stop recording' : 'Click to start recording'}
         >
-          <VinylDisc isRecording={isRecording} />
-          {/* Icon floats over center label — stop when recording, play when idle */}
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            {isRecording
-              ? <Square className="w-5 h-5 fill-white text-white drop-shadow" />
-              : <Play className="w-5 h-5 fill-white text-white drop-shadow translate-x-0.5 opacity-80 group-hover:opacity-100 transition-opacity duration-200" />
-            }
+          {/* Recording pulse. Its own layer, animated with transform/opacity only (see
+              record-halo in index.css); under reduced motion it's hidden and the button
+              itself shows a static ring instead. */}
+          {isRecording && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute inset-0 rounded-[inherit] will-change-[transform,opacity]',
+                'shadow-[0_0_0_2px_color-mix(in_srgb,var(--rec-500)_50%,transparent)]',
+                'motion-safe:animate-[record-halo_3.2s_ease-in-out_infinite] motion-reduce:hidden',
+                isCassette ? '[--halo-grow:1.07]' : '[--halo-grow:1.09]'
+              )}
+            />
+          )}
+          {isCassette ? <TapeCassette isRecording={isRecording} elapsed={elapsed} ready={musicReady} /> : <VinylDisc isRecording={isRecording} />}
+          {/* Icon floats over the center — stop when recording, play when idle.
+              On the cassette it becomes a deck key set into the bottom trapezoid,
+              clear of the reels; on the vinyl it sits on the center label. */}
+          <div
+            className={cn(
+              'absolute inset-0 flex items-center justify-center pointer-events-none',
+              isCassette && 'translate-y-[33%]'
+            )}
+          >
+            {isCassette ? (
+              <span
+                className={cn(
+                  'record-button-key flex items-center justify-center gap-1 w-14 h-5 rounded-[5px] bg-[#e8d8b8]',
+                  'text-[0.65625rem] font-bold uppercase tracking-wide leading-none text-[#241611]',
+                  'shadow-[0_2px_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
+                  'transition-[transform,background-color,box-shadow] duration-150',
+                  'group-hover:bg-[#f7ebd3] group-active:translate-y-0.5 group-active:shadow-[0_0_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
+                  // A soft pulse says "press me" — a few times, then it stops. It must NOT run
+                  // forever: an endless box-shadow animation forces a repaint on every screen
+                  // refresh and measured ~3.2 % CPU while the app sat idle (0.05 % without it).
+                  // It also stops on hover (you found it) and never runs under reduced motion;
+                  // the word on the key is the permanent cue.
+                  !isRecording && 'motion-safe:animate-[key-nudge_2.6s_ease-in-out_3] group-hover:animate-none'
+                )}
+              >
+                {isRecording
+                  ? <Square className="w-2.5 h-2.5 fill-[#241611] text-[#241611]" />
+                  : <Play className="w-3 h-3 fill-[#241611] text-[#241611]" />
+                }
+                {/* aria-hidden: the button's own aria-label already names the action */}
+                <span aria-hidden="true">{isRecording ? 'Stop' : 'Start'}</span>
+              </span>
+            ) : isRecording ? (
+              <Square className="w-5 h-5 fill-white text-white drop-shadow" />
+            ) : (
+              <Play className="w-5 h-5 fill-white text-white drop-shadow translate-x-0.5 opacity-80 group-hover:opacity-100 transition-opacity duration-200" />
+            )}
           </div>
         </button>
       </div>
@@ -128,21 +523,39 @@ export function RecordButton({
       <div className="text-center">
         {isRecording ? (
           <>
-            <p className="text-2xl font-mono font-light text-zinc-100 tabular-nums tracking-wider">
-              {formatElapsed(elapsed)}
-            </p>
+            {isCassette ? (
+              <TapeCounter seconds={elapsed} />
+            ) : (
+              <p className="text-2xl font-mono font-light text-zinc-100 tabular-nums tracking-wider">
+                {formatElapsed(elapsed)}
+              </p>
+            )}
             <p className="text-[11px] text-[var(--rec-500)]/90 mt-1 flex items-center gap-1.5 justify-center uppercase tracking-widest">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--rec-500)] animate-pulse inline-block" />
-              {RECORDING_STATUSES[statusIndex]}
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--rec-500)] motion-safe:animate-[rec-blink_3.2s_ease-in-out_infinite] inline-block" />
+              Recording
             </p>
           </>
         ) : (
           <>
-            <p className="text-xs font-semibold text-zinc-400 uppercase tracking-widest">
-              Click to record
+            {/* The status line is the live region (read out when music starts/stops); the detail
+                line below it is only the hover hint (or the "play something" nudge), so it isn't
+                announced as you move the pointer around. The span is keyed so each change fades
+                in. The detail line keeps its height when empty so the layout doesn't jump. */}
+            <p
+              role="status"
+              className={cn(
+                'text-xs font-semibold uppercase tracking-widest transition-colors duration-300',
+                musicReady ? 'text-[var(--color-amber-400)]' : 'text-zinc-400'
+              )}
+            >
+              <span key={caption.status} className="inline-block motion-safe:animate-[on-air-in_0.18s_ease_forwards]">
+                {caption.status}
+              </span>
             </p>
-            <p className="text-[10px] text-zinc-500 mt-0.5 uppercase tracking-widest">
-              {IDLE_TAGLINES[taglineIndex]}
+            <p className="mt-0.5 min-h-4 text-[11px] text-zinc-500 uppercase tracking-widest">
+              <span key={caption.detail} className="inline-block motion-safe:animate-[on-air-in_0.18s_ease_forwards]">
+                {caption.detail}
+              </span>
             </p>
           </>
         )}

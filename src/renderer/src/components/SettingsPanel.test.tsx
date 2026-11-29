@@ -1,5 +1,7 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { render, screen, fireEvent } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { prefetchSettings, resetSettingsCache } from '../hooks/useIpc'
+import type { UserSettings } from '../types'
 import { SettingsPanel } from './SettingsPanel'
 import { TooltipProvider } from './ui/tooltip'
 
@@ -15,14 +17,40 @@ function renderPanel() {
 }
 
 describe('SettingsPanel', () => {
-  it('shows a loading state before settings resolve, then renders the form', async () => {
+  beforeEach(() => resetSettingsCache())
+
+  it('never shows "Loading settings…" — an empty placeholder until they arrive, then the form', async () => {
     renderPanel()
-    expect(screen.getByText(/loading settings/i)).toBeInTheDocument()
+    // The old text-bearing loading state is gone entirely.
+    expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument()
 
     expect(await screen.findByText('Output Folder')).toBeInTheDocument()
     expect(screen.getByText('Format')).toBeInTheDocument()
-    expect(screen.getByText('Audio Device (WASAPI)')).toBeInTheDocument()
+    expect(screen.getByText('Audio Device')).toBeInTheDocument()
     expect(screen.getByText('ffmpeg Binary')).toBeInTheDocument()
+  })
+
+  it('renders the form on the very first render when settings were prefetched (revisiting the tab)', async () => {
+    await prefetchSettings()
+    renderPanel()
+    // No await: with a warm cache the form is there synchronously, so there is nothing to flash.
+    expect(screen.getByText('Output Folder')).toBeInTheDocument()
+    expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument()
+  })
+
+  it('says so and offers a retry when settings cannot be read, instead of waiting forever', async () => {
+    window.electronAPI.getSettings = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('ipc down'))
+      .mockResolvedValue({
+        outputDir: 'C:\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+      })
+    renderPanel()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t load your settings/i)
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(await screen.findByText('Output Folder')).toBeInTheDocument()
   })
 
   it('shows the bitrate selector only for mp3 (the default format)', async () => {
@@ -37,5 +65,82 @@ describe('SettingsPanel', () => {
 
     const headingNames = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)
     expect(headingNames).toEqual(['Output', 'Source', 'Behavior', 'Advanced'])
+  })
+
+  describe('values the app will not accept', () => {
+    const settingsWith = (patch: Partial<UserSettings>): UserSettings => ({
+      outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', ...patch
+    })
+
+    it('shows no warning for a full output folder and an empty or full .exe ffmpeg path', async () => {
+      window.electronAPI.getSettings = vi.fn(() =>
+        Promise.resolve(settingsWith({ ffmpegPath: 'C:\\Tools\\ffmpeg.exe' }))
+      )
+      renderPanel()
+      await screen.findByText('Output Folder')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('says a relative output folder is not saved', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith({ outputDir: 'Music' })))
+      renderPanel()
+      expect(await screen.findByRole('alert')).toHaveTextContent(/not saved.*full path/i)
+    })
+
+    it('says an ffmpeg path that is not a full .exe path is not saved', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith({ ffmpegPath: 'ffmpeg' })))
+      renderPanel()
+      expect(await screen.findByRole('alert')).toHaveTextContent(/not saved.*ffmpeg\.exe/i)
+    })
+  })
+
+  describe('Save Into Folders', () => {
+    const settingsWith = (folderTemplate: string): UserSettings => ({
+      outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: ''
+    })
+
+    it('defaults to one folder, with a preview showing the plain file path', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith('')))
+      renderPanel()
+      expect(await screen.findByText('Save Into Folders')).toBeInTheDocument()
+      expect(screen.getByText('One folder (no subfolders)')).toBeInTheDocument()
+      expect(screen.getByText('D:\\Music\\Daft Punk - One More Time.mp3')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Folder pattern')).not.toBeInTheDocument()
+    })
+
+    it('shows the chosen preset and a preview with the folders in it', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith('{artist}/{album}')))
+      renderPanel()
+      expect(await screen.findByText('By artist, then album')).toBeInTheDocument()
+      expect(screen.getByText('D:\\Music\\Daft Punk\\Discovery\\Daft Punk - One More Time.mp3')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Folder pattern')).not.toBeInTheDocument()
+    })
+
+    it('a pattern that matches no preset opens in custom mode with its text editable and previewed', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith('{artist} ({year})')))
+      renderPanel()
+      const field = (await screen.findByLabelText('Folder pattern')) as HTMLInputElement
+      expect(field.value).toBe('{artist} ({year})')
+      expect(screen.getByText('Custom pattern…')).toBeInTheDocument()
+      expect(screen.getByText(new RegExp(`Daft Punk \\(${new Date().getFullYear()}\\)`))).toBeInTheDocument()
+    })
+
+    it('editing the custom pattern saves it', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const save = vi.fn(() => Promise.resolve())
+        window.electronAPI.saveSettings = save
+        window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith('{artist} ({year})')))
+        renderPanel()
+        const field = await screen.findByLabelText('Folder pattern')
+        fireEvent.change(field, { target: { value: '{date}/{artist}' } })
+        await vi.advanceTimersByTimeAsync(1000) // the panel debounces saves
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({ folderTemplate: '{date}/{artist}' }))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

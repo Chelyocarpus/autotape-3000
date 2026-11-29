@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { resetSettingsCache } from '../hooks/useIpc'
 import { OnboardingWizard } from './OnboardingWizard'
 
 describe('OnboardingWizard', () => {
@@ -50,5 +51,58 @@ describe('OnboardingWizard', () => {
 
     fireEvent.keyDown(closeButton, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(getStarted)
+  })
+})
+
+describe('OnboardingWizard device step', () => {
+  async function openDeviceStep(devices: { id: string; name: string }[]) {
+    vi.spyOn(window.electronAPI, 'getAudioDevices').mockResolvedValue(devices)
+    render(<OnboardingWizard onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }))
+    await screen.findByRole('heading', { name: 'Audio Capture Device' })
+  }
+
+  it('does not claim a default output device works for most setups', async () => {
+    await openDeviceStep([{ id: 'default', name: 'Automatic: Microphone (Realtek) (no virtual cable found)' }])
+    expect(screen.queryByText(/default audio output/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/a microphone won't work/i)).toBeInTheDocument()
+  })
+
+  it('still warns that no virtual cable was found when only the Automatic entry names one', async () => {
+    // Automatic's label can mention Stereo Mix, but if no real loopback device is listed
+    // the user still needs to be told.
+    await openDeviceStep([
+      { id: 'default', name: 'Automatic: Stereo Mix (Realtek)' },
+      { id: 'dshow:audio=Microphone', name: 'Microphone (Realtek)' }
+    ])
+    expect(await screen.findByText(/no virtual audio cable detected/i)).toBeInTheDocument()
+  })
+})
+
+describe('OnboardingWizard save location step', () => {
+  async function openOutputStep(outputDir: string) {
+    resetSettingsCache() // settings are cached app-wide; don't inherit another test's
+    vi.spyOn(window.electronAPI, 'getSettings').mockResolvedValue({
+      outputDir, format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+    })
+    vi.spyOn(window.electronAPI, 'getAudioDevices').mockResolvedValue([{ id: 'default', name: 'Automatic' }])
+    render(<OnboardingWizard onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }))
+    await screen.findByRole('heading', { name: 'Audio Capture Device' })
+    fireEvent.click(await screen.findByRole('button', { name: /^continue/i }))
+    await screen.findByRole('heading', { name: 'Save Location' })
+  }
+
+  it('lets setup finish with a full path', async () => {
+    await openOutputStep('D:\\Tapes')
+    expect(screen.getByRole('button', { name: /finish setup/i })).toBeEnabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('blocks finishing with a relative path, and says why', async () => {
+    await openOutputStep('Music')
+    expect(screen.getByRole('button', { name: /finish setup/i })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(/full path/i)
   })
 })

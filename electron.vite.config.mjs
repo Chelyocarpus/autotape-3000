@@ -31,6 +31,12 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
+    build: {
+      // electron-vite's renderer preset defaults to minify: false, which shipped a
+      // ~1.2 MB readable bundle. Minifying is safe here (no reliance on function names)
+      // and shrinks what V8 has to read and parse on every launch.
+      minify: 'esbuild'
+    },
     plugins: [react(), tailwindcss()]
   }
 })
