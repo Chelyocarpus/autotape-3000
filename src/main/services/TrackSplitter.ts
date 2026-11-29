@@ -4,9 +4,8 @@ import { powerSaveBlocker } from 'electron'
 import type { GsmtcService, GsmtcTrack } from './GsmtcService'
 import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
-import { resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
+import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { writeId3Tags } from './MetadataTagger'
-import { getTrimPreset } from './TrimPresetsStore'
 import { log } from './log'
 import type { RecordingEntry } from '../../shared/types'
 
@@ -20,6 +19,8 @@ export interface TrackSplitterSettings {
   duplicateAction: DuplicateAction
   sessionFilter: string
   minSaveSeconds: number
+  /** Subfolders to save into under outputDir (e.g. "{artist}/{album}"); empty = none. */
+  folderTemplate?: string
 }
 
 export declare interface TrackSplitter {
@@ -223,10 +224,10 @@ export class TrackSplitter extends EventEmitter {
     }
 
     // Stop and finalize the outgoing recorder in the background.
-    // Use graceful stop (not fast) so ffmpeg has time to flush its WASAPI capture
+    // Use graceful stop (not fast) so ffmpeg has time to flush its DirectShow capture
     // buffer before closing the file — prevents the tail of the song being cut off.
     // Since the new recording is already running via the warm recorder, both
-    // ffmpeg processes can safely overlap on WASAPI loopback simultaneously.
+    // ffmpeg processes can safely overlap on the same DirectShow device simultaneously.
     // Back-calculate the true audio switch moment: if GSMTC fires with positionMs=200,
     // the new song's audio was already playing for 200ms before we received the event.
     // Subtract that offset so the outgoing recording is cut at the real crossover point,
@@ -306,6 +307,9 @@ export class TrackSplitter extends EventEmitter {
       outputDir: this._settings.outputDir,
       artist: track.artist,
       title: track.title,
+      album: track.album,
+      recordedAt: Date.now(),
+      folderTemplate: this._settings.folderTemplate,
       format: this._settings.format,
       duplicateAction: this._settings.duplicateAction,
       reservedPaths: this._reservedOutputPaths
@@ -380,6 +384,9 @@ export class TrackSplitter extends EventEmitter {
         outputDir: settings.outputDir,
         artist: track.artist,
         title: track.title,
+        album: track.album,
+        recordedAt: this._recordingStartedAt || Date.now(),
+        folderTemplate: settings.folderTemplate,
         format: settings.format,
         duplicateAction: settings.duplicateAction,
         reservedPaths: this._reservedOutputPaths
@@ -653,7 +660,7 @@ export class TrackSplitter extends EventEmitter {
   /**
    * Robustness / pitfalls guarded against:
    * - The minSaveSeconds check compares against `maxDurationSec` (the
-   *   unrounded, trim-preset-adjusted precise duration), never the rounded
+   *   unrounded precise duration), never the rounded
    *   `durationSec`. Rounding before comparing lets a recording that's
    *   actually shorter than the minimum (e.g. 4.501s against a 5s minimum)
    *   round up and slip past the check.
@@ -669,20 +676,7 @@ export class TrackSplitter extends EventEmitter {
     maxDurationSec?: number
   }): Promise<void> {
     const { settings, track, startedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
-    let { trimSec = 0, maxDurationSec } = args
-
-    // Apply any saved trim preset for this song identity.
-    const preset = getTrimPreset(track.artist, track.title)
-    if (preset) {
-      trimSec = trimSec + preset.startOffsetSec
-      if (maxDurationSec !== undefined) {
-        maxDurationSec = Math.max(
-          0,
-          maxDurationSec - preset.startOffsetSec - preset.endOffsetSec
-        )
-      }
-      log(`[Splitter] _finalize: applying preset start+${preset.startOffsetSec.toFixed(3)}s end+${preset.endOffsetSec.toFixed(3)}s for "${track.title}"`)
-    }
+    const { trimSec = 0, maxDurationSec } = args
 
       log(`[Splitter] _finalize: "${track.title}" durationSec=${durationSec} minSave=${settings.minSaveSeconds} hasTitle=${!!track.title}`)
 
@@ -734,6 +728,11 @@ export class TrackSplitter extends EventEmitter {
         outputDir: settings.outputDir,
         artist: track.artist,
         title: track.title,
+        album: track.album,
+        // The recording's own start time, so the date folder is the same one the
+        // earlier duplicate checks looked in even if the track ran past midnight.
+        recordedAt: startedAt || Date.now(),
+        folderTemplate: settings.folderTemplate,
         format: settings.format,
         duplicateAction: settings.duplicateAction,
         reservedPaths: this._reservedOutputPaths
@@ -769,6 +768,29 @@ export class TrackSplitter extends EventEmitter {
       // candidate and clobbering each other instead of getting distinct names).
       this._reservedOutputPaths.add(outputPath)
       try {
+        // Subfolders are only created now, once the recording is certain to be saved — not
+        // when the path was first worked out, which would leave empty folders behind for
+        // recordings that are then skipped or discarded.
+        try {
+          ensureParentDir(outputPath)
+        } catch (dirErr) {
+          const message = dirErr instanceof Error ? dirErr.message : String(dirErr)
+          log(`[Splitter] _finalize: could not create folder for "${track.title}" — ${message}`)
+          try { unlinkSync(tmpWav) } catch { /* ignore */ }
+          this.emit('recordingFinished', {
+            id: `${Date.now()}`,
+            artist: track.artist,
+            title: track.title,
+            filePath: '',
+            albumArtFile: track.albumArtFile,
+            albumArtMime: track.albumArtMime,
+            durationSec,
+            status: 'error',
+            error: `Couldn't create the folder for this recording: ${message}`,
+            startedAt
+          } satisfies RecordingEntry)
+          return
+        }
         if (settings.format === 'mp3') {
           log(`[Splitter] _finalize: SAVING mp3 "${track.title}" (${durationSec}s trimSec=${trimSec.toFixed(3)})`)
           // swapExtension is a no-op here in practice — resolveOutputPath already

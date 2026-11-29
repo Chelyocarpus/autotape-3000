@@ -116,20 +116,88 @@ export function useAppVersion(): string {
   return version
 }
 
+// ─── Settings store ─────────────────────────────────────────────────────────
+// Settings are read from the main process over IPC. Every mount of the Settings tab (or the
+// setup wizard) used to fetch them again, so each visit flashed "Loading settings…". They are now
+// fetched once — prefetchSettings() runs at startup — and kept here, so any later mount has them
+// on its very first render.
+//
+// Robustness / pitfalls guarded against:
+// - One store shared by every consumer (Settings tab + setup wizard), updated in one place
+//   (save), so two mounted at once can never show or write different values.
+// - A slow initial fetch that finishes AFTER a save must not overwrite the newer saved value:
+//   the fetch result only fills an empty cache.
+// - Concurrent callers share one in-flight fetch instead of each asking the main process.
+// - A failed fetch is not cached as "loaded" (nothing to fall back to — guessing defaults here
+//   could later be saved over the user's real settings): the error is surfaced with a retry.
+let settingsCache: UserSettings | null = null
+let settingsInflight: Promise<UserSettings> | null = null
+const settingsListeners = new Set<(s: UserSettings) => void>()
+
+/** Fetch settings once (safe to call repeatedly). Resolves with the cached value if present. */
+export function prefetchSettings(): Promise<UserSettings> {
+  if (settingsCache) return Promise.resolve(settingsCache)
+  if (!settingsInflight) {
+    const run: Promise<UserSettings> = window.electronAPI
+      .getSettings()
+      .then((s) => {
+        // A save may have landed while this was in flight; it is newer, keep it.
+        if (!settingsCache) settingsCache = s
+        return settingsCache
+      })
+      .finally(() => {
+        if (settingsInflight === run) settingsInflight = null
+      })
+    settingsInflight = run
+  }
+  return settingsInflight
+}
+
+/** Drop the cached settings. For tests, so cases don't leak state into each other. */
+export function resetSettingsCache(): void {
+  settingsCache = null
+  settingsInflight = null
+  settingsListeners.clear()
+}
+
 /** Load and save settings */
 export function useSettings() {
-  const [settings, setSettings] = useState<UserSettings | null>(null)
+  // Starts with the cached value when there is one, so a remount never renders "no settings".
+  const [settings, setSettings] = useState<UserSettings | null>(settingsCache)
+  const [loadError, setLoadError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    window.electronAPI.getSettings().then(setSettings).catch(() => {})
-  }, [])
+    let alive = true
+    const onChange = (s: UserSettings) => {
+      if (alive) setSettings(s)
+    }
+    settingsListeners.add(onChange)
+
+    setLoadError(false)
+    prefetchSettings()
+      .then((s) => {
+        if (alive) setSettings(s)
+      })
+      .catch(() => {
+        if (alive) setLoadError(true)
+      })
+
+    return () => {
+      alive = false
+      settingsListeners.delete(onChange)
+    }
+  }, [attempt])
 
   const save = useCallback(async (s: UserSettings) => {
-    setSettings(s)
+    settingsCache = s
+    for (const notify of settingsListeners) notify(s)
     await window.electronAPI.saveSettings(s)
   }, [])
 
-  return { settings, save }
+  const retry = useCallback(() => setAttempt((n) => n + 1), [])
+
+  return { settings, save, loadError, retry }
 }
 
 /** Load audio devices list */

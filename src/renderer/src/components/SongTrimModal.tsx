@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  X, Play, Square, Music2, Scissors, BookmarkCheck, BookmarkX, Loader2,
+  X, Play, Square, Music2, Scissors, Loader2,
   ZoomIn, ZoomOut, Maximize2, AlertTriangle
 } from 'lucide-react'
 import { Button } from './ui/button'
-import { Switch } from './ui/switch'
 import { useFocusTrap } from '../lib/focusTrap'
 import type { RecordingEntry } from '../types'
 
@@ -214,9 +213,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saveAsPreset, setSaveAsPreset] = useState(false)
-  const [applyToAllSongs, setApplyToAllSongs] = useState(false)
-  const [existingPreset, setExistingPreset] = useState<{ startOffsetSec: number; endOffsetSec: number } | null>(null)
   const [hasLosslessSource, setHasLosslessSource] = useState(true)
   const [isDark] = useState(() => document.documentElement.getAttribute('data-theme') !== 'light')
 
@@ -243,12 +239,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
   }, [isSaving, onClose])
   useFocusTrap(dialogRef, { onEscape: handleEscape })
 
-  // ─── Load preset ──────────────────────────────────────────────────────
-  useEffect(() => {
-    window.electronAPI.trimGetPreset(entry.artist, entry.title)
-      .then((p) => setExistingPreset(p))
-      .catch(() => {})
-  }, [entry.artist, entry.title])
 
   // ─── Check lossless-source availability (MP3 only — WAV is already lossless) ──
   useEffect(() => {
@@ -603,26 +593,13 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     setSaveError(null)
     try {
       const result = await window.electronAPI.trimApply(entry.filePath, startSec, endSec)
-      if (saveAsPreset) {
-        await window.electronAPI.trimSavePreset(
-          entry.artist,
-          applyToAllSongs ? null : entry.title,
-          startSec,
-          Math.max(0, duration - endSec)
-        )
-      }
       onSaved({ ...entry, durationSec: result.durationSec })
     } catch (err: unknown) {
       console.error('[SongTrimModal] save failed', err)
       setSaveError((err instanceof Error ? err.message : String(err)) || 'Could not save the trimmed file.')
       setIsSaving(false)
     }
-  }, [isSaving, entry, startSec, endSec, saveAsPreset, applyToAllSongs, duration, onSaved])
-
-  const handleDeletePreset = useCallback(async () => {
-    await window.electronAPI.trimDeletePreset(entry.artist, entry.title)
-    setExistingPreset(null)
-  }, [entry.artist, entry.title])
+  }, [isSaving, entry, startSec, endSec, onSaved])
 
   // ─── Derived ──────────────────────────────────────────────────────────
   const trimDuration = endSec - startSec
@@ -685,21 +662,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
             <p className="text-sm font-semibold text-zinc-100 truncate">{entry.title || 'Unknown'}</p>
             <p className="text-xs text-zinc-500 truncate">{entry.artist}</p>
           </div>
-          {existingPreset && (
-            <div className="ml-auto flex items-center gap-1.5 text-xs text-amber-400 shrink-0">
-              <BookmarkCheck className="w-3.5 h-3.5" />
-              <span className="font-mono">
-                {formatOffset(existingPreset.startOffsetSec, '+')} / {formatOffset(existingPreset.endOffsetSec, '-')}
-              </span>
-              <button
-                onClick={handleDeletePreset}
-                className="text-zinc-500 hover:text-zinc-300 transition-colors ml-1"
-                aria-label="Delete preset"
-              >
-                <BookmarkX className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
         </div>
 
         {!hasLosslessSource && (
@@ -726,7 +688,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
             <>
               {/* Zoom bar */}
               <div className="flex items-center gap-1 mb-1.5">
-                <span className="text-[10px] text-zinc-600 mr-1 select-none">Zoom</span>
+                <span className="text-[11px] text-zinc-500 mr-1 select-none">Zoom</span>
                 <button
                   className="w-5 h-5 flex items-center justify-center rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors disabled:opacity-30"
                   onClick={() => applyZoom(zoom / 1.5, viewStart + viewSize / 2)}
@@ -762,7 +724,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                     <Maximize2 className="w-3 h-3" />
                   </button>
                 )}
-                <span className="text-[10px] font-mono text-zinc-600 w-12 text-right select-none">
+                <span className="text-[11px] font-mono text-zinc-500 w-12 text-right select-none">
                   {zoom.toFixed(1)}x
                 </span>
               </div>
@@ -789,6 +751,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                     tabIndex={0}
                     role="slider"
                     aria-label="Trim start"
+                    title="Fast-forward: drag to skip the intro"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={startSec}
@@ -815,6 +778,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                     tabIndex={0}
                     role="slider"
                     aria-label="Trim end"
+                    title="Rewind: drag to cut the ending"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={endSec}
@@ -833,7 +797,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
               </div>
 
               {zoom > 1 && (
-                <p className="mt-0.5 text-[10px] text-zinc-600 text-center select-none">
+                <p className="mt-0.5 text-[11px] text-zinc-500 text-center select-none">
                   Scroll to zoom · drag background to pan · middle-click drag
                 </p>
               )}
@@ -841,19 +805,19 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
               {/* Time labels + relative offsets */}
               <div className="flex items-end justify-between mt-1.5">
                 <div className="flex flex-col items-start">
-                  <span className="text-[10px] font-mono text-amber-400">{formatTime(startSec)}</span>
+                  <span className="text-[11px] font-mono text-amber-400">{formatTime(startSec)}</span>
                   {startOffsetSec > 0.001 && (
-                    <span className="text-[10px] font-mono text-zinc-600">{formatOffset(startOffsetSec, '+')} from start</span>
+                    <span className="text-[11px] font-mono text-zinc-500">{formatOffset(startOffsetSec, '+')} from start</span>
                   )}
                 </div>
                 <div className="flex flex-col items-center">
-                  <span className="text-[10px] font-mono text-zinc-500">{formatTime(trimDuration)}</span>
-                  {isPlaying && <span className="text-[10px] font-mono text-zinc-600">{formatTime(playheadSec)}</span>}
+                  <span className="text-[11px] font-mono text-zinc-500">{formatTime(trimDuration)}</span>
+                  {isPlaying && <span className="text-[11px] font-mono text-zinc-500">{formatTime(playheadSec)}</span>}
                 </div>
                 <div className="flex flex-col items-end">
-                  <span className="text-[10px] font-mono text-amber-400">{formatTime(endSec)}</span>
+                  <span className="text-[11px] font-mono text-amber-400">{formatTime(endSec)}</span>
                   {endOffsetSec > 0.001 && (
-                    <span className="text-[10px] font-mono text-zinc-600">{formatOffset(endOffsetSec, '-')} from end</span>
+                    <span className="text-[11px] font-mono text-zinc-500">{formatOffset(endOffsetSec, '-')} from end</span>
                   )}
                 </div>
               </div>
@@ -880,38 +844,9 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                 <Play className="w-3.5 h-3.5" />Preview trim
               </button>
             )}
-            <span className="text-[10px] font-mono text-zinc-600 ml-auto">total: {formatTime(duration)}</span>
+            <span className="text-[11px] font-mono text-zinc-500 ml-auto">total: {formatTime(duration)}</span>
           </div>
         )}
-
-        {/* ── Preset options ── */}
-        <div className="px-5 py-3 border-t border-zinc-800/60 flex flex-col gap-2.5">
-          <div className="flex items-center gap-2.5 group">
-            <Switch id="save-as-preset" checked={saveAsPreset} onCheckedChange={setSaveAsPreset} />
-            <label
-              htmlFor="save-as-preset"
-              className="text-xs text-zinc-400 group-hover:text-zinc-200 transition-colors cursor-pointer select-none"
-            >
-              Save as preset for future recordings
-              {saveAsPreset && (startOffsetSec > 0.001 || endOffsetSec > 0.001) && (
-                <span className="ml-1 font-mono text-zinc-600">
-                  ({formatOffset(startOffsetSec, '+')} / {formatOffset(endOffsetSec, '-')})
-                </span>
-              )}
-            </label>
-          </div>
-          {saveAsPreset && (
-            <div className="flex items-center gap-2.5 group ml-5">
-              <Switch id="apply-to-all-songs" checked={applyToAllSongs} onCheckedChange={setApplyToAllSongs} />
-              <label
-                htmlFor="apply-to-all-songs"
-                className="text-xs text-zinc-500 group-hover:text-zinc-300 transition-colors cursor-pointer select-none"
-              >
-                Apply as global default (all songs without a specific preset)
-              </label>
-            </div>
-          )}
-        </div>
 
         {/* ── Actions ── */}
         <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-zinc-800">
@@ -924,7 +859,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
           <Button variant="outline" size="sm" onClick={onClose} disabled={isSaving}>Cancel</Button>
           <Button variant="rust" size="sm" onClick={handleSave} disabled={isSaving || isLoading || !!loadError}>
             {isSaving ? (
-              <><Loader2 className="w-3.5 h-3.5 animate-spin" />Trimming…</>
+              <><Loader2 className="w-3.5 h-3.5 animate-spin" />Splicing…</>
             ) : (
               <><Scissors className="w-3.5 h-3.5" />Save trimmed file</>
             )}

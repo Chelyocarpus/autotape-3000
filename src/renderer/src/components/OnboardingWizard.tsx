@@ -16,7 +16,8 @@ import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectTrigger, SelectValue } from './ui/select'
 import { cn } from '../lib/utils'
-import { isLoopbackDevice } from '../lib/audioDevice'
+import { AUTO_DEVICE_ID, isRecommendedDevice } from '../lib/audioDevice'
+import { isAbsoluteWindowsPath } from '../../../shared/paths'
 import { useFocusTrap } from '../lib/focusTrap'
 import { DeviceSelectItems } from './DeviceSelectItems'
 import { useSettings, useAudioDevices } from '../hooks/useIpc'
@@ -82,8 +83,8 @@ export function OnboardingWizard({
                 />
                 <span
                   className={cn(
-                    'text-[10px] font-semibold tracking-wider uppercase transition-colors duration-200',
-                    i === step ? 'text-zinc-300' : 'text-zinc-600'
+                    'text-[11px] font-semibold tracking-wider uppercase transition-colors duration-200',
+                    i === step ? 'text-zinc-300' : 'text-zinc-500'
                   )}
                 >
                   {label}
@@ -168,7 +169,7 @@ function WelcomeStep({ onNext }: { onNext: () => void }) {
           ))}
         </div>
 
-        <p className="text-xs text-zinc-600 leading-relaxed px-0.5 mt-auto">
+        <p className="text-xs text-zinc-500 leading-relaxed px-0.5 mt-auto">
           Autotape records audio playing through your PC and splits it into individual tracks.
           Track metadata and album art are embedded when the source app reports them.
         </p>
@@ -204,7 +205,8 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
     }
   }, [settings, selectedId])
 
-  const loopbackDevices = devices.filter((d) => isLoopbackDevice(d.name))
+  const loopbackDevices = devices.filter(isRecommendedDevice)
+  const selectedDevice = devices.find((d) => d.id === selectedId)
 
   const handleContinue = async () => {
     if (settings && selectedId) {
@@ -221,8 +223,9 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
           <h2 className="text-sm font-semibold text-zinc-100">Audio Capture Device</h2>
         </div>
         <p className="text-xs text-zinc-500 leading-relaxed">
-          Choose the audio output device to record from. "Default Audio Output" works for most setups.
-          For music-only capture, use a virtual cable to isolate the source.
+          Choose the device to record from. It has to be one that carries your music, such as a virtual
+          cable or "Stereo Mix"; a microphone won't work. "Automatic" picks a virtual cable or Stereo Mix
+          if it finds one, otherwise the first device Windows lists.
         </p>
       </div>
 
@@ -262,8 +265,9 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
             </SelectContent>
           </Select>
 
-          {loopbackDevices.length > 0 && selectedId && !isLoopbackDevice(devices.find((d) => d.id === selectedId)?.name ?? '') && (
-            <p className="text-[11px] text-zinc-600 leading-relaxed">
+          {/* Automatic already prefers a virtual cable when one exists (and one does, here). */}
+          {loopbackDevices.length > 0 && selectedDevice && selectedId !== AUTO_DEVICE_ID && !isRecommendedDevice(selectedDevice) && (
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
               For best results, route your music player through a virtual cable (e.g. VB-Audio) so
               only music is captured, not all system audio.
             </p>
@@ -335,10 +339,15 @@ function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
             <FolderOpen className="w-4 h-4" />
           </Button>
         </div>
+        {dir.trim() !== '' && !isAbsoluteWindowsPath(dir.trim()) && (
+          <p role="alert" className="text-[11px] text-[var(--rec-500)]">
+            Enter a full path, like C:\Music, or use Browse.
+          </p>
+        )}
         {dir && (
           <button
             onClick={() => window.electronAPI.openPath(dir)}
-            className="flex items-center gap-1.5 text-[11px] text-zinc-600 hover:text-zinc-400 transition-colors w-fit"
+            className="flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-400 transition-colors w-fit"
           >
             <ExternalLink className="w-3 h-3" />
             Open in Explorer
@@ -354,7 +363,7 @@ function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
       <NavRow
         onBack={onBack}
         onNext={handleComplete}
-        nextDisabled={!dir.trim()}
+        nextDisabled={!isAbsoluteWindowsPath(dir.trim())}
         nextLabel="Finish setup"
         nextIcon={Check}
       />

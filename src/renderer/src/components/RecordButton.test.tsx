@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { RecordButton } from './RecordButton'
+import { RecordButton, idleCaption, formatCounter, parseRecordStyle, tapeProgress, packRadii, stripShares, TAPE_SWEEP_SEC } from './RecordButton'
 
 describe('RecordButton', () => {
   it('renders the idle state with a track count', () => {
@@ -20,6 +20,7 @@ describe('RecordButton', () => {
   it('renders the active-recording state with formatted elapsed time', () => {
     render(
       <RecordButton
+        recordStyle="vinyl"
         isRecording
         elapsed={125}
         trackCount={3}
@@ -44,9 +45,44 @@ describe('RecordButton', () => {
     expect(screen.getByText('1:02:05')).toBeInTheDocument()
   })
 
+  it('formats the tape counter without a padded minute, and clamps bad input', () => {
+    expect(formatCounter(0)).toBe('0:00')
+    expect(formatCounter(22)).toBe('0:22')
+    expect(formatCounter(125)).toBe('2:05')
+    expect(formatCounter(725)).toBe('12:05')
+    expect(formatCounter(3725)).toBe('1:02:05')
+    expect(formatCounter(-5)).toBe('0:00')
+    expect(formatCounter(NaN)).toBe('0:00')
+    expect(formatCounter(Infinity)).toBe('0:00')
+    expect(formatCounter(9e9)).toBe('99:59:59')
+  })
+
+  it('cassette counter shows one readable time for assistive tech and rolls drums visually', () => {
+    const props = { trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container, rerender } = render(<RecordButton recordStyle="cassette" isRecording elapsed={22} {...props} />)
+    // Exactly one accessible time string; the individual drums are hidden from readers.
+    expect(screen.getByText('0:22')).toBeInTheDocument()
+    expect(container.querySelector('[aria-hidden="true"] .h-8')).not.toBeNull()
+
+    // Ticking one second rolls only the drum that changed: 0:22 -> 0:23.
+    const before = container.querySelectorAll('span[class*="digit-roll"]')
+    expect(before.length).toBe(3)
+    rerender(<RecordButton recordStyle="cassette" isRecording elapsed={23} {...props} />)
+    expect(screen.getByText('0:23')).toBeInTheDocument()
+    const rolled = Array.from(container.querySelectorAll('span[class*="digit-roll"]')).map(
+      (el) => el.textContent
+    )
+    // [minutes drum, tens drum, ones drum]: ones shows "2" (prev) stacked over "3" (cur)
+    expect(rolled[2]).toBe('23')
+    // and reduced motion turns the roll off.
+    container.querySelectorAll('span[class*="digit-roll"]').forEach((el) => {
+      expect(el.className).toMatch(/motion-reduce:animate-none/)
+    })
+  })
+
   it('gives the vinyl spin and record-ring a motion-reduce alternative in both states', () => {
     const { container: idle } = render(
-      <RecordButton isRecording={false} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton recordStyle="vinyl" isRecording={false} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     // The spin communicates state, but Play/Stop icon + label color already
     // do too — so it's safe to freeze under reduced motion.
@@ -54,11 +90,226 @@ describe('RecordButton', () => {
     expect(idle.querySelector('svg')?.className.baseVal).toMatch(/motion-safe:animate-\[vinyl-spin/)
 
     const { container: recording } = render(
-      <RecordButton isRecording elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton recordStyle="vinyl" isRecording elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     expect(recording.querySelector('svg')?.className.baseVal).toMatch(/motion-reduce:animate-none/)
     const button = screen.getAllByRole('button', { name: /stop recording/i })[0]
-    expect(button.className).toMatch(/motion-safe:animate-\[record-ring/)
+    // Reduced motion: the button itself shows a static ring, and the pulsing layer is hidden.
     expect(button.className).toMatch(/motion-reduce:shadow-\[/)
+    const halo = button.querySelector('span[class*="record-halo"]')
+    expect(halo?.className).toMatch(/motion-safe:animate-\[record-halo/)
+    expect(halo?.className).toMatch(/motion-reduce:hidden/)
+    // The pulse must never animate box-shadow itself (main-thread repaint every frame).
+    expect(button.className).not.toMatch(/animate-\[record-ring/)
+  })
+
+  it('parses the stored record style, falling back to cassette for anything unknown', () => {
+    expect(parseRecordStyle('cassette')).toBe('cassette')
+    expect(parseRecordStyle('vinyl')).toBe('vinyl')
+    expect(parseRecordStyle(null)).toBe('cassette')
+    expect(parseRecordStyle('bogus')).toBe('cassette')
+  })
+
+  it('cassette style turns the reels only while recording, and honors reduced motion', () => {
+    const props = { elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container: idle } = render(<RecordButton recordStyle="cassette" isRecording={false} {...props} />)
+    expect(idle.querySelectorAll('g[class*="vinyl-spin"]')).toHaveLength(0)
+    expect(idle.querySelector('button')?.className).toMatch(/record-button-cassette/)
+
+    const { container: rec } = render(<RecordButton recordStyle="cassette" isRecording {...props} />)
+    const reels = rec.querySelectorAll('g[class*="vinyl-spin"]')
+    expect(reels).toHaveLength(2)
+    reels.forEach((reel) => {
+      expect(reel.getAttribute('class')).toMatch(/motion-safe:animate-\[vinyl-spin/)
+      expect(reel.getAttribute('class')).toMatch(/motion-reduce:animate-none/)
+    })
+  })
+
+  it('tape trades size between the packs smoothly and never leaves its bounds', () => {
+    // Sweeps 0 -> 1 -> 0 (no snap back), wrapping cleanly for any elapsed value.
+    expect(tapeProgress(0)).toBe(0)
+    expect(tapeProgress(TAPE_SWEEP_SEC / 2)).toBe(1)
+    expect(tapeProgress(TAPE_SWEEP_SEC)).toBe(0)
+    expect(tapeProgress(TAPE_SWEEP_SEC / 4)).toBeCloseTo(0.5)
+    expect(tapeProgress(-TAPE_SWEEP_SEC / 4)).toBeCloseTo(0.5)
+
+    const start = packRadii(0)
+    const mid = packRadii(0.5)
+    const end = packRadii(1)
+    expect(start.left).toBeGreaterThan(start.right)
+    expect(end.right).toBeGreaterThan(end.left)
+    expect(mid.left).toBeCloseTo(mid.right)
+    // Conserved "amount of tape": r^2 sums to a constant across the sweep.
+    expect(start.left ** 2 + start.right ** 2).toBeCloseTo(end.left ** 2 + end.right ** 2)
+    // Garbage in can't produce an out-of-range radius.
+    for (const bad of [NaN, Infinity, -5, 9]) {
+      const r = packRadii(bad)
+      expect(r.left).toBeGreaterThanOrEqual(9.4)
+      expect(r.left).toBeLessThanOrEqual(11)
+      expect(r.right).toBeGreaterThanOrEqual(9.4)
+      expect(r.right).toBeLessThanOrEqual(11)
+    }
+  })
+
+  it('center strip shows brown on both sides; each side can reach the middle, and they never overlap', () => {
+    const start = stripShares(0)
+    const end = stripShares(1)
+    // Full left reel reaches the middle of the strip; the right is small but present.
+    expect(start.left).toBeCloseTo(0.5)
+    expect(start.right).toBeGreaterThan(0)
+    expect(start.left).toBeGreaterThan(start.right)
+    // The right grows to the very same maximum, and the left shrinks to the same minimum.
+    expect(end.right).toBeCloseTo(start.left)
+    expect(end.left).toBeCloseTo(start.right)
+    expect(stripShares(0.5).left).toBeCloseTo(stripShares(0.5).right)
+    // Two edges, always separate: together they never cover the whole strip.
+    for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+      const r = stripShares(p)
+      expect(r.left + r.right).toBeLessThan(1)
+    }
+    for (const bad of [NaN, Infinity, -3, 7]) {
+      const r = stripShares(bad)
+      expect(r.left).toBeGreaterThanOrEqual(0.08)
+      expect(r.left).toBeLessThanOrEqual(0.5)
+      expect(r.right).toBeGreaterThanOrEqual(0.08)
+      expect(r.right).toBeLessThanOrEqual(0.5)
+    }
+  })
+
+  it('cassette key names the action in words and the button explains itself on hover', () => {
+    const props = { elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container: idle } = render(<RecordButton recordStyle="cassette" isRecording={false} {...props} />)
+    expect(idle.querySelector('button')?.textContent).toMatch(/start/i)
+    expect(idle.querySelector('button')?.getAttribute('title')).toBe('Click to start recording')
+    // The idle nudge is motion-only: gated behind motion-safe, stopped on hover.
+    const idleKey = idle.querySelector('button span[class*="key-nudge"]')
+    expect(idleKey?.className).toMatch(/motion-safe:animate-\[key-nudge/)
+    expect(idleKey?.className).toMatch(/group-hover:animate-none/)
+
+    const { container: rec } = render(<RecordButton recordStyle="cassette" isRecording {...props} />)
+    expect(rec.querySelector('button')?.textContent).toMatch(/stop/i)
+    expect(rec.querySelector('button')?.getAttribute('title')).toBe('Click to stop recording')
+    expect(rec.querySelector('button span[class*="key-nudge"]')).toBeNull()
+  })
+
+  it('shows the same state-aware idle caption for the cassette and the vinyl', () => {
+    const props = { isRecording: false, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container: tape } = render(<RecordButton recordStyle="cassette" {...props} />)
+    expect(tape.textContent).toMatch(/waiting for music/i)
+    expect(tape.textContent).not.toMatch(/click to start/i)
+    const { container: vinyl } = render(<RecordButton recordStyle="vinyl" {...props} />)
+    expect(vinyl.textContent).toMatch(/waiting for music/i)
+    expect(vinyl.textContent).not.toMatch(/click to start/i)
+  })
+
+  it('shows a plain, fixed "Recording" status while recording, with no rotating flavor text', () => {
+    vi.useFakeTimers()
+    try {
+      const { container } = render(
+        <RecordButton
+          recordStyle="cassette"
+          isRecording
+          elapsed={3}
+          trackCount={0}
+          track={{ title: 'Solar', artist: 'Reble', isPlaying: true }}
+          onStart={vi.fn()}
+          onStop={vi.fn()}
+        />
+      )
+      expect(container.textContent).toMatch(/recording/i)
+      act(() => {
+        vi.advanceTimersByTime(20_000)
+      })
+      expect(container.textContent).toMatch(/recording/i)
+      expect(container.textContent).not.toMatch(/rolling tape|side a rolling|laying down|in the booth/i)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('has no continuous transitions, and never uses an inline transition', () => {
+    const props = { elapsed: 75, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container } = render(<RecordButton recordStyle="cassette" isRecording {...props} />)
+    // Inline styles beat utility classes, so a transition in a style attribute could never be
+    // switched off by motion-reduce.
+    const inline = Array.from(container.querySelectorAll<HTMLElement | SVGElement>('[style]')).filter((el) =>
+      /transition/i.test(el.getAttribute('style') ?? '')
+    )
+    expect(inline).toHaveLength(0)
+
+    // The tape's size changes were once 1-second transitions restarted every second, which kept
+    // the window redrawing every frame (measured). They step instead: nothing in the drawing
+    // may carry a size transition.
+    expect(container.querySelectorAll('svg [class*="duration-1000"]')).toHaveLength(0)
+    expect(container.querySelectorAll('svg [class*="transition-[r]"]')).toHaveLength(0)
+  })
+})
+
+describe('idle caption', () => {
+  const playing = { title: 'Solar', artist: 'Reble', isPlaying: true }
+
+  it('says what the app sees: music playing, paused, or none', () => {
+    expect(idleCaption(playing, false).status).toBe('Ready to roll')
+    expect(idleCaption({ ...playing, isPlaying: false }, false).status).toBe('Paused')
+    expect(idleCaption(undefined, false).status).toBe('Waiting for music')
+    expect(idleCaption({ title: '  ', artist: '', isPlaying: true }, false).status).toBe('Waiting for music')
+  })
+
+  it('never repeats the song name, since Now Playing already shows it', () => {
+    for (const track of [playing, { ...playing, isPlaying: false }]) {
+      for (const hot of [false, true]) {
+        const { status, detail } = idleCaption(track, hot)
+        expect(status + detail).not.toMatch(/solar|reble/i)
+      }
+    }
+  })
+
+  it('has nothing extra to say about a playing or paused song until the pointer is on the button', () => {
+    expect(idleCaption(playing, false).detail).toBe('')
+    expect(idleCaption({ ...playing, isPlaying: false }, false).detail).toBe('')
+  })
+
+  it('swaps in what pressing does while the pointer or focus is on the button, and says only what is true', () => {
+    expect(idleCaption(playing, true).detail).toBe('Press to start taping')
+    expect(idleCaption({ ...playing, isPlaying: false }, true).detail).toBe('Taping starts when you hit play')
+    expect(idleCaption(undefined, true).detail).toMatch(/arm/i)
+    expect(idleCaption(playing, true).detail).not.toMatch(/this track/i)
+  })
+
+  it('with nothing playing, nudges the user to play something', () => {
+    expect(idleCaption(undefined, false).detail).toBe('Play something to get going')
+  })
+
+  function renderIdle(track?: { title: string; artist: string; isPlaying: boolean }) {
+    return render(
+      <RecordButton isRecording={false} elapsed={0} trackCount={0} track={track} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+  }
+
+  it('no longer shows a static "Click to start" line, and does not repeat the song title', () => {
+    renderIdle(playing)
+    expect(screen.queryByText(/click to start/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Ready to roll')
+    expect(screen.queryByText(/solar/i)).not.toBeInTheDocument()
+  })
+
+  it('shows the hint on hover and clears it when the pointer leaves', () => {
+    renderIdle(playing)
+    const button = screen.getByRole('button', { name: /start recording/i })
+
+    fireEvent.mouseEnter(button)
+    expect(screen.getByText('Press to start taping')).toBeInTheDocument()
+
+    fireEvent.mouseLeave(button)
+    expect(screen.queryByText('Press to start taping')).not.toBeInTheDocument()
+  })
+
+  it('lights the cassette LED amber only when music is playing', () => {
+    const led = (c: HTMLElement) => c.querySelector('circle[cx="100"]')?.getAttribute('fill')
+    const withMusic = renderIdle(playing)
+    expect(led(withMusic.container)).toBe('#e8952a')
+    withMusic.unmount()
+    const paused = renderIdle({ ...playing, isPlaying: false })
+    expect(led(paused.container)).toBe('#2a1b16')
   })
 })

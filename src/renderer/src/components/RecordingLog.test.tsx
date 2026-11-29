@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { RecordingLog } from './RecordingLog'
+import { RecordingLog, parseThumbSize } from './RecordingLog'
 import { TooltipProvider } from './ui/tooltip'
 import type { RecordingEntry } from '../types'
 
@@ -28,7 +28,7 @@ function entry(overrides: Partial<RecordingEntry>): RecordingEntry {
 describe('RecordingLog', () => {
   it('shows an empty state when there are no entries', () => {
     renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
-    expect(screen.getByText(/no tracks yet/i)).toBeInTheDocument()
+    expect(screen.getByText(/no tapes yet/i)).toBeInTheDocument()
   })
 
   it('renders one row per status without crashing', () => {
@@ -155,8 +155,8 @@ describe('RecordingLog', () => {
       </TooltipProvider>
     )
 
-    const newRow = screen.getByText('New Song').closest('div[class*="rounded-lg"]')
-    const oldRow = screen.getByText('Old Song').closest('div[class*="rounded-lg"]')
+    const newRow = screen.getByText('New Song').closest('[data-track-row]')
+    const oldRow = screen.getByText('Old Song').closest('[data-track-row]')
     expect(newRow?.className).toMatch(/entry-in/)
     expect(oldRow?.className).not.toMatch(/entry-in/)
   })
@@ -176,8 +176,8 @@ describe('RecordingLog', () => {
     // time since it was excluded — "Instant Crush" was visible throughout.
     fireEvent.change(search, { target: { value: '' } })
 
-    const revealedRow = screen.getByText('Midnight City').closest('div[class*="rounded-lg"]')
-    const alreadyVisibleRow = screen.getByText('Instant Crush').closest('div[class*="rounded-lg"]')
+    const revealedRow = screen.getByText('Midnight City').closest('[data-track-row]')
+    const alreadyVisibleRow = screen.getByText('Instant Crush').closest('[data-track-row]')
     expect(revealedRow?.className).toMatch(/filter-match-in/)
     expect(alreadyVisibleRow?.className).not.toMatch(/filter-match-in/)
   })
@@ -202,7 +202,7 @@ describe('RecordingLog', () => {
     expect(viewport).not.toBeNull()
     fireEvent.wheel(viewport as Element)
 
-    const revealedRow = screen.getByText('Midnight City').closest('div[class*="rounded-lg"]')
+    const revealedRow = screen.getByText('Midnight City').closest('[data-track-row]')
     expect(revealedRow?.className).not.toMatch(/filter-match-in/)
   })
 
@@ -216,5 +216,96 @@ describe('RecordingLog', () => {
     // of the reversed list should not be mounted at all off-screen.
     expect(screen.getByText('Track 499')).toBeInTheDocument()
     expect(screen.queryByText('Track 0')).not.toBeInTheDocument()
+  })
+
+  it('parses the stored thumbnail size, falling back to big for anything unknown', () => {
+    expect(parseThumbSize('medium')).toBe('medium')
+    expect(parseThumbSize('big')).toBe('big')
+    expect(parseThumbSize('small')).toBe('small')
+    expect(parseThumbSize(null)).toBe('big')
+    expect(parseThumbSize('huge')).toBe('big')
+  })
+
+  it.each([
+    [undefined, 'w-10'],
+    ['small', 'w-6'],
+    ['medium', 'w-8'],
+    ['big', 'w-10']
+  ] as const)('sizes the album-art thumbnail for thumbSize=%s', (size, widthClass) => {
+    renderWithTooltip(
+      <RecordingLog entries={[entry({ id: '1', title: 'Sized' })]} onTrimEntry={vi.fn()} thumbSize={size} />
+    )
+    const row = screen.getByText('Sized').closest('[data-track-row]')
+    const frame = row?.querySelector('.overflow-hidden.shrink-0')
+    expect(frame?.className).toContain(widthClass)
+  })
+
+  it('shows the in-progress recording as "Rewinding…" and the empty list as "No tapes yet"', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[]}
+        onTrimEntry={vi.fn()}
+        finalizingTrack={{ title: 'Just Stopped', artist: 'Someone', album: '', albumArtFile: '', isPlaying: false }}
+      />
+    )
+    expect(screen.getByText('Just Stopped')).toBeInTheDocument()
+    expect(screen.getByText('Rewinding…')).toBeInTheDocument()
+  })
+})
+
+describe('RecordingLog accessibility', () => {
+  it('marks the rows up as a list with each item placed in the full set', () => {
+    const entries = [entry({ id: '1', title: 'A' }), entry({ id: '2', title: 'B' })]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+
+    expect(screen.getByRole('list', { name: 'Recordings' })).toBeInTheDocument()
+    const items = screen.getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    // newest first: B is item 1 of 2
+    expect(items[0]).toHaveAttribute('aria-posinset', '1')
+    expect(items[0]).toHaveAttribute('aria-setsize', '2')
+    expect(items[0]).toHaveTextContent('B')
+  })
+
+  it('makes the skipped/error label focusable and exposes the reason as text', () => {
+    const entries = [
+      entry({ id: '1', title: 'Dup', status: 'skipped', error: 'A file with this name already exists' }),
+      entry({ id: '2', title: 'Broken', status: 'error', error: 'ffmpeg exited with code 1' })
+    ]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+
+    const skipped = screen.getByText('Skipped').closest('[tabindex]')
+    const errored = screen.getByText('Error').closest('[tabindex]')
+    expect(skipped).toHaveAttribute('tabindex', '0')
+    expect(errored).toHaveAttribute('tabindex', '0')
+    expect(skipped).toHaveTextContent('already exists')
+    expect(errored).toHaveTextContent('ffmpeg exited with code 1')
+  })
+
+  it('announces a newly arrived recording in an always-mounted live region', () => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    const region = screen.getByRole('status')
+    expect(region).toHaveTextContent('')
+
+    const saved = entry({ id: '1', title: 'Song', artist: 'Band', status: 'ok', filePath: 'C:\a.mp3' })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[saved]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Track 1 saved: Song by Band')
+
+    const skipped = entry({ id: '2', title: 'Song', artist: 'Band', status: 'skipped', error: 'Too short' })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[saved, skipped]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Track 2 skipped: Song by Band. Too short')
+  })
+
+  it('does not announce entries that were already there on mount', () => {
+    renderWithTooltip(<RecordingLog entries={[entry({ id: '1' })]} onTrimEntry={vi.fn()} />)
+    expect(screen.getByRole('status')).toHaveTextContent('')
   })
 })

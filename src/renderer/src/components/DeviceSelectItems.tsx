@@ -1,22 +1,24 @@
 import { SelectItem } from './ui/select'
-import { isLoopbackDevice } from '../lib/audioDevice'
+import { AUTO_DEVICE_ID, isRecommendedDevice } from '../lib/audioDevice'
 import type { AudioDevice } from '../types'
 
 /**
- * Grouped `SelectItem` children for an audio-device picker — recommended
- * (loopback/virtual-cable) devices under a "Recommended" header, then
+ * Grouped `SelectItem` children for an audio-device picker — the "Automatic" choice first, then
+ * recommended (loopback/virtual-cable) devices under a "Recommended" header, then
  * everything else. Shared between the first-run wizard and Settings, which
  * both point at the same device list; render inside a `<SelectContent>`.
  */
 export function DeviceSelectItems({ devices }: { devices: AudioDevice[] }) {
-  const loopbackDevices = devices.filter((d) => isLoopbackDevice(d.name))
-  const otherDevices = devices.filter((d) => !isLoopbackDevice(d.name))
+  const autoDevice = devices.find((d) => d.id === AUTO_DEVICE_ID)
+  const loopbackDevices = devices.filter(isRecommendedDevice)
+  const otherDevices = devices.filter((d) => d.id !== AUTO_DEVICE_ID && !isRecommendedDevice(d))
 
   return (
     <>
+      {autoDevice && <SelectItem value={autoDevice.id}>{autoDevice.name}</SelectItem>}
       {loopbackDevices.length > 0 && (
         <>
-          <div className="px-2 py-1.5 text-[10px] font-semibold tracking-wider text-amber-500 uppercase">
+          <div className="px-2 py-1.5 text-[11px] font-semibold tracking-wider text-amber-500 uppercase">
             Recommended
           </div>
           {loopbackDevices.map((d) => (
@@ -25,7 +27,7 @@ export function DeviceSelectItems({ devices }: { devices: AudioDevice[] }) {
             </SelectItem>
           ))}
           {otherDevices.length > 0 && (
-            <div className="px-2 py-1.5 text-[10px] font-semibold tracking-wider text-zinc-600 uppercase mt-1">
+            <div className="px-2 py-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase mt-1">
               Other devices
             </div>
           )}

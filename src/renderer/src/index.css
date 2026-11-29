@@ -95,10 +95,24 @@
   50%       { transform: scaleY(1); }
 }
 
-@keyframes record-ring {
-  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--rec-500) 60%, transparent); }
-  70%  { box-shadow: 0 0 0 8px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
+/* The recording pulse around the record button: a ring that swells and fades. Done with
+   transform + opacity on a separate layer (the ring is a static box-shadow on the element
+   being scaled) instead of animating box-shadow itself — a box-shadow animation repaints
+   every screen refresh on the main thread, transform/opacity run on the GPU compositor. */
+/* Kept deliberately gentle: it fades in from nothing (no pop at the start of each beat), peaks at
+   a low opacity, and drifts out slowly while it grows only a little — a slow breath, not a flash. */
+@keyframes record-halo {
+  0%   { opacity: 0;    transform: scale(1); }
+  20%  { opacity: 0.32; transform: scale(1); }
+  80%  { opacity: 0;    transform: scale(var(--halo-grow, 1.07)); }
+  100% { opacity: 0;    transform: scale(var(--halo-grow, 1.07)); }
+}
+
+/* The small "live" dots (cassette LED, status dot): a soft dim and return instead of Tailwind's
+   animate-pulse, which drops to half brightness every 2 s and reads as blinking. */
+@keyframes rec-blink {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.7; }
 }
 
 @keyframes vinyl-spin {
@@ -137,6 +151,26 @@
     opacity: 1;
     box-shadow: 0 0 0 0 transparent;
   }
+}
+
+/* Idle "press me" cue on the cassette's deck key: a soft amber halo that swells and
+   fades. Keeps the key's own drop shadow so it doesn't flatten while pulsing. */
+@keyframes key-nudge {
+  0%, 100% {
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 0 0 color-mix(in srgb, var(--color-amber-500) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 0 4px color-mix(in srgb, var(--color-amber-500) 45%, transparent);
+  }
+}
+
+/* One step of the cassette's mechanical counter: the drum rolls up by exactly one
+   digit cell (the column is two cells tall, so -50% is one cell). */
+@keyframes digit-roll {
+  from { translate: 0 0; }
+  to   { translate: 0 -50%; }
 }
 
 @keyframes on-air-in {
@@ -303,5 +337,15 @@ html, body, #root {
   .record-button-disc {
     width: 4.75rem;
     height: 4.75rem;
+  }
+  /* Cassette keeps its 112:72 shape via aspect-ratio, so only width shrinks. */
+  .record-button-cassette {
+    width: 6.5rem;
+  }
+  /* The deck key is sized for the full-size cassette; scale it with the smaller one.
+     The individual `scale` property (not transform) so the press-down translate and
+     the idle halo animation are unaffected. */
+  .record-button-key {
+    scale: 0.72;
   }
 }

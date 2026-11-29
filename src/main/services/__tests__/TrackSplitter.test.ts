@@ -4,7 +4,7 @@ import type { GsmtcService, GsmtcTrack } from '../GsmtcService'
 import type { RecordingEntry, TrackSplitterSettings } from '../TrackSplitter'
 
 // TrackSplitter drives everything through a real AudioRecorder (ffmpeg child process)
-// and touches the filesystem via FileManager/MetadataTagger/TrimPresetsStore. None of
+// and touches the filesystem via FileManager/MetadataTagger. None of
 // that is needed to exercise the splitter's own state machine and trim math, so every
 // collaborator is faked and the splitter is driven only through its public event-based
 // API (gsmtc events in, recordingStarted/recordingFinished events out).
@@ -73,15 +73,12 @@ vi.mock('../FileManager', () => ({
     ({ outputDir, artist, title, format }: { outputDir: string; artist: string; title: string; format: string }) =>
       `${outputDir}\\${artist} - ${title}.${format}`
   ),
-  swapExtension: (filePath: string, newExt: string) => filePath.replace(/\.[^.]+$/, `.${newExt}`)
+  swapExtension: (filePath: string, newExt: string) => filePath.replace(/\.[^.]+$/, `.${newExt}`),
+  ensureParentDir: vi.fn()
 }))
 
 vi.mock('../MetadataTagger', () => ({
   writeId3Tags: vi.fn().mockResolvedValue(undefined)
-}))
-
-vi.mock('../TrimPresetsStore', () => ({
-  getTrimPreset: vi.fn(() => null)
 }))
 
 vi.mock('../LosslessSourceCache', () => ({
