@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The download is smaller** — The app no longer packs in development files and a second copy of the media helper. The installer and portable files drop from about 230 MB to about 147 MB.
 - **The cassette's recording light is calmer** — It used to be a bright, pure red that didn't fit the app's warm palette. It now uses the app's recording tone (a soft terracotta), so it sits closer to the "Recording" dot and the pulsing ring. On the light theme the dot and ring are a deeper shade, so the light still looks a little brighter than they do.
 
 ## [2.6.1] - 2026-11-29

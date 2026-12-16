@@ -8,8 +8,13 @@ files:
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{tsconfig*.json,.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
+  # Dev-only folders and build output. Without these the asar swelled to ~177 MB
+  # (the .NET build output under native/ alone is ~109 MB).
+  - '!{native,docs,scripts,.claude,.remember,.impeccable,.playwright-mcp,.jez,.github}/**'
+  - '!{*.log,*.tsbuildinfo,*.md,vitest.config.ts,pnpm-workspace.yaml}'
+  # GsmtcHelper.exe ships via extraResources below; keep it out of the asar.
+  - '!resources/gsmtc-helper/**'
 asarUnpack:
-  - resources/**
   - node_modules/@ffmpeg-installer/**
 extraResources:
   - from: scripts/
