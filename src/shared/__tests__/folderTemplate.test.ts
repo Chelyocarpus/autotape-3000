@@ -112,7 +112,7 @@ describe('sanitizeSegment', () => {
   })
 
   it('prefixes reserved device names so the folder can actually be created', () => {
-    for (const name of ['CON', 'prn', 'Aux', 'NUL', 'COM1', 'lpt9', 'con.txt']) {
+    for (const name of ['CON', 'prn', 'Aux', 'NUL', 'COM1', 'lpt9', 'con.txt', 'COM¹', 'LPT²', 'com³.log']) {
       expect(sanitizeSegment(name)).toBe(`_${name}`)
     }
     expect(sanitizeSegment('Console')).toBe('Console') // only the exact reserved names
@@ -128,6 +128,15 @@ describe('sanitizeSegment', () => {
     const out = sanitizeSegment(long)
     expect(out.length).toBeLessThanOrEqual(MAX_SEGMENT_LENGTH)
     expect(out).not.toMatch(/[\s.]$/)
+  })
+
+  it('never cuts an emoji in half at the length limit', () => {
+    // The emoji is two UTF-16 units, so a cut right after the first would leave a lone surrogate.
+    const out = sanitizeSegment(`${'a'.repeat(MAX_SEGMENT_LENGTH - 1)}😀`)
+    expect(out).toBe('a'.repeat(MAX_SEGMENT_LENGTH - 1))
+    expect(out).not.toMatch(/[\uD800-\uDFFF]/)
+    // A whole emoji that fits is kept.
+    expect(sanitizeSegment(`${'a'.repeat(MAX_SEGMENT_LENGTH - 2)}😀`)).toBe(`${'a'.repeat(MAX_SEGMENT_LENGTH - 2)}😀`)
   })
 
   it('handles non-string input without throwing', () => {

@@ -61,7 +61,7 @@ const INVALID_CHARS = /[/\\:*?"<>|]/g
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f]/g
 /** Names Windows reserves for devices; a folder called "CON" can't be created or opened normally. */
-const RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+const RESERVED_NAME = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\..*)?$/i
 
 /**
  * Make one string safe to use as ONE folder name. Returns '' when nothing usable is left, so
@@ -74,15 +74,22 @@ const RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
  * - A name made only of dots ("." / "..") would mean "this/parent folder" — dropped.
  * - Windows silently strips trailing dots and spaces from folder names, which can make two
  *   different names collide or point somewhere unexpected — stripped here, explicitly.
- * - Reserved device names (CON, NUL, COM1 …) are prefixed with "_" so the folder can exist.
- * - Over-long names are cut to MAX_SEGMENT_LENGTH (and re-trimmed after cutting).
+ * - Reserved device names (CON, NUL, COM1 …, including the superscript forms COM¹ COM² COM³ and
+ *   LPT¹ LPT² LPT³ that Windows also reserves) are prefixed with "_" so the folder can exist.
+ * - Over-long names are cut to MAX_SEGMENT_LENGTH (and re-trimmed after cutting). A cut that
+ *   would leave half an emoji (a lone surrogate) drops that half, so two different names can't
+ *   both end in the same replacement character and land in one folder.
  */
 export function sanitizeSegment(raw: string): string {
   let s = (raw ?? '').replace(CONTROL_CHARS, '').replace(INVALID_CHARS, '_')
   const trim = (v: string): string => v.replace(/^\s+/, '').replace(/[\s.]+$/, '')
   s = trim(s)
   if (!s || /^\.+$/.test(s)) return ''
-  if (s.length > MAX_SEGMENT_LENGTH) s = trim(s.slice(0, MAX_SEGMENT_LENGTH))
+  if (s.length > MAX_SEGMENT_LENGTH) {
+    let cut = s.slice(0, MAX_SEGMENT_LENGTH)
+    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
+    s = trim(cut)
+  }
   if (!s) return ''
   if (RESERVED_NAME.test(s)) s = `_${s}`
   return s

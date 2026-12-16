@@ -73,17 +73,22 @@ export function SettingsPanel({
   const [customFolders, setCustomFolders] = useState<boolean | null>(null)
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<UserSettings | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
 
+  // Follow the shared settings: the first load, a change made elsewhere (the setup wizard saves
+  // the device and folder while this panel stays mounted behind it), and a failed save being
+  // rolled back. An edit still waiting in the debounce is the user's newest word, so it is kept.
   useEffect(() => {
-    if (settings && !local) setLocal(settings)
-  }, [settings, local])
+    if (settings && !pendingSaveRef.current) setLocal(settings)
+  }, [settings])
 
   // Flush any debounced save that hasn't fired yet so a change isn't lost if the panel closes quickly.
   useEffect(() => {
     return () => {
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current)
-        if (pendingSaveRef.current) save(pendingSaveRef.current)
+        // The panel is gone, so there is nowhere to show a failure; just don't leave it unhandled.
+        if (pendingSaveRef.current) save(pendingSaveRef.current).catch(() => {})
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -107,6 +112,16 @@ export function SettingsPanel({
 
   const foldersCustom = customFolders ?? presetIdFor(local.folderTemplate) === CUSTOM_PRESET_ID
 
+  /**
+   * Apply an edit now and save it after a short pause.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Stale base: `local` follows the shared settings (effect above), so an edit never writes
+   *   back an older device or folder that another screen has since saved.
+   * - A burst of edits: only the last one is saved, and it carries all the earlier ones.
+   * - A failed save: the shared value is rolled back (see useSettings), the field follows it,
+   *   and the warning below tells the user instead of leaving a value that was never stored.
+   */
   function update(patch: Partial<UserSettings>) {
     const next = { ...local!, ...patch }
     setLocal(next)
@@ -115,7 +130,10 @@ export function SettingsPanel({
     saveTimeoutRef.current = setTimeout(() => {
       saveTimeoutRef.current = null
       pendingSaveRef.current = null
-      save(next)
+      save(next).then(
+        () => setSaveFailed(false),
+        () => setSaveFailed(true)
+      )
     }, 500)
   }
 
@@ -126,6 +144,12 @@ export function SettingsPanel({
 
   return (
     <div className="flex flex-col gap-6 p-1">
+      {saveFailed && (
+        <p role="alert" className="text-xs text-[var(--rec-500)]">
+          Couldn&rsquo;t save your last change, so it was undone. Try again.
+        </p>
+      )}
+
       {/* ── Output ── */}
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Disc3}>Output</SectionHeader>
@@ -443,7 +467,7 @@ export function SettingsPanel({
           >
             Open setup wizard
           </Button>
-          <p className="text-xs text-zinc-500">Re-run the first-time setup to reconfigure FFmpeg, audio device, or save location.</p>
+          <p className="text-xs text-zinc-500">Re-run the first-time setup to change your audio device or save location.</p>
         </div>
       </div>
 

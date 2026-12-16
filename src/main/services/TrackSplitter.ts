@@ -76,9 +76,16 @@ export class TrackSplitter extends EventEmitter {
 
   /**
    * Enable recording. Sets settings and subscribes to GSMTC events.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Called twice (a double click, or two renderer windows): the second call only refreshes the
+   *   settings. Without this each call attached the four GSMTC handlers again, so every track
+   *   change was handled twice and could start two recordings of the same song.
+   * - Stop in between: stopListening() clears `_active`, so a later start subscribes again.
    */
   startListening(settings: TrackSplitterSettings): void {
     this._settings = settings
+    if (this._active) return
     this._active = true
 
     const currentTrack = this._gsmtc.currentTrack

@@ -636,9 +636,12 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
           <span className="text-sm font-semibold text-zinc-200 tracking-wide uppercase">
             Trim Recording
           </span>
+          {/* Disabled while saving, like Cancel and Escape: closing now would hide whether the
+              file was rewritten, and a failure would have nowhere to show. */}
           <button
-            className="ml-auto text-zinc-500 hover:text-zinc-300 transition-colors"
+            className="ml-auto text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-40 disabled:pointer-events-none"
             onClick={onClose}
+            disabled={isSaving}
             aria-label="Close"
           >
             <X className="w-4 h-4" />

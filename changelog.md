@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared. The space is now kept free, so nothing moves.
+- **You now see it when a recording fails to start or stop** — The failure shows up as an error in the recordings list. Clicking the record button twice quickly also no longer sends two requests, which could record the same song twice.
+- **A setting that can't be saved now says so** — The change is undone and Settings shows a message, instead of showing a value that was never stored. A change made in the setup wizard is no longer overwritten by your next edit in Settings.
+- **Setup no longer finishes without saving** — If your settings couldn't be loaded or saved, the setup wizard now stays open and tells you. Before, it closed and dropped your choices.
+- **The trim window can't be closed while it saves** — The X button is now off during a save, like Cancel, so you always see whether the save worked.
+- **A broken ffmpeg is named as the problem** — If ffmpeg can't run, the audio device list now says so and points you to the ffmpeg setting. Before, it claimed no capture device existed. Changing the ffmpeg location while the app is still starting also no longer leaves "Automatic" on a device the old ffmpeg found.
+- **More artist names make valid folders** — Names like "COM¹", and very long names that end in an emoji, no longer produce folders Windows can't create.
+- **The Settings text no longer promises FFmpeg setup** — The setup wizard never had an FFmpeg step.
 
 ### Changed
 
@@ -46,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Recordings can now be saved into folders** — A new "Save Into Folders" option in Settings sorts what you record into subfolders: by artist, by artist then album, by recording date, by year then month, by date then artist, or a pattern of your own (for example "{artist} ({year})"). File names stay the same, and folders are only created when a recording is actually saved. A song counts as a duplicate only if it's already in the folder it would be saved to, so the same song recorded on a different day isn't skipped when you sort by date. The default is still one folder.
 - **A new "Record Button" option in Settings lets you swap the spinning vinyl record for a cassette tape** — Its two reels turn and a small red light glows while you're recording; otherwise it holds still (reels also stay still if your system has "reduce motion" on). The cassette is the default; the vinyl record is still there if you prefer it.
-- **A new "Album Art Size" option in Settings lets you make the recording list's cover thumbnails Medium or Big** — Big is the default; Small gives a more compact list.
+- **A new "Album Art Size" option in Settings lets you make the recording list's cover thumbnails Small, Medium or Big** — Big is the default; Small gives a more compact list.
 
 ### Changed
 

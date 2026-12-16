@@ -21,6 +21,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **MP3 and WAV output**: configurable format and bitrate (128–320 kbps)
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Session filter**: lock recording to a specific source or follow whichever app is active
+- **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
 
@@ -82,6 +83,7 @@ All settings are in the **Settings** tab:
 | Setting | Default | Description |
 |---|---|---|
 | Output folder | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
+| Save into folders | One folder | Sort recordings into subfolders: by artist, artist then album, date, year then month, date then artist, or a custom pattern. Patterns use `{artist}`, `{album}`, `{date}`, `{year}`, `{month}` and `{day}`, for example `{artist}/{album}` |
 | Format | `mp3` | `mp3` or `wav` |
 | Bitrate | `320 kbps` | MP3 only |
 | Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |

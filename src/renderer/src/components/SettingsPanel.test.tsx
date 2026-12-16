@@ -1,6 +1,6 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { prefetchSettings, resetSettingsCache } from '../hooks/useIpc'
+import { prefetchSettings, resetSettingsCache, useSettings } from '../hooks/useIpc'
 import type { UserSettings } from '../types'
 import { SettingsPanel } from './SettingsPanel'
 import { TooltipProvider } from './ui/tooltip'
@@ -141,6 +141,56 @@ describe('SettingsPanel', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+})
+
+describe('SettingsPanel saving', () => {
+  const stored: UserSettings = {
+    outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+  }
+  beforeEach(() => {
+    resetSettingsCache()
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored))
+  })
+
+  it('does not write an older device back after another screen (the setup wizard) saved a new one', async () => {
+    const saveSettings = vi.fn(() => Promise.resolve())
+    window.electronAPI.saveSettings = saveSettings
+    renderPanel()
+    const folder = await screen.findByDisplayValue('C:\\Music')
+
+    // The wizard saves a different device while the panel stays mounted behind it.
+    const wizard = renderHook(() => useSettings())
+    await waitFor(() => expect(wizard.result.current.settings).not.toBeNull())
+    await act(async () => {
+      await wizard.result.current.save({ ...stored, deviceId: 'dshow:audio=CABLE Output' })
+    })
+    saveSettings.mockClear()
+
+    fireEvent.change(folder, { target: { value: 'D:\\Tapes' } })
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    expect(saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ outputDir: 'D:\\Tapes', deviceId: 'dshow:audio=CABLE Output' })
+    )
+  })
+
+  it('says so and shows the stored value again when a save fails', async () => {
+    window.electronAPI.saveSettings = vi.fn(() => Promise.reject(new Error('disk full')))
+    renderPanel()
+    const folder = await screen.findByDisplayValue('C:\\Music')
+
+    fireEvent.change(folder, { target: { value: 'D:\\Tapes' } })
+
+    expect(await screen.findByText(/couldn.t save your last change/i, undefined, { timeout: 2000 })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByDisplayValue('C:\\Music')).toBeInTheDocument())
+
+    // The next save that works clears the warning.
+    window.electronAPI.saveSettings = vi.fn(() => Promise.resolve())
+    fireEvent.change(screen.getByDisplayValue('C:\\Music'), { target: { value: 'E:\\Reels' } })
+    await waitFor(() => expect(screen.queryByText(/couldn.t save your last change/i)).not.toBeInTheDocument(), {
+      timeout: 2000
     })
   })
 })

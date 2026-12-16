@@ -74,8 +74,17 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.fl
 async function runOnce(sc) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'autotape-bench-ud-'))
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autotape-bench-out-'))
-  const app = await _electron.launch({ executablePath: exe, args: [MAIN, `--user-data-dir=${userData}`], cwd: REPO })
+  // The app drops its in-progress capture files into the temp folder. Give this run its own, so
+  // cleaning up afterwards can't touch capture files of a real Autotape running at the same time.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autotape-bench-tmp-'))
+  let app
   try {
+    app = await _electron.launch({
+      executablePath: exe,
+      args: [MAIN, `--user-data-dir=${userData}`],
+      cwd: REPO,
+      env: { ...process.env, TEMP: tmpDir, TMP: tmpDir }
+    })
     const win = await app.firstWindow()
     await win.waitForLoadState('domcontentloaded')
     await win.evaluate(async ([style, dir]) => {
@@ -121,14 +130,15 @@ async function runOnce(sc) {
       styleMs: d('RecalcStyleDuration') * 1000, layoutsPerSec: d('LayoutCount'), styleRecalcsPerSec: d('RecalcStyleCount')
     }
   } finally {
-    await app.close().catch(() => {})
+    // `app` is unset if the launch itself threw; the temp folders are removed either way.
+    if (app) await app.close().catch(() => {})
     fs.rmSync(userData, { recursive: true, force: true })
     fs.rmSync(outDir, { recursive: true, force: true })
+    fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 }
 
 ;(async () => {
-  const startedAt = Date.now()
   const rows = []
   for (const sc of SCENARIOS) {
     const runs = []
@@ -141,13 +151,4 @@ async function runOnce(sc) {
   console.log(`medians of ${REPEATS} runs, ${SECONDS}s samples (CPU % of one core; ms = main-thread ms per second):`)
   console.log(['scenario', 'totalCPU%', '(min–max)', 'renderer%', 'gpu%', 'main%', 'scriptMs', 'layoutMs', 'styleMs', 'layouts/s'].join('\t'))
   for (const r of rows) console.log([r.scenario, f(r.totalCpu), r.spread, f(r.rendererCpu), f(r.gpuCpu), f(r.mainCpu), f(r.scriptMs), f(r.layoutMs), f(r.styleMs), f(r.layoutsPerSec)].join('\t'))
-
-  // The app is closed mid-recording, which can leave an unfinished capture file behind.
-  // Remove only capture files created during THIS run, never older ones.
-  for (const f2 of fs.readdirSync(os.tmpdir())) {
-    if (/^autotape_.*\.wav$/.test(f2)) {
-      const p = path.join(os.tmpdir(), f2)
-      try { if (fs.statSync(p).mtimeMs >= startedAt) fs.rmSync(p, { force: true }) } catch { /* in use or already gone */ }
-    }
-  }
 })().catch((e) => { console.error(e); process.exit(1) })

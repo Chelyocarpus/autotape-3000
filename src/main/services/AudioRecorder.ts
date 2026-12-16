@@ -29,6 +29,8 @@ export class AudioRecorder extends EventEmitter {
   /** What the "Automatic" device (AUTO_DEVICE_ID) records from: a loopback device if one exists, else the first device. */
   private static _autoDshowInput: string | null | undefined = undefined
   private static _probePromise: Promise<void> | null = null
+  /** Bumped by resetProbe(); a probe only records its result while its own number is still current. */
+  private static _probeGeneration = 0
 
   // Every currently-spawned capture process (main + pre-warmed recorder), tracked so
   // the app can force-kill them on quit instead of leaving dshow capture running.
@@ -64,7 +66,7 @@ export class AudioRecorder extends EventEmitter {
    */
   static probe(): Promise<void> {
     if (!AudioRecorder._probePromise) {
-      AudioRecorder._probePromise = AudioRecorder._doProbe()
+      AudioRecorder._probePromise = AudioRecorder._doProbe(AudioRecorder._probeGeneration)
     }
     return AudioRecorder._probePromise
   }
@@ -74,11 +76,22 @@ export class AudioRecorder extends EventEmitter {
    * re-runs detection. Call this after changing the ffmpeg path.
    */
   static resetProbe(): void {
+    AudioRecorder._probeGeneration++
     AudioRecorder._probePromise = null
     AudioRecorder._autoDshowInput = undefined
   }
 
-  private static async _doProbe(): Promise<void> {
+  /**
+   * Robustness / pitfalls guarded against:
+   * - A late result from a superseded probe: the user can save a new ffmpeg path while the first
+   *   probe (old binary) is still listing devices. resetProbe() bumps the generation, so the old
+   *   probe's result, or its failure, is dropped instead of overwriting what the new binary found.
+   *   Without this, "Automatic" could record from a device only the old ffmpeg listed.
+   * - A failed probe: recorded as "no automatic device" (null) rather than left undefined, so the
+   *   recorder falls back instead of waiting on a result that will never come.
+   */
+  private static async _doProbe(generation: number): Promise<void> {
+    const isCurrent = (): boolean => generation === AudioRecorder._probeGeneration
     try {
       // Wait for the verified path (off the main thread) rather than guessing: this probe
       // is the one caller that must know the ffmpeg it runs actually works.
@@ -86,6 +99,7 @@ export class AudioRecorder extends EventEmitter {
       const dshowOut = await runFfmpegAsync(binary, [
         '-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'
       ])
+      if (!isCurrent()) return
       // Same parsing and same pick as the device list shown in the UI, so the "Automatic" entry
       // and what actually records can't disagree.
       const auto = pickAutoDevice(parseDshowAudioNames(dshowOut).map((name) => ({ name })))
@@ -93,7 +107,7 @@ export class AudioRecorder extends EventEmitter {
       log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput ?? '(none)'}`)
     } catch (err) {
       log(`[AudioRecorder] probe failed: ${(err as Error).message}`)
-      AudioRecorder._autoDshowInput = null
+      if (isCurrent()) AudioRecorder._autoDshowInput = null
     }
   }
 

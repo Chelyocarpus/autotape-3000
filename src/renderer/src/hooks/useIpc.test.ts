@@ -144,3 +144,119 @@ describe('useRecording', () => {
     expect(result.current.silenceWarning).toBe(false)
   })
 })
+
+describe('useSettings save failure', () => {
+  beforeEach(() => resetSettingsCache())
+
+  it('puts the old value back for every consumer and rethrows when the main process rejects', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(baseSettings))
+    window.electronAPI.saveSettings = vi.fn(() => Promise.reject(new Error('disk full')))
+
+    const a = renderHook(() => useSettings())
+    const b = renderHook(() => useSettings())
+    await waitFor(() => expect(a.result.current.settings).toEqual(baseSettings))
+    await waitFor(() => expect(b.result.current.settings).toEqual(baseSettings))
+
+    let thrown: unknown
+    await act(async () => {
+      thrown = await a.result.current.save({ ...baseSettings, bitrate: 128 }).catch((e: unknown) => e)
+    })
+
+    expect(thrown).toEqual(new Error('disk full'))
+    expect(a.result.current.settings?.bitrate).toBe(320)
+    expect(b.result.current.settings?.bitrate).toBe(320)
+    // A later mount must not see the value that was never stored either.
+    const later = renderHook(() => useSettings())
+    expect(later.result.current.settings?.bitrate).toBe(320)
+  })
+
+  it('does not undo a newer successful save when an older one fails late', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(baseSettings))
+    let failOlder: (e: Error) => void = () => {}
+    window.electronAPI.saveSettings = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { failOlder = reject }))
+      .mockResolvedValueOnce(undefined)
+
+    const { result } = renderHook(() => useSettings())
+    await waitFor(() => expect(result.current.settings).toEqual(baseSettings))
+
+    let older: Promise<void> = Promise.resolve()
+    await act(async () => {
+      older = result.current.save({ ...baseSettings, bitrate: 128 })
+      older.catch(() => {})
+      await result.current.save({ ...baseSettings, bitrate: 192 })
+    })
+    await act(async () => {
+      failOlder(new Error('late failure'))
+      await older.catch(() => {})
+    })
+
+    expect(result.current.settings?.bitrate).toBe(192)
+  })
+})
+
+describe('useRecording start and stop', () => {
+  it('sends one start request for a double click, and ignores clicks while it is pending', async () => {
+    let finishStart: () => void = () => {}
+    window.electronAPI.startRecording = vi.fn(() => new Promise<void>((r) => { finishStart = r }))
+
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    let first: Promise<void> = Promise.resolve()
+    await act(async () => {
+      first = result.current.start()
+      await result.current.start()
+    })
+    expect(window.electronAPI.startRecording).toHaveBeenCalledTimes(1)
+    expect(result.current.isRecording).toBe(false)
+
+    await act(async () => {
+      finishStart()
+      await first
+    })
+    expect(result.current.isRecording).toBe(true)
+  })
+
+  it('shows a failed start as an error entry, stays idle, and can be retried', async () => {
+    window.electronAPI.startRecording = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('ffmpeg is missing'))
+      .mockResolvedValueOnce(undefined)
+    const onEntry = vi.fn()
+
+    const { result } = renderHook(() => useRecording(onEntry))
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.isRecording).toBe(false)
+    expect(onEntry).toHaveBeenCalledTimes(1)
+    expect(onEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', title: 'Couldn’t start recording', error: 'ffmpeg is missing' })
+    )
+
+    await act(async () => {
+      await result.current.start() // the busy flag was released, so a retry goes through
+    })
+    expect(result.current.isRecording).toBe(true)
+    expect(onEntry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed stop as an error entry and stays in the recording state', async () => {
+    const onEntry = vi.fn()
+    const { result } = renderHook(() => useRecording(onEntry))
+    await act(async () => {
+      await result.current.start()
+    })
+    window.electronAPI.stopRecording = vi.fn(() => Promise.reject(new Error('encoder crashed')))
+
+    await act(async () => {
+      await result.current.stop()
+    })
+
+    expect(result.current.isRecording).toBe(true)
+    expect(onEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', title: 'Couldn’t stop recording', error: 'encoder crashed' })
+    )
+  })
+})

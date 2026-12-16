@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSettingsCache } from '../hooks/useIpc'
-import { OnboardingWizard } from './OnboardingWizard'
+import { ONBOARDING_KEY, OnboardingWizard } from './OnboardingWizard'
 
 describe('OnboardingWizard', () => {
   it('moves initial focus into the dialog instead of leaving it on <body>', async () => {
@@ -104,5 +104,64 @@ describe('OnboardingWizard save location step', () => {
     await openOutputStep('Music')
     expect(screen.getByRole('button', { name: /finish setup/i })).toBeDisabled()
     expect(screen.getByRole('alert')).toHaveTextContent(/full path/i)
+  })
+})
+
+describe('OnboardingWizard when settings cannot be loaded or saved', () => {
+  const stored = {
+    outputDir: 'D:\\Tapes', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+  } as const
+
+  beforeEach(() => {
+    resetSettingsCache()
+    localStorage.removeItem(ONBOARDING_KEY)
+    vi.spyOn(window.electronAPI, 'getAudioDevices').mockResolvedValue([{ id: 'default', name: 'Automatic' }])
+  })
+
+  it('keeps Continue off and offers a retry when settings failed to load, then recovers', async () => {
+    vi.spyOn(window.electronAPI, 'getSettings').mockRejectedValueOnce(new Error('ipc down')).mockResolvedValue(stored)
+    render(<OnboardingWizard onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }))
+    await screen.findByRole('heading', { name: 'Audio Capture Device' })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t load your settings/i)
+    expect(screen.getByRole('button', { name: /^continue/i })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^continue/i })).toBeEnabled())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('stays open, says so, and does not mark setup done when the final save fails', async () => {
+    vi.spyOn(window.electronAPI, 'getSettings').mockResolvedValue(stored)
+    vi.spyOn(window.electronAPI, 'saveSettings').mockRejectedValue(new Error('disk full'))
+    const onComplete = vi.fn()
+    render(<OnboardingWizard onComplete={onComplete} />)
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }))
+    await screen.findByRole('heading', { name: 'Audio Capture Device' })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^continue/i })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /^continue/i }))
+    // The device save fails too: the wizard must not move on to the next step.
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t save/i)
+    expect(screen.queryByRole('heading', { name: 'Save Location' })).not.toBeInTheDocument()
+
+    // Once saving works, Continue then Finish go through and only then is setup marked done.
+    vi.spyOn(window.electronAPI, 'saveSettings').mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: /^continue/i }))
+    await screen.findByRole('heading', { name: 'Save Location' })
+    expect(onComplete).not.toHaveBeenCalled()
+    expect(localStorage.getItem(ONBOARDING_KEY)).toBeNull()
+
+    vi.spyOn(window.electronAPI, 'saveSettings').mockRejectedValue(new Error('disk full'))
+    fireEvent.click(screen.getByRole('button', { name: /finish setup/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t save/i)
+    expect(onComplete).not.toHaveBeenCalled()
+    expect(localStorage.getItem(ONBOARDING_KEY)).toBeNull()
+
+    vi.spyOn(window.electronAPI, 'saveSettings').mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: /finish setup/i }))
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(localStorage.getItem(ONBOARDING_KEY)).toBe('1')
   })
 })

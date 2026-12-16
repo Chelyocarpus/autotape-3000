@@ -166,6 +166,29 @@ describe('TrackSplitter', () => {
     vi.mocked(console.log).mockRestore()
   })
 
+  it('startListening() twice (a double click) attaches the GSMTC handlers once, not twice', async () => {
+    const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+
+    splitter.startListening(makeSettings({ minSaveSeconds: 1 }))
+    const recordersAfterFirst = FakeRecorder.instances.length
+    splitter.startListening(makeSettings({ minSaveSeconds: 7 }))
+
+    for (const event of ['trackChanged', 'trackMetadataUpdated', 'playStateChanged', 'artworkUpdated']) {
+      expect(gsmtc.listenerCount(event)).toBe(1)
+    }
+    // The second call neither starts another warm recorder nor re-runs the start-up work...
+    expect(FakeRecorder.instances).toHaveLength(recordersAfterFirst)
+    // ...but it does take the newer settings.
+    expect((splitter as unknown as { _settings: TrackSplitterSettings })._settings.minSaveSeconds).toBe(7)
+
+    // After a stop, listening works again and still attaches exactly one handler per event.
+    await splitter.stopListening()
+    expect(gsmtc.listenerCount('trackChanged')).toBe(0)
+    splitter.startListening(makeSettings())
+    expect(gsmtc.listenerCount('trackChanged')).toBe(1)
+  })
+
   it('trims the warm-recorder pre-roll and computes the precise duration at the next track change, using a graceful stop', async () => {
     const T0 = 1_000_000
     vi.setSystemTime(T0)
