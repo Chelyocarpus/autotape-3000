@@ -195,7 +195,7 @@ function FinalizingRow({ track, thumbSize }: { track: GsmtcTrack; thumbSize: Thu
       </div>
       <TrackTitle title={track.title || 'Unknown'} artist={track.artist} />
       <Leader />
-      <span className="text-[11px] text-zinc-500 tracking-wide shrink-0">Rewinding…</span>
+      <span className="text-[11px] text-zinc-500 tracking-wide shrink-0">Saving…</span>
     </div>
   )
 }
@@ -214,8 +214,8 @@ function EmptyState() {
         </svg>
       </div>
       <div className="flex flex-col items-center gap-1 text-center">
-        <p className="text-[0.65625rem] font-semibold text-zinc-400 uppercase tracking-widest">No tapes yet</p>
-        <p className="text-[11px] text-zinc-500 max-w-40 leading-relaxed">Press play on tape to start your first mixtape.</p>
+        <p className="text-[0.65625rem] font-semibold text-zinc-400 uppercase tracking-widest">No recordings yet</p>
+        <p className="text-[11px] text-zinc-500 max-w-40 leading-relaxed">Press the record button, then play music. Autotape saves each song as its own file.</p>
       </div>
     </div>
   )

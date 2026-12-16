@@ -19,20 +19,22 @@ export interface IdleTrack {
  *
  * Robustness / pitfalls guarded against:
  * - Over-promising: recording starts from wherever the song already is, and with nothing playing
- *   it only arms and waits, so the hints say "start taping" / "arm", never "tape this track".
+ *   it only arms and waits, so the hints say "start recording" / "arm", never "record this track".
  * - Missing or blank metadata: a track with no title is treated as "no music".
  */
 export function idleCaption(track: IdleTrack | undefined, hot: boolean): { status: string; detail: string } {
   if (!track?.title?.trim()) {
     return {
       status: 'Waiting for music',
-      detail: hot ? 'Press to arm. Taping starts with the music' : 'Play something to get going'
+      detail: hot ? 'Press to arm. Recording starts when music plays' : 'Play music in any app to record it'
     }
   }
   if (track.isPlaying) {
-    return { status: 'Ready to roll', detail: hot ? 'Press to start taping' : '' }
+    return { status: 'Ready to record', detail: hot ? 'Press to start recording' : '' }
   }
-  return { status: 'Paused', detail: hot ? 'Taping starts when you hit play' : '' }
+  // Paused behaves like "nothing playing": pressing only arms; recording begins when playback
+  // resumes in the music app (TrackSplitter). The app itself has no play button to press.
+  return { status: 'Paused', detail: hot ? 'Press to arm, then resume your music' : '' }
 }
 
 export const RECORD_STYLE_KEY = 'autotape-record-style'
@@ -404,7 +406,7 @@ function TapeCassette({
       <circle cx="79" cy="60" r="2.4" fill={SHELL} />
       {/* "Live" LED: dark at rest, steady amber when music is playing and the deck is ready,
           softly pulsing red while recording — the only red. While recording it also gets a
-          faint glow of the same red, so the cassette itself shows it is taping even when the
+          faint glow of the same red, so the cassette itself shows it is recording even when the
           reels are still (reduced motion) — the key's word and this light are then the cues. */}
       {/* Always drawn and faded, not added/removed, so on stop it fades out together with the
           light's own colour instead of vanishing half a second before it. */}

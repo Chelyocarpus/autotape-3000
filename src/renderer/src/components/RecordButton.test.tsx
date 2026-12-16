@@ -252,7 +252,7 @@ describe('idle caption', () => {
   const playing = { title: 'Solar', artist: 'Reble', isPlaying: true }
 
   it('says what the app sees: music playing, paused, or none', () => {
-    expect(idleCaption(playing, false).status).toBe('Ready to roll')
+    expect(idleCaption(playing, false).status).toBe('Ready to record')
     expect(idleCaption({ ...playing, isPlaying: false }, false).status).toBe('Paused')
     expect(idleCaption(undefined, false).status).toBe('Waiting for music')
     expect(idleCaption({ title: '  ', artist: '', isPlaying: true }, false).status).toBe('Waiting for music')
@@ -273,14 +273,18 @@ describe('idle caption', () => {
   })
 
   it('swaps in what pressing does while the pointer or focus is on the button, and says only what is true', () => {
-    expect(idleCaption(playing, true).detail).toBe('Press to start taping')
-    expect(idleCaption({ ...playing, isPlaying: false }, true).detail).toBe('Taping starts when you hit play')
+    expect(idleCaption(playing, true).detail).toBe('Press to start recording')
+    expect(idleCaption({ ...playing, isPlaying: false }, true).detail).toBe('Press to arm, then resume your music')
     expect(idleCaption(undefined, true).detail).toMatch(/arm/i)
     expect(idleCaption(playing, true).detail).not.toMatch(/this track/i)
   })
 
   it('with nothing playing, nudges the user to play something', () => {
-    expect(idleCaption(undefined, false).detail).toBe('Play something to get going')
+    expect(idleCaption(undefined, false).detail).toBe('Play music in any app to record it')
+  })
+
+  it('with nothing playing, the hover hint says pressing only arms the recorder', () => {
+    expect(idleCaption(undefined, true).detail).toBe('Press to arm. Recording starts when music plays')
   })
 
   function renderIdle(track?: { title: string; artist: string; isPlaying: boolean }) {
@@ -292,7 +296,7 @@ describe('idle caption', () => {
   it('no longer shows a static "Click to start" line, and does not repeat the song title', () => {
     renderIdle(playing)
     expect(screen.queryByText(/click to start/i)).not.toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('Ready to roll')
+    expect(screen.getByRole('status')).toHaveTextContent('Ready to record')
     expect(screen.queryByText(/solar/i)).not.toBeInTheDocument()
   })
 
@@ -301,10 +305,10 @@ describe('idle caption', () => {
     const button = screen.getByRole('button', { name: /start recording/i })
 
     fireEvent.mouseEnter(button)
-    expect(screen.getByText('Press to start taping')).toBeInTheDocument()
+    expect(screen.getByText('Press to start recording')).toBeInTheDocument()
 
     fireEvent.mouseLeave(button)
-    expect(screen.queryByText('Press to start taping')).not.toBeInTheDocument()
+    expect(screen.queryByText('Press to start recording')).not.toBeInTheDocument()
   })
 
   it('lights the cassette LED amber only when music is playing', () => {

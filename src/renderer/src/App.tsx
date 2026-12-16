@@ -79,20 +79,6 @@ export function App() {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
   }, [])
 
-  const titleClickRef = useRef(0)
-  const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [titleSecret, setTitleSecret] = useState(false)
-  const handleTitleClick = useCallback(() => {
-    titleClickRef.current += 1
-    if (titleTimerRef.current) clearTimeout(titleTimerRef.current)
-    titleTimerRef.current = setTimeout(() => { titleClickRef.current = 0 }, 1500)
-    if (titleClickRef.current >= 5) {
-      titleClickRef.current = 0
-      setTitleSecret(true)
-      setTimeout(() => setTitleSecret(false), 3000)
-    }
-  }, [])
-
   const [showOnboarding, setShowOnboarding] = useState(
     () => !localStorage.getItem(ONBOARDING_KEY)
   )
@@ -140,19 +126,7 @@ export function App() {
           <svg viewBox="0 0 256 256" className="w-4 h-4 shrink-0 text-zinc-500" fill="currentColor" aria-hidden="true">
               <path d="M224,44H32A20,20,0,0,0,12,64V192a20,20,0,0,0,20,20H224a20,20,0,0,0,20-20V64A20,20,0,0,0,224,44Zm-4,144H183l-12.6-16.8A8,8,0,0,0,164,168H92a8,8,0,0,0-6.4,3.2L73,188H36V68H220ZM82,152h92a34,34,0,0,0,0-68H82a34,34,0,0,0,0,68Zm0-44a10,10,0,1,1-10,10A10,10,0,0,1,82,108Zm102,10a10,10,0,1,1-10-10A10,10,0,0,1,184,118Zm-42.5,10h-27a34.08,34.08,0,0,0,0-20h27a34.08,34.08,0,0,0,0,20Z"/>
             </svg>
-          {/* Plain text, not a button: the five-click easter egg is mouse-only on purpose, so it
-              must not add a do-nothing stop to the keyboard tab order or a "button" to screen readers. */}
-          <span
-            className="app-no-drag text-xs font-semibold text-zinc-500 tracking-widest uppercase"
-            onClick={handleTitleClick}
-          >
-            Autotape 3000
-          </span>
-          {titleSecret && (
-            <span className="text-[0.65625rem] text-zinc-500 tracking-widest uppercase animate-[on-air-in_0.2s_ease_forwards]">
-              Tuned in.
-            </span>
-          )}
+          <span className="text-xs font-semibold text-zinc-500 tracking-widest uppercase">Autotape 3000</span>
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -298,7 +272,7 @@ export function SilenceDialog({ onDismiss }: { onDismiss: () => void }) {
             <AlertTriangle className="h-5 w-5 text-[var(--rec-500)]" />
           </span>
           <div>
-            <p id="silence-dialog-title" className="text-sm font-semibold text-zinc-100">Tape's rolling, but nothing's coming through</p>
+            <p id="silence-dialog-title" className="text-sm font-semibold text-zinc-100">Recording, but no sound is coming in</p>
             <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
               Autotape is recording but picking up silence. Check that your audio device in Settings matches where your music is playing.
             </p>

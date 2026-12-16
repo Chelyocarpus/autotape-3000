@@ -28,7 +28,7 @@ function entry(overrides: Partial<RecordingEntry>): RecordingEntry {
 describe('RecordingLog', () => {
   it('shows an empty state when there are no entries', () => {
     renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
-    expect(screen.getByText(/no tapes yet/i)).toBeInTheDocument()
+    expect(screen.getByText(/no recordings yet/i)).toBeInTheDocument()
   })
 
   it('renders one row per status without crashing', () => {
@@ -240,7 +240,7 @@ describe('RecordingLog', () => {
     expect(frame?.className).toContain(widthClass)
   })
 
-  it('shows the in-progress recording as "Rewinding…" and the empty list as "No tapes yet"', () => {
+  it('shows the in-progress recording as "Saving…"', () => {
     renderWithTooltip(
       <RecordingLog
         entries={[]}
@@ -249,7 +249,7 @@ describe('RecordingLog', () => {
       />
     )
     expect(screen.getByText('Just Stopped')).toBeInTheDocument()
-    expect(screen.getByText('Rewinding…')).toBeInTheDocument()
+    expect(screen.getByText('Saving…')).toBeInTheDocument()
   })
 })
 

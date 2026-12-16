@@ -754,7 +754,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                     tabIndex={0}
                     role="slider"
                     aria-label="Trim start"
-                    title="Fast-forward: drag to skip the intro"
+                    title="Drag to cut the start"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={startSec}
@@ -781,7 +781,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
                     tabIndex={0}
                     role="slider"
                     aria-label="Trim end"
-                    title="Rewind: drag to cut the ending"
+                    title="Drag to cut the end"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={endSec}
@@ -862,7 +862,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
           <Button variant="outline" size="sm" onClick={onClose} disabled={isSaving}>Cancel</Button>
           <Button variant="rust" size="sm" onClick={handleSave} disabled={isSaving || isLoading || !!loadError}>
             {isSaving ? (
-              <><Loader2 className="w-3.5 h-3.5 animate-spin" />Splicing…</>
+              <><Loader2 className="w-3.5 h-3.5 animate-spin" />Saving…</>
             ) : (
               <><Scissors className="w-3.5 h-3.5" />Save trimmed file</>
             )}
