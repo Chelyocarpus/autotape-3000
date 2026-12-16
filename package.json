@@ -6,6 +6,9 @@
   "author": "autotape3000",
   "homepage": "https://github.com/Chelyocarpus/autotape-3000",
   "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
