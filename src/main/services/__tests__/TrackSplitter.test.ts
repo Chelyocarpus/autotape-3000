@@ -925,6 +925,37 @@ describe('TrackSplitter', () => {
       expect(finished[0]).toMatchObject({ status: 'error' })
     })
 
+    it('waits for ffmpeg to really exit when an error arrives while it is still running, then deletes its temp file', async () => {
+      const { splitter, finished } = await recordingSongA(9_080_000)
+      const rec = activeRecorder(splitter)
+
+      // An error with the process still alive (isRunning stays true) is not yet the end.
+      rec.emit('error', new Error('could not signal ffmpeg'))
+      expect(finished).toHaveLength(0)
+
+      // When it does exit, the song is reported once and the half-written file is removed.
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\late.wav')
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
+      expect(unlinkSync).toHaveBeenCalledWith('C:\\tmp\\late.wav')
+    })
+
+    it('ends a pending stop even when a listener of the error row throws', async () => {
+      const { splitter } = await recordingSongA(9_090_000)
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      splitter.on('recordingFinished', () => { throw new Error('window already closed') })
+      await splitter.stopAfterTrack()
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      expect(() => rec.emit('stopped', 'C:\\tmp\\crashed.wav')).toThrow('window already closed')
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+    })
+
     it('does not report a stop the app asked for as a crash', async () => {
       const T0 = 9_100_000
       const { splitter, finished } = await recordingSongA(T0)
