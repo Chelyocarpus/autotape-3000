@@ -50,11 +50,13 @@ export function isLikelyNextTrack(prev: GsmtcTrack, next: GsmtcTrack): boolean {
 export declare interface GsmtcService {
   on(event: 'trackChanged', listener: (oldTrack: GsmtcTrack, newTrack: GsmtcTrack) => void): this
   on(event: 'trackMetadataUpdated', listener: (track: GsmtcTrack) => void): this
+  on(event: 'trackDisplayUpdated', listener: (track: GsmtcTrack) => void): this
   on(event: 'artworkUpdated', listener: (track: GsmtcTrack) => void): this
   on(event: 'playStateChanged', listener: (isPlaying: boolean) => void): this
   on(event: 'error', listener: (err: Error) => void): this
   emit(event: 'trackChanged', oldTrack: GsmtcTrack, newTrack: GsmtcTrack): boolean
   emit(event: 'trackMetadataUpdated', track: GsmtcTrack): boolean
+  emit(event: 'trackDisplayUpdated', track: GsmtcTrack): boolean
   emit(event: 'artworkUpdated', track: GsmtcTrack): boolean
   emit(event: 'playStateChanged', isPlaying: boolean): boolean
   emit(event: 'error', err: Error): boolean
@@ -81,6 +83,8 @@ export class GsmtcService extends EventEmitter {
   private _metadataPending = false
   private _metadataPendingPollCount = 0
   private _prevTrackBeforeReset: GsmtcTrack = { ...EMPTY_TRACK }
+  /** True once the display-only preview for the current pending wait has been sent (at most one per wait). */
+  private _pendingPreviewSent = false
   private _consecutiveFailures = 0
   private _failed = false
 
@@ -365,6 +369,18 @@ export class GsmtcService extends EventEmitter {
           this.emit('trackMetadataUpdated', track)
           void this._fetchArtworkForTrack(track)
         }
+      } else if (track.title && !this._pendingPreviewSent) {
+        // The poll has a title but it matches the track before the reset: either the same song
+        // repeating (its metadata never changes, so we would wait out the full timeout) or a
+        // source whose metadata lags behind its position. The recorder keeps waiting, but the
+        // window should not stay blank meanwhile, so send the title for display only. It carries
+        // the cover art of the matching pre-reset track and is sent once per wait.
+        this._pendingPreviewSent = true
+        this.emit('trackDisplayUpdated', {
+          ...track,
+          albumArtFile: this._prevTrackBeforeReset.albumArtFile,
+          albumArtMime: this._prevTrackBeforeReset.albumArtMime
+        })
       }
       return
     }
@@ -389,6 +405,7 @@ export class GsmtcService extends EventEmitter {
         this._prevTrackBeforeReset = { ...prev }
         this._metadataPending = true
         this._metadataPendingPollCount = 0
+        this._pendingPreviewSent = false
         this._currentTrack = sentinel
         this.emit('trackChanged', prev, sentinel)
       } else {

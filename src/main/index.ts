@@ -309,6 +309,12 @@ function wireGsmtc(): void {
     mainWindow?.webContents.send('gsmtc:track-changed', track)
   })
 
+  // While GsmtcService waits to see whether the metadata changes (a repeated song never changes
+  // it), it sends the unchanged title for display only. The recorder does not listen to this.
+  gsmtcService.on('trackDisplayUpdated', (track) => {
+    mainWindow?.webContents.send('gsmtc:track-changed', track)
+  })
+
   gsmtcService.on('playStateChanged', (isPlaying) => {
     mainWindow?.webContents.send('gsmtc:play-state', isPlaying)
   })

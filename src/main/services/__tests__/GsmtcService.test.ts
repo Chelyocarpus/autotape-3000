@@ -158,6 +158,87 @@ describe('GsmtcService sentinel position', () => {
   })
 })
 
+describe('GsmtcService display preview while metadata is pending', () => {
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+  })
+
+  function startWithSentinel() {
+    const service = new GsmtcService()
+    const display = vi.fn()
+    const metadata = vi.fn()
+    service.on('trackDisplayUpdated', display)
+    service.on('trackMetadataUpdated', metadata)
+    service.start()
+    // Poll 1: a song that has been playing for a while, with cover art already known.
+    latestLineHandler!(
+      JSON.stringify(track({ positionMs: 180_000, albumArtFile: 'C:\\art\\cover.jpg', albumArtMime: 'image/jpeg' }))
+    )
+    // Poll 2: position resets, metadata still the same -> sentinel, now waiting.
+    latestLineHandler!(JSON.stringify(track({ positionMs: 220 })))
+    return { service, display, metadata }
+  }
+
+  it('shows a repeated song right away instead of waiting out the timeout', () => {
+    const { display, metadata } = startWithSentinel()
+
+    // Poll 3: the same song repeating, so the title never changes.
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000 })))
+
+    expect(display).toHaveBeenCalledTimes(1)
+    expect(display.mock.calls[0][0]).toMatchObject({ title: 'Title', artist: 'Artist', isPlaying: true })
+    // The recorder is told nothing yet: it still waits to see whether the metadata changes.
+    expect(metadata).not.toHaveBeenCalled()
+  })
+
+  it('keeps the cover art of the matching pre-reset track', () => {
+    const { display } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000 })))
+    expect(display.mock.calls[0][0]).toMatchObject({ albumArtFile: 'C:\\art\\cover.jpg', albumArtMime: 'image/jpeg' })
+  })
+
+  it('sends the preview once per wait, not on every poll', () => {
+    const { display } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000 })))
+    latestLineHandler!(JSON.stringify(track({ positionMs: 2_000 })))
+    latestLineHandler!(JSON.stringify(track({ positionMs: 3_000 })))
+    expect(display).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends no preview when the poll has no title yet', () => {
+    const { display } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ title: '', artist: '', album: '', positionMs: 1_000 })))
+    expect(display).not.toHaveBeenCalled()
+  })
+
+  it('sends no preview when playback has stopped during the wait', () => {
+    const { display } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000, isPlaying: false })))
+    expect(display).not.toHaveBeenCalled()
+  })
+
+  it('sends the real metadata, not a preview, when a different song arrives', () => {
+    const { display, metadata } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ title: 'Next Song', artist: 'Other', positionMs: 1_000 })))
+    expect(display).not.toHaveBeenCalled()
+    expect(metadata).toHaveBeenCalledTimes(1)
+    expect(metadata.mock.calls[0][0]).toMatchObject({ title: 'Next Song' })
+  })
+
+  it('sends a preview again for the next wait', () => {
+    const { display } = startWithSentinel()
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000 })))
+    // Let the wait end by timeout (30 polls), then play on and reset again.
+    for (let i = 0; i < 30; i++) latestLineHandler!(JSON.stringify(track({ positionMs: 2_000 + i * 500 })))
+    latestLineHandler!(JSON.stringify(track({ positionMs: 20_000 })))
+    latestLineHandler!(JSON.stringify(track({ positionMs: 100 })))
+    latestLineHandler!(JSON.stringify(track({ positionMs: 1_000 })))
+    expect(display.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+})
+
 describe('GsmtcService helper process spawn', () => {
   beforeEach(() => {
     spawnMock.mockReset()
