@@ -283,6 +283,24 @@ describe('useRecording start and stop', () => {
     expect(result.current.stopPending).toBe(false)
   })
 
+  it('a second click made before React re-renders still stops right away', async () => {
+    window.electronAPI.stopRecording = vi.fn().mockResolvedValueOnce('pending').mockResolvedValueOnce('stopped')
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => {
+      await result.current.start()
+    })
+
+    // Both clicks use the handler from the same render, as a fast double click would.
+    const stop = result.current.stop
+    await act(async () => {
+      await stop()
+      await stop()
+    })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(1, { afterTrack: true })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(2)
+    expect(result.current.isRecording).toBe(false)
+  })
+
   it('goes straight to idle when the first stop has nothing to wait for', async () => {
     window.electronAPI.stopRecording = vi.fn().mockResolvedValue('stopped')
     const { result } = renderHook(() => useRecording(vi.fn()))

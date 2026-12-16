@@ -500,6 +500,8 @@ export class TrackSplitter extends EventEmitter {
             error: TrackSplitter.DUPLICATE_SKIP_REASON,
             startedAt: Date.now()
           } satisfies RecordingEntry)
+          // The recording being waited on was just discarded, so there is no song left to wait for.
+          if (this._active && this._stopAfterTrack) this._endSession()
         })
         return
       }
@@ -509,6 +511,12 @@ export class TrackSplitter extends EventEmitter {
       this.emit('recordingStarted', track)
       this.emit('recordingTrackUpdated', track)
     } else if (!this._recorder.isRunning && !this._pendingMetadataUpdate) {
+      // The recording being waited on is gone (the recorder died): the wait is over, and a pending
+      // stop must not quietly start a new recording.
+      if (this._stopAfterTrack) {
+        this._endSession()
+        return
+      }
       log(`[Splitter] trackMetadataUpdated: recorder not running — starting fresh for "${track.title}"`)
       // Recorder stopped before metadata arrived (very rare race) — start fresh.
       if (track.isPlaying && track.title) {

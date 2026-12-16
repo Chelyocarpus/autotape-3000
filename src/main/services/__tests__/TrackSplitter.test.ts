@@ -770,6 +770,51 @@ describe('TrackSplitter', () => {
       expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok', durationSec: 4 })
     })
 
+    it('ends the wait when the song being waited on turns out to be a duplicate and is discarded', async () => {
+      const T0 = 8_370_000
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const ended = vi.fn()
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('sessionEnded', ended)
+      splitter.startListening(makeSettings())
+
+      // The song starts before its title is known, so it is recorded under a placeholder.
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: '', artist: '', isPlaying: true }))
+      await flush()
+      await expect(splitter.stopAfterTrack()).resolves.toBe('pending')
+
+      // The title arrives and the file already exists: the recording is discarded.
+      vi.mocked(resolveOutputPath).mockReturnValue(null)
+      gsmtc.emit('trackMetadataUpdated', track({ title: 'Song A', artist: 'Artist A', isPlaying: true }))
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ status: 'skipped' })
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('does not start a new recording from a metadata update once the recorder behind the wait has died', async () => {
+      const T0 = 8_390_000
+      const { gsmtc, splitter, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      // ffmpeg dies mid-song, then the source re-sends the song's metadata.
+      ;(splitter as unknown as { _recorder: { isRunning: boolean } })._recorder.isRunning = false
+      const startsBefore = FakeRecorder.instances.length
+      gsmtc.emit('trackMetadataUpdated', { ...songA, album: 'Refreshed' })
+      await flush()
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(FakeRecorder.instances).toHaveLength(startsBefore)
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
     it('does not carry a finished wait into the next recording session', async () => {
       const T0 = 8_400_000
       const { gsmtc, splitter, ended, songA } = await recordingSongA(T0)
