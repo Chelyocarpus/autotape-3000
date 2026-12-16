@@ -601,4 +601,239 @@ describe('TrackSplitter', () => {
     expect(unlinkSync).toHaveBeenCalled()
     expect(LosslessSourceCache.register).not.toHaveBeenCalled()
   })
+
+  describe('stop after this song', () => {
+    /** A splitter that is recording `songA`, started at T0. */
+    async function recordingSongA(T0: number, settings: Partial<TrackSplitterSettings> = {}) {
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const ended = vi.fn()
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('sessionEnded', ended)
+      splitter.startListening(makeSettings(settings))
+      const songA = track({ artist: 'Artist A', title: 'Song A', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+      return { gsmtc, splitter, finished, ended, songA }
+    }
+
+    it('keeps recording the current song, then saves it and stops at the next track change without starting the next', async () => {
+      const T0 = 8_000_000
+      const { gsmtc, splitter, finished, ended, songA } = await recordingSongA(T0)
+
+      await expect(splitter.stopAfterTrack()).resolves.toBe('pending')
+      expect(splitter.isStopPending).toBe(true)
+      // Nothing was cut: the song is still being captured and nothing is saved yet.
+      expect(finished).toHaveLength(0)
+      expect(ended).not.toHaveBeenCalled()
+
+      vi.setSystemTime(T0 + 4_000)
+      const songB = track({ artist: 'Artist B', title: 'Song B', positionMs: 0, isPlaying: true })
+      const instancesBefore = FakeRecorder.instances.length
+      gsmtc.emit('trackChanged', songA, songB)
+      await flush()
+
+      // Song A is saved in full, with the same cut point a normal track change uses...
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok', durationSec: 4 })
+      // ...song B is not recorded, no new warm recorder is started, and the session is over.
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(FakeRecorder.instances.slice(instancesBefore).filter((r) => r.isRunning)).toHaveLength(0)
+      for (const event of ['trackChanged', 'trackMetadataUpdated', 'playStateChanged', 'artworkUpdated']) {
+        expect(gsmtc.listenerCount(event)).toBe(0)
+      }
+      // The warm recorder was shut down and nothing keeps capturing.
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('does not end on a metadata refresh of the same song', async () => {
+      const T0 = 8_100_000
+      const { gsmtc, splitter, finished, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      vi.setSystemTime(T0 + 1_000)
+      gsmtc.emit('trackChanged', songA, { ...songA, album: 'Late album' })
+      await flush()
+
+      expect(ended).not.toHaveBeenCalled()
+      expect(finished).toHaveLength(0)
+      expect(splitter.isStopPending).toBe(true)
+    })
+
+    it('a second request (stop now) saves what was recorded at once and clears the wait', async () => {
+      const T0 = 8_200_000
+      const { gsmtc, splitter, finished, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      vi.setSystemTime(T0 + 2_000)
+      await splitter.stopListening()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+      expect(splitter.isStopPending).toBe(false)
+      // A later track change does nothing: it is no longer listening.
+      gsmtc.emit('trackChanged', songA, track({ title: 'Song B' }))
+      await flush()
+      expect(finished).toHaveLength(1)
+      expect(ended).not.toHaveBeenCalled()
+    })
+
+    it('stops at once, with nothing to wait for, when no song is being recorded', async () => {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+
+      await expect(splitter.stopAfterTrack()).resolves.toBe('stopped')
+      expect(splitter.isStopPending).toBe(false)
+      expect(gsmtc.listenerCount('trackChanged')).toBe(0)
+
+      // Not listening at all: still 'stopped', and nothing is left armed.
+      await expect(splitter.stopAfterTrack()).resolves.toBe('stopped')
+      expect(splitter.isStopPending).toBe(false)
+    })
+
+    it('ends the session when the music stops while waiting, after saving the song', async () => {
+      const T0 = 8_300_000
+      const { gsmtc, splitter, finished, ended } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      vi.setSystemTime(T0 + 3_000)
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+    })
+
+    it('ends the wait when playback stops on a source that is not the selected one', async () => {
+      const T0 = 8_350_000
+      const { gsmtc, splitter, finished, ended } = await recordingSongA(T0, { sessionFilter: 'Spotify.exe' })
+      await splitter.stopAfterTrack()
+
+      vi.setSystemTime(T0 + 3_000)
+      gsmtc.currentTrack = track({ sourceAppId: 'Other.exe', isPlaying: false })
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(gsmtc.listenerCount('playStateChanged')).toBe(0)
+    })
+
+    it('a pause followed at once by a resume does not leave a recorder running after the session ends', async () => {
+      const T0 = 8_360_000
+      const { gsmtc, splitter, finished, ended } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      // The pause's stop is slow to settle (ffmpeg takes a moment to exit)...
+      FakeRecorder.manualStop = true
+      vi.setSystemTime(T0 + 3_000)
+      gsmtc.currentTrack = track({ title: 'Song A', artist: 'Artist A', isPlaying: false })
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      // ...and playback resumes before it has.
+      gsmtc.currentTrack = track({ title: 'Song A', artist: 'Artist A', isPlaying: true })
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+
+      // Let every stop settle: the pause's, then the warm recorder shut down when the session ends.
+      FakeRecorder.releaseNextStop()
+      await flush()
+      FakeRecorder.releaseNextStop()
+      await flush()
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(finished).toHaveLength(1)
+      // Nothing — neither a recording nor a warm recorder — is still capturing.
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('saves the full song when the next track arrives paused part-way in', async () => {
+      const T0 = 8_380_000
+      const { gsmtc, splitter, finished, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      vi.setSystemTime(T0 + 4_000)
+      // A paused song's position is where it was left, not time that has passed since the switch.
+      gsmtc.emit('trackChanged', songA, track({ title: 'Song B', isPlaying: false, positionMs: 30_000 }))
+      await flush()
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok', durationSec: 4 })
+    })
+
+    it('ends the wait when the song being waited on turns out to be a duplicate and is discarded', async () => {
+      const T0 = 8_370_000
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const ended = vi.fn()
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('sessionEnded', ended)
+      splitter.startListening(makeSettings())
+
+      // The song starts before its title is known, so it is recorded under a placeholder.
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: '', artist: '', isPlaying: true }))
+      await flush()
+      await expect(splitter.stopAfterTrack()).resolves.toBe('pending')
+
+      // The title arrives and the file already exists: the recording is discarded.
+      vi.mocked(resolveOutputPath).mockReturnValue(null)
+      gsmtc.emit('trackMetadataUpdated', track({ title: 'Song A', artist: 'Artist A', isPlaying: true }))
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ status: 'skipped' })
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('does not start a new recording from a metadata update once the recorder behind the wait has died', async () => {
+      const T0 = 8_390_000
+      const { gsmtc, splitter, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      // ffmpeg dies mid-song, then the source re-sends the song's metadata.
+      ;(splitter as unknown as { _recorder: { isRunning: boolean } })._recorder.isRunning = false
+      const startsBefore = FakeRecorder.instances.length
+      gsmtc.emit('trackMetadataUpdated', { ...songA, album: 'Refreshed' })
+      await flush()
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(FakeRecorder.instances).toHaveLength(startsBefore)
+      expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('does not carry a finished wait into the next recording session', async () => {
+      const T0 = 8_400_000
+      const { gsmtc, splitter, ended, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+      vi.setSystemTime(T0 + 2_000)
+      gsmtc.emit('trackChanged', songA, track({ title: 'Song B', positionMs: 0 }))
+      await flush()
+      expect(ended).toHaveBeenCalledTimes(1)
+
+      // Start again: the next song change records normally instead of ending the session.
+      gsmtc.currentTrack = track({ title: 'Song C', isPlaying: true })
+      splitter.startListening(makeSettings())
+      expect(splitter.isStopPending).toBe(false)
+      vi.setSystemTime(T0 + 5_000)
+      const songD = track({ artist: 'Artist D', title: 'Song D', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, songD)
+      await flush()
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(gsmtc.listenerCount('trackChanged')).toBe(1)
+    })
+  })
 })

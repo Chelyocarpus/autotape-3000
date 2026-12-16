@@ -41,7 +41,8 @@ function makeElectronApiMock(): Window['electronAPI'] {
     listSessions: () => Promise.resolve([]),
 
     startRecording: () => Promise.resolve(),
-    stopRecording: () => Promise.resolve(),
+    stopRecording: () => Promise.resolve('stopped' as const),
+    onRecordingEnded: () => () => {},
     onRecordingStarted: () => () => {},
     onRecordingFinished: () => () => {},
     onRecordingFinalizing: () => () => {},

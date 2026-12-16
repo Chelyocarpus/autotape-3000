@@ -259,4 +259,113 @@ describe('useRecording start and stop', () => {
       expect.objectContaining({ status: 'error', title: 'Couldn’t stop recording', error: 'encoder crashed' })
     )
   })
+
+  it('first click waits for the song to end, a second click stops right away', async () => {
+    window.electronAPI.stopRecording = vi.fn().mockResolvedValueOnce('pending').mockResolvedValueOnce('stopped')
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => {
+      await result.current.start()
+    })
+
+    await act(async () => {
+      await result.current.stop()
+    })
+    expect(window.electronAPI.stopRecording).toHaveBeenLastCalledWith({ afterTrack: true })
+    expect(result.current.isRecording).toBe(true)
+    expect(result.current.stopPending).toBe(true)
+
+    await act(async () => {
+      await result.current.stop()
+    })
+    // The second request carries no "after the song" option: it is the plain, immediate stop.
+    expect(window.electronAPI.stopRecording).toHaveBeenLastCalledWith()
+    expect(result.current.isRecording).toBe(false)
+    expect(result.current.stopPending).toBe(false)
+  })
+
+  it('a second click made before React re-renders still stops right away', async () => {
+    window.electronAPI.stopRecording = vi.fn().mockResolvedValueOnce('pending').mockResolvedValueOnce('stopped')
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => {
+      await result.current.start()
+    })
+
+    // Both clicks use the handler from the same render, as a fast double click would.
+    const stop = result.current.stop
+    await act(async () => {
+      await stop()
+      await stop()
+    })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(1, { afterTrack: true })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(2)
+    expect(result.current.isRecording).toBe(false)
+  })
+
+  it('goes straight to idle when the first stop has nothing to wait for', async () => {
+    window.electronAPI.stopRecording = vi.fn().mockResolvedValue('stopped')
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => {
+      await result.current.start()
+      await result.current.stop()
+    })
+    expect(result.current.isRecording).toBe(false)
+    expect(result.current.stopPending).toBe(false)
+  })
+
+  it('returns to idle by itself when the main process says the song is over', async () => {
+    let ended: () => void = () => {}
+    window.electronAPI.onRecordingEnded = vi.fn((cb: () => void) => {
+      ended = cb
+      return () => {}
+    })
+    window.electronAPI.stopRecording = vi.fn().mockResolvedValue('pending')
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => {
+      await result.current.start()
+      await result.current.stop()
+    })
+    expect(result.current.stopPending).toBe(true)
+
+    act(() => ended())
+    expect(result.current.isRecording).toBe(false)
+    expect(result.current.stopPending).toBe(false)
+  })
+
+  it('a failed stop-now keeps waiting so the click can be tried again, and a new recording starts clean', async () => {
+    window.electronAPI.stopRecording = vi
+      .fn()
+      .mockResolvedValueOnce('pending')
+      .mockRejectedValueOnce(new Error('busy'))
+      .mockResolvedValueOnce('stopped')
+    const onEntry = vi.fn()
+    const { result } = renderHook(() => useRecording(onEntry))
+    await act(async () => {
+      await result.current.start()
+    })
+    await act(async () => {
+      await result.current.stop()
+    })
+    expect(result.current.stopPending).toBe(true)
+    await act(async () => {
+      await result.current.stop() // the stop-now request, rejected
+    })
+    // Calls: wait-for-song, stop-now (no options), then the retry below also stop-now.
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(1, { afterTrack: true })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(2)
+    expect(onEntry).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', error: 'busy' }))
+    expect(result.current.isRecording).toBe(true)
+    expect(result.current.stopPending).toBe(true)
+
+    await act(async () => {
+      await result.current.stop()
+    })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(3)
+    expect(result.current.isRecording).toBe(false)
+
+    await act(async () => {
+      await result.current.start()
+    })
+    expect(result.current.isRecording).toBe(true)
+    expect(result.current.stopPending).toBe(false)
+  })
 })

@@ -38,7 +38,17 @@ const api = {
 
   // Recording
   startRecording: () => ipcRenderer.invoke('recorder:start') as Promise<void>,
-  stopRecording: () => ipcRenderer.invoke('recorder:stop') as Promise<void>,
+  // `afterTrack`: let the song being recorded finish first. Resolves 'pending' while it waits,
+  // or 'stopped' once recording is off.
+  stopRecording: (options?: { afterTrack?: boolean }) =>
+    ipcRenderer.invoke('recorder:stop', options) as Promise<'pending' | 'stopped'>,
+
+  // Recording ended on its own (a "stop after this song" request finished).
+  onRecordingEnded: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('recorder:ended', handler)
+    return (): void => void ipcRenderer.off('recorder:ended', handler)
+  },
 
   onRecordingStarted: (cb: (track: GsmtcTrack) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, track: GsmtcTrack) => cb(track)

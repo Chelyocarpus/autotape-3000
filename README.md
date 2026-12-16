@@ -42,6 +42,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 2. Run the installer or launch the portable executable. It doesn't need admin rights. [Installer or portable?](#installer-or-portable) compares the two.
 3. On first launch, a setup wizard prompts you to choose an audio device and output folder.
 4. Hit the record button, then play music in any GSMTC-enabled app. Recordings split with each track change.
+5. To stop, click the button once to finish the current song and then stop, or click it twice to stop right away.
 
 > [!NOTE]
 > ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → ffmpeg Binary**.

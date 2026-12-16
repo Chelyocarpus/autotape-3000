@@ -48,6 +48,8 @@ interface RecordButtonProps {
   /** Which artwork the button wears. Defaults to the cassette. */
   recordStyle?: RecordStyle
   isRecording: boolean
+  /** A first click on Stop is waiting for the current song to end; the next click stops now. */
+  stopPending?: boolean
   elapsed: number
   trackCount: number
   /** What's playing now; the idle caption and the cassette's ready light follow it. */
@@ -437,6 +439,7 @@ function TapeCassette({
 export function RecordButton({
   recordStyle = 'cassette',
   isRecording,
+  stopPending = false,
   elapsed,
   trackCount,
   track,
@@ -444,6 +447,8 @@ export function RecordButton({
   onStop,
 }: RecordButtonProps) {
   const isCassette = recordStyle === 'cassette'
+  // Only meaningful while recording; a stale flag can't relabel the idle button.
+  const waiting = isRecording && stopPending
   // Pointer over the button, or keyboard focus on it: the caption then says what pressing does.
   // Focus from a mouse click doesn't count (it would leave the hint stuck after a click).
   const [pointerOver, setPointerOver] = useState(false)
@@ -481,8 +486,14 @@ export function RecordButton({
           onMouseLeave={() => setPointerOver(false)}
           onFocus={(e) => setKeyboardFocus(e.currentTarget.matches(':focus-visible'))}
           onBlur={() => setKeyboardFocus(false)}
-          aria-label={isRecording ? 'Stop recording' : 'Start recording'}
-          title={isRecording ? 'Click to stop recording' : 'Click to start recording'}
+          aria-label={waiting ? 'Stop recording now' : isRecording ? 'Stop recording after this song' : 'Start recording'}
+          title={
+            waiting
+              ? 'Click again to stop right away'
+              : isRecording
+                ? 'Click to stop after this song. Click twice to stop right away'
+                : 'Click to start recording'
+          }
         >
           {/* Recording pulse. Its own layer, animated with transform/opacity only (see
               record-halo in index.css); under reduced motion it's hidden and the button
@@ -532,7 +543,7 @@ export function RecordButton({
                   : <Circle className="w-2.5 h-2.5 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
                 }
                 {/* aria-hidden: the button's own aria-label already names the action */}
-                <span aria-hidden="true">{isRecording ? 'Stop' : 'Rec'}</span>
+                <span aria-hidden="true">{waiting ? 'Now' : isRecording ? 'Stop' : 'Rec'}</span>
               </span>
             ) : isRecording ? (
               <Square className="w-5 h-5 fill-white text-white drop-shadow" />
@@ -555,9 +566,14 @@ export function RecordButton({
                 {formatElapsed(elapsed)}
               </p>
             )}
-            <p className="text-[11px] text-[var(--rec-500)]/90 mt-1 flex items-center gap-1.5 justify-center uppercase tracking-widest">
+            {/* A live region, so the change to "Stops after song" is read out. Same one line and
+                height as "Recording", so the layout below doesn't move. */}
+            <p
+              role="status"
+              className="text-[11px] text-[var(--rec-500)]/90 mt-1 flex items-center gap-1.5 justify-center uppercase tracking-widest"
+            >
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--rec-500)] motion-safe:animate-[rec-blink_3.2s_ease-in-out_infinite] inline-block" />
-              Recording
+              {waiting ? 'Stops after song' : 'Recording'}
             </p>
           </>
         ) : (

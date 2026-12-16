@@ -407,6 +407,11 @@ function wireSplitter(): void {
     mainWindow?.webContents.send('recorder:finalizing', track)
   })
 
+  // A "stop after this song" request finished by itself — the window needs to go back to idle.
+  trackSplitter.on('sessionEnded', () => {
+    mainWindow?.webContents.send('recorder:ended')
+  })
+
   trackSplitter.on('error', (err) => {
     logError('[Splitter] error', err)
   })
@@ -516,8 +521,18 @@ function registerIpcHandlers(): void {
     })
   })
 
-  handleTrusted('recorder:stop', async () => {
+  // Robustness / pitfalls guarded against:
+  // - Untrusted payload: only a literal `{ afterTrack: true }` asks for the gentle stop; anything
+  //   else (missing, malformed, truthy-but-not-true) is the plain immediate stop, never a no-op
+  //   that leaves recording running.
+  // - Reporting what happened: the result says whether recording is still running ('pending',
+  //   waiting for the song to end) or off ('stopped'), so the window never guesses.
+  handleTrusted('recorder:stop', async (_event, options: unknown): Promise<'pending' | 'stopped'> => {
+    const afterTrack =
+      typeof options === 'object' && options !== null && (options as { afterTrack?: unknown }).afterTrack === true
+    if (afterTrack) return trackSplitter.stopAfterTrack()
     await trackSplitter.stopListening()
+    return 'stopped'
   })
 
   // Settings

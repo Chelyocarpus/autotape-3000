@@ -191,7 +191,7 @@ describe('RecordButton', () => {
 
     const { container: rec } = render(<RecordButton recordStyle="cassette" isRecording {...props} />)
     expect(rec.querySelector('button')?.textContent).toMatch(/stop/i)
-    expect(rec.querySelector('button')?.getAttribute('title')).toBe('Click to stop recording')
+    expect(rec.querySelector('button')?.getAttribute('title')).toMatch(/stop after this song.*twice.*right away/i)
     expect(rec.querySelector('button span[class*="key-nudge"]')).toBeNull()
   })
 
@@ -245,6 +245,34 @@ describe('RecordButton', () => {
     // may carry a size transition.
     expect(container.querySelectorAll('svg [class*="duration-1000"]')).toHaveLength(0)
     expect(container.querySelectorAll('svg [class*="transition-[r]"]')).toHaveLength(0)
+  })
+})
+
+describe('stop after this song', () => {
+  const props = { elapsed: 5, trackCount: 0, onStart: vi.fn() }
+
+  it('first says one click waits for the song, then says the next click stops now', () => {
+    const onStop = vi.fn()
+    const { rerender } = render(<RecordButton isRecording onStop={onStop} {...props} />)
+    let button = screen.getByRole('button', { name: 'Stop recording after this song' })
+    expect(screen.getByRole('status')).toHaveTextContent('Recording')
+    fireEvent.click(button)
+    expect(onStop).toHaveBeenCalledTimes(1)
+
+    rerender(<RecordButton isRecording stopPending onStop={onStop} {...props} />)
+    button = screen.getByRole('button', { name: 'Stop recording now' })
+    expect(button.getAttribute('title')).toMatch(/again to stop right away/i)
+    expect(button.textContent).toMatch(/now/i)
+    // One line, announced to screen readers.
+    expect(screen.getByRole('status')).toHaveTextContent('Stops after song')
+    fireEvent.click(button)
+    expect(onStop).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a stale "waiting" flag when not recording', () => {
+    render(<RecordButton isRecording={false} stopPending onStop={vi.fn()} {...props} />)
+    expect(screen.getByRole('button', { name: 'Start recording' })).toBeInTheDocument()
+    expect(screen.queryByText(/stops after song/i)).not.toBeInTheDocument()
   })
 })
 
