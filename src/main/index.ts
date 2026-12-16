@@ -1,7 +1,7 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, net, screen, nativeTheme, Notification } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { join, extname, resolve, sep } from 'path'
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
 import { release, tmpdir } from 'os'
@@ -25,6 +25,7 @@ import {
 } from './services/security'
 import { isAbsoluteWindowsPath } from '../shared/paths'
 import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
+import { resolvePortableDataDir } from './portableData'
 
 // Must be called before app.whenReady() — marks the scheme as safe for fetch() in the renderer.
 protocol.registerSchemesAsPrivileged([
@@ -36,11 +37,24 @@ protocol.registerSchemesAsPrivileged([
 // has no console, so this file (<userData>\logs\autotape.log) is where a bug report starts.
 setLogLevel(is.dev ? 'debug' : 'info')
 
+// Portable build: keep settings, logs and browser data in a folder next to the exe instead of
+// %APPDATA%. This must run before the first app.getPath('userData') (the log file just below) and
+// before the app is ready, or part of the data lands in the default folder.
+const portableData = resolvePortableDataDir(process.env, { mkdirSync, writeFileSync, unlinkSync }, process.pid)
+if (portableData.kind === 'portable') {
+  app.setPath('userData', portableData.dir)
+  app.setPath('sessionData', join(portableData.dir, 'session'))
+}
+
 initLogFile(join(app.getPath('userData'), 'logs'))
 log(
   `[App] Autotape 3000 v${app.getVersion()} starting (electron ${process.versions.electron}, ` +
     `Windows ${release()}, ${is.dev ? 'dev' : 'packaged'})`
 )
+if (portableData.kind === 'portable') log(`[App] Portable mode: data is stored in ${portableData.dir}`)
+else if (portableData.kind === 'fallback') {
+  logWarn(`[App] Portable mode off, using the default data folder: ${portableData.reason}`)
+}
 
 // "Monitor" only observes: Electron's own crash dialog and exit behaviour stay as they were.
 process.on('uncaughtExceptionMonitor', (err, origin) => {
