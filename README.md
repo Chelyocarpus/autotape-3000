@@ -94,6 +94,20 @@ All settings are in the **Settings** tab:
 
 ---
 
+## Troubleshooting
+
+Autotape writes a log file you can attach to a bug report:
+
+```
+%APPDATA%\autotape3000\logs\autotape.log
+```
+
+It records startup, each song that starts or stops recording, and any error with its details. The folder keeps the current file and up to three older ones (`autotape.1.log` to `autotape.3.log`), about 4 MB in total. Old lines are deleted automatically.
+
+The log includes song titles and artist names, plus the folder paths Autotape saves to. Look it over before you post it.
+
+---
+
 ## Development
 This is optional and not needed to run the app, but if you want to build from source or contribute, here are the instructions:
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
-import { log } from './log'
+import { log, logWarn } from './log'
 import NodeID3 from 'node-id3'
 import { parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 
@@ -106,7 +106,7 @@ export class AudioRecorder extends EventEmitter {
       AudioRecorder._autoDshowInput = auto ? `audio=${auto.name}` : null
       log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput ?? '(none)'}`)
     } catch (err) {
-      log(`[AudioRecorder] probe failed: ${(err as Error).message}`)
+      logWarn('[AudioRecorder] probe failed', err)
       if (isCurrent()) AudioRecorder._autoDshowInput = null
     }
   }
@@ -451,7 +451,7 @@ export class AudioRecorder extends EventEmitter {
         await AudioRecorder._retrimMp3FromSource(binary, filePath, losslessSourcePath, startSec, endSec, bitrate)
         return { usedLosslessSource: true }
       } catch (err) {
-        log(`[AudioRecorder] retrim from lossless source failed, falling back to lossy re-encode: ${(err as Error).message}`)
+        logWarn('[AudioRecorder] retrim from lossless source failed, falling back to lossy re-encode', err)
       }
     }
 

@@ -4,7 +4,7 @@ import { join, extname, resolve, sep } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
-import { tmpdir } from 'os'
+import { release, tmpdir } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { GsmtcService } from './services/GsmtcService'
 import { TrackSplitter } from './services/TrackSplitter'
@@ -15,6 +15,7 @@ import { loadSettings, saveSettings } from './services/SettingsStore'
 import { setFfmpegOverride, redetectFfmpegPath, resolveFfmpegPath } from './services/FfmpegResolver'
 import { loadTheme, saveTheme, type Theme } from './services/ThemeStore'
 import { sanitizeSettings } from './services/settingsValidation'
+import { flushLog, initLogFile, log, logError, logWarn, setLogLevel } from './services/log'
 import { isKnownRecording, registerRecording } from './services/RecordingRegistry'
 import {
   assertValidTrimRange,
@@ -29,6 +30,34 @@ import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'autotape-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
 ])
+
+// ─── Logging ───────────────────────────────────────────────────────────────
+// Set up before anything else can fail, so a startup crash is in the file too. The packaged app
+// has no console, so this file (<userData>\logs\autotape.log) is where a bug report starts.
+setLogLevel(is.dev ? 'debug' : 'info')
+
+initLogFile(join(app.getPath('userData'), 'logs'))
+log(
+  `[App] Autotape 3000 v${app.getVersion()} starting (electron ${process.versions.electron}, ` +
+    `Windows ${release()}, ${is.dev ? 'dev' : 'packaged'})`
+)
+
+// "Monitor" only observes: Electron's own crash dialog and exit behaviour stay as they were.
+process.on('uncaughtExceptionMonitor', (err, origin) => {
+  logError(`[App] Uncaught exception (${origin})`, err)
+  flushLog()
+})
+process.on('unhandledRejection', (reason) => {
+  logError('[App] Unhandled promise rejection', reason)
+})
+app.on('render-process-gone', (_event, _webContents, details) => {
+  logError(`[App] Window process gone: ${details.reason} (exit code ${details.exitCode})`)
+  flushLog()
+})
+app.on('child-process-gone', (_event, details) => {
+  logError(`[App] ${details.type} process gone: ${details.reason} (exit code ${details.exitCode})`)
+  flushLog()
+})
 
 let mainWindow: BrowserWindow | null = null
 let _flushWindowState: (() => void) | null = null
@@ -167,14 +196,14 @@ function registerArtProtocol(): void {
         return new Response('Missing path', { status: 400 })
       }
       if (!isWithinTempDir(filePathParam)) {
-        console.error('[ArtProtocol] Rejected path outside temp dir:', filePathParam)
+        logWarn(`[ArtProtocol] Rejected path outside temp dir: ${filePathParam}`)
         return new Response('Forbidden', { status: 403 })
       }
 
       const fileUrl = pathToFileURL(filePathParam).toString()
       return net.fetch(fileUrl)
     } catch (error) {
-      console.error('[ArtProtocol] Failed to serve album art:', error)
+      logError('[ArtProtocol] Failed to serve album art', error)
       return new Response('Failed to load art', { status: 500 })
     }
   })
@@ -188,13 +217,13 @@ function registerArtProtocol(): void {
         return new Response('Missing path', { status: 400 })
       }
       if (!isWithinTempDir(filePathParam)) {
-        console.error('[AudioProtocol] Rejected path outside temp dir:', filePathParam)
+        logWarn(`[AudioProtocol] Rejected path outside temp dir: ${filePathParam}`)
         return new Response('Forbidden', { status: 403 })
       }
       const fileUrl = pathToFileURL(filePathParam).toString()
       return net.fetch(fileUrl, { headers: request.headers })
     } catch (error) {
-      console.error('[AudioProtocol] Failed to serve audio:', error)
+      logError('[AudioProtocol] Failed to serve audio', error)
       return new Response('Failed to load audio', { status: 500 })
     }
   })
@@ -282,9 +311,24 @@ function createWindow(): void {
     if (isSafeExternalUrl(details.url)) {
       void shell.openExternal(details.url)
     } else {
-      console.error('[Window] Refused to open a non-web link:', details.url.slice(0, 200))
+      logWarn(`[Window] Refused to open a non-web link: ${details.url.slice(0, 200)}`)
     }
     return { action: 'deny' }
+  })
+
+  // The window's own errors and warnings (failed saves, React crashes) end up in the log file
+  // too; a packaged build has no dev tools open to show them. Plain info/debug output stays out.
+  mainWindow.webContents.on('console-message', (details) => {
+    if (details.level !== 'error' && details.level !== 'warning') return
+    const where = details.sourceId ? ` (${details.sourceId.split(/[\\/]/).pop()}:${details.lineNumber})` : ''
+    const text = `[Window] ${details.message}${where}`
+    if (details.level === 'error') logError(text)
+    else logWarn(text)
+  })
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    // -3 is a navigation that was cancelled on purpose (ERR_ABORTED), not a failure.
+    if (errorCode === -3) return
+    logError(`[Window] Failed to load ${isMainFrame ? 'the app page' : 'a frame'}: ${errorDescription} (${errorCode}) ${validatedURL}`)
   })
 
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
@@ -325,9 +369,9 @@ function wireGsmtc(): void {
 
   gsmtcService.on('error', (err) => {
     if (gsmtcService.isFailed) {
-      console.error('[GSMTC] permanently stopped:', err.message)
+      logError('[GSMTC] permanently stopped', err)
     } else {
-      console.error('[GSMTC]', err.message)
+      logWarn('[GSMTC] error', err)
     }
   })
 }
@@ -350,7 +394,7 @@ function wireSplitter(): void {
   })
 
   trackSplitter.on('error', (err) => {
-    console.error('[Splitter]', err.message)
+    logError('[Splitter] error', err)
   })
 
   trackSplitter.on('silenceWarning', () => {
@@ -393,7 +437,9 @@ function trustedFrames(): TrustedFrames {
  * Robustness / pitfalls guarded against:
  * - A handler reachable from some other web contents or frame (a child window, a page the window
  *   was navigated to): every channel is registered through here, so none can be forgotten.
- * - Silent failure: a rejected call throws (the renderer's invoke() rejects) and is logged.
+ * - Silent failure: a rejected call throws (the renderer's invoke() rejects) and is logged once,
+ *   here, with the channel name and the original error (so handlers don't each need to log).
+ * - Logging breaking the call: logging never throws, and the original error is rethrown unchanged.
  */
 function handleTrusted(
   channel: string,
@@ -404,10 +450,19 @@ function handleTrusted(
 ): void {
   ipcMain.handle(channel, (event, ...args) => {
     if (!isTrustedSender(event, mainWindow, trustedFrames())) {
-      console.error(`[IPC] Rejected "${channel}" from an untrusted sender:`, event.senderFrame?.url)
+      logWarn(`[IPC] Rejected "${channel}" from an untrusted sender: ${event.senderFrame?.url}`)
       throw new Error(`Rejected IPC call "${channel}" from an untrusted sender`)
     }
-    return listener(event, ...args)
+    const logFailure = (err: unknown): never => {
+      logError(`[IPC] "${channel}" failed`, err)
+      throw err
+    }
+    try {
+      const result = listener(event, ...args)
+      return result instanceof Promise ? result.catch(logFailure) : result
+    } catch (err) {
+      return logFailure(err)
+    }
   })
 }
 
@@ -629,4 +684,6 @@ app.on('window-all-closed', async () => {
 // closes that gap, which is out of scope here.
 app.on('before-quit', () => {
   AudioRecorder.killAll()
+  log('[App] Quitting')
+  flushLog()
 })

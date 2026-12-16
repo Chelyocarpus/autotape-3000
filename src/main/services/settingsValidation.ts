@@ -1,7 +1,7 @@
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
 import type { DuplicateAction, MediaFormat, UserSettings } from '../../shared/types'
-import { log } from './log'
+import { logWarn } from './log'
 
 const FORMATS: readonly MediaFormat[] = ['mp3', 'wav']
 const DUPLICATE_ACTIONS: readonly DuplicateAction[] = ['skip', 'overwrite', 'increment']
@@ -75,6 +75,6 @@ export function sanitizeSettings(
     return s === '' || isValidFfmpegPath(s) ? s : undefined
   })
 
-  if (rejected.length > 0) log(`[Settings] ignored invalid value(s) for: ${rejected.join(', ')}`)
+  if (rejected.length > 0) logWarn(`[Settings] ignored invalid value(s) for: ${rejected.join(', ')}`)
   return { settings: out, rejected }
 }

@@ -21,7 +21,7 @@ vi.mock('fs', () => {
 })
 vi.mock('electron', () => ({ app: { isPackaged: false } }))
 vi.mock('@ffmpeg-installer/ffmpeg', () => ({ default: { path: 'C:\\bundled\\ffmpeg.exe' } }))
-vi.mock('../log', () => ({ log: vi.fn() }))
+vi.mock('../log', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }))
 
 type ExecCb = (err: Error | null, stdout: string, stderr: string) => void
 

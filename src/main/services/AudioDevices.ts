@@ -1,6 +1,6 @@
 import { execFile } from 'child_process'
 import { resolveFfmpegPath } from './FfmpegResolver'
-import { log } from './log'
+import { log, logDebug, logWarn } from './log'
 import { AUTO_DEVICE_ID, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import type { AudioDevice } from '../../shared/types'
 
@@ -14,7 +14,7 @@ export async function listAudioDevices(): Promise<AudioDevice[]> {
   const binary = await resolveFfmpegPath()
   log(`[AudioDevices] ffmpeg path: ${binary}`)
   const { output, failed } = await runFfmpeg(binary, ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'])
-  log(`[AudioDevices] dshow raw output: ${output.slice(0, 500)}`)
+  logDebug(`[AudioDevices] dshow raw output: ${output.slice(0, 500)}`)
   return buildDeviceList(parseDshowAudioNames(output), failed)
 }
 
@@ -54,7 +54,7 @@ function runFfmpeg(binary: string, args: string[]): Promise<{ output: string; fa
     execFile(binary, args, { timeout: 8000, windowsHide: true }, (err, stdout, stderr) => {
       const failed = Boolean(err) && !stdout && !stderr
       if (failed) {
-        log(`[AudioDevices] ffmpeg spawn error: ${err?.message}`)
+        logWarn('[AudioDevices] ffmpeg could not list devices', err)
       }
       // Combine both streams — different ffmpeg builds write to different streams
       resolve({ output: `${stdout ?? ''}\n${stderr ?? ''}`, failed })

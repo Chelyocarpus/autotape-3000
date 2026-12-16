@@ -2,7 +2,7 @@ import { existsSync, unlinkSync, mkdirSync } from 'fs'
 import { join, extname, basename, dirname, resolve, relative, isAbsolute } from 'path'
 import { expandFolderTemplate } from '../../shared/folderTemplate'
 import type { DuplicateAction, MediaFormat } from '../../shared/types'
-import { log } from './log'
+import { log, logWarn } from './log'
 
 export type { DuplicateAction, MediaFormat } from '../../shared/types'
 
@@ -61,7 +61,7 @@ function buildCandidatePath(outputDir: string, fileName: string, rootDir: string
   // the output root or somewhere inside it (folder templates add levels, so "directly inside
   // outputDir" is no longer the whole story).
   if (dirname(candidate) !== resolvedDir || !isInside(resolve(rootDir), candidate)) {
-    log(`[FileManager] Rejected output path that escaped outputDir: "${fileName}"`)
+    logWarn(`[FileManager] Rejected output path that escaped outputDir: "${fileName}"`)
     return join(resolve(rootDir), FALLBACK_BASE_NAME + extname(fileName))
   }
   return join(outputDir, safeName)
@@ -100,7 +100,7 @@ function resolveTargetDir(outputDir: string, segments: string[], longestFileName
     log(`[FileManager] Shortened folder names to keep the path under ${MAX_PATH_CHARS} characters`)
     return join(outputDir, ...shrunk)
   }
-  log(`[FileManager] Path too long even with short folder names — saving directly in the output folder`)
+  logWarn('[FileManager] Path too long even with short folder names — saving directly in the output folder')
   return outputDir
 }
 
