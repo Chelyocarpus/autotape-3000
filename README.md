@@ -97,6 +97,8 @@ All settings are in the **Settings** tab:
 ## Development
 This is optional and not needed to run the app, but if you want to build from source or contribute, here are the instructions:
 
+Building needs [Node.js](https://nodejs.org/) 22 or newer and [pnpm](https://pnpm.io/).
+
 ```bash
 pnpm install      # install dependencies
 pnpm dev          # start dev server with HMR

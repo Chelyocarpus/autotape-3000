@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A broken ffmpeg is named as the problem** — If ffmpeg can't run, the audio device list now says so and points you to the ffmpeg setting. Before, it claimed no capture device existed. Changing the ffmpeg location while the app is still starting also no longer leaves "Automatic" on a device the old ffmpeg found.
 - **More artist names make valid folders** — Names like "COM¹", and very long names that end in an emoji, no longer produce folders Windows can't create.
 - **The Settings text no longer promises FFmpeg setup** — The setup wizard never had an FFmpeg step.
+- **Security updates** — The app's Electron engine and the tools used to build it are updated to fix known security problems.
 
 ### Changed
 
