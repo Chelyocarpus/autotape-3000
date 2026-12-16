@@ -894,6 +894,37 @@ describe('TrackSplitter', () => {
       expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
     })
 
+    it('names a song without a real title "Current song", not the app that was playing it', async () => {
+      vi.setSystemTime(9_060_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('error', () => {})
+      splitter.startListening(makeSettings())
+      // The source's own name stands in for the title until the real one arrives.
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: 'Spotify.exe', sourceAppId: 'Spotify.exe', isPlaying: true }))
+      await flush()
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Current song', status: 'error' })
+    })
+
+    it('still clears the song when a listener of the splitter\'s error event throws', async () => {
+      const { splitter, finished } = await recordingSongA(9_070_000)
+      splitter.removeAllListeners('error')
+      splitter.on('error', () => { throw new Error('listener bug') })
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      expect(() => rec.emit('error', new Error('spawn ffmpeg ENOENT'))).toThrow('listener bug')
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ status: 'error' })
+    })
+
     it('does not report a stop the app asked for as a crash', async () => {
       const T0 = 9_100_000
       const { splitter, finished } = await recordingSongA(T0)

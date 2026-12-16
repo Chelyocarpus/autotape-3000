@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A crashed recording is now reported** — If the recording helper (ffmpeg) quits by itself while a song is recording, the recordings list now shows an error saying that song was not saved, and the next song records as usual. Before, nothing was said and the window kept looking as if it were recording. The computer is also no longer kept awake after such a crash.
+- **A crashed recording is now reported** — If the recording helper (ffmpeg) quits by itself while a song is recording, the recordings list now shows an error saying that song was not saved. Before, nothing was said. The app keeps listening and records again from the next song change. The computer is also no longer kept awake after such a crash.
 
 ## [2.6.2] - 2026-12-16
 

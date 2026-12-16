@@ -75,8 +75,9 @@ export class TrackSplitter extends EventEmitter {
   /** Wire active-recorder events (error, stopped, silence) to this splitter. */
   private _wireRecorderToSplitter(r: AudioRecorder): void {
     r.on('error', (err) => {
-      this.emit('error', err)
+      // Clean up first: if a listener of ours throws, the song's state must still be cleared.
       this._onActiveRecorderDied(r, err.message)
+      this.emit('error', err)
     })
     // 'stopped' also fires after every stop we ask for; _onActiveRecorderDied tells those apart.
     r.on('stopped', (tmpWav: string) => this._onActiveRecorderDied(r, undefined, tmpWav))
@@ -371,13 +372,14 @@ export class TrackSplitter extends EventEmitter {
     this.emit('recordingFinished', {
       id: `${Date.now()}`,
       artist: track.artist,
-      title: track.title || 'Current song',
+      // A placeholder (no title yet, or the app's own name standing in) is not a song name.
+      title: track.title && track.title !== track.sourceAppId ? track.title : 'Current song',
       filePath: '',
       albumArtFile: track.albumArtFile,
       albumArtMime: track.albumArtMime,
       durationSec: 0,
       status: 'error',
-      error: 'Recording stopped unexpectedly (ffmpeg exited), so this song was not saved.',
+      error: 'Recording stopped unexpectedly, so this song was not saved.',
       startedAt
     } satisfies RecordingEntry)
     if (this._stopAfterTrack) this._endSession()
