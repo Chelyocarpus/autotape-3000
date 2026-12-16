@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-17
+
+### Changed
+
+- **Stop now waits for the song to end** — Clicking the stop button once lets the song that is recording finish and saves it in full, then recording stops by itself. The button and the text below it say "Stops after song". Click it a second time to stop right away. If nothing is recording yet, one click stops at once. If the music stops or pauses while the app is waiting, recording stops too.
+
 ## [2.6.2] - 2026-12-16
 
 ### Added

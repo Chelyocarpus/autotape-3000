@@ -50,6 +50,8 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
   const [currentTrack, setCurrentTrack] = useState<GsmtcTrack | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [silenceWarning, setSilenceWarning] = useState(false)
+  // A first click on Stop is waiting for the current song to finish; a second click stops now.
+  const [stopPending, setStopPending] = useState(false)
   // Best-effort "a stopped recording is being written to disk" indicator — not
   // matched to a specific entry by id, just cleared on the next finish/error so
   // it can't get stuck showing if a finalize fails.
@@ -93,6 +95,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     try {
       await window.electronAPI.startRecording()
       setIsRecording(true)
+      setStopPending(false)
       setSilenceWarning(false)
       startTimeRef.current = Date.now()
       setElapsed(0)
@@ -103,12 +106,31 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     }
   }, [reportFailure])
 
+  /**
+   * Stop recording, in two steps: the first click lets the song being recorded finish (and be
+   * saved) before recording stops; a second click, while that is waiting, stops right away.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Same as start(): a click while a request is pending is ignored, and a rejected request frees
+   *   the busy flag and is reported instead of leaving the button stuck.
+   * - Believing a wait that never started: the "waiting" state is only entered when the main
+   *   process answers 'pending'. Any other answer (nothing was being recorded, so it stopped at
+   *   once) goes straight to idle.
+   * - A rejected stop-now keeps the waiting state, so the second click can be tried again.
+   */
   const stop = useCallback(async () => {
     if (busyRef.current) return
     busyRef.current = true
     try {
-      await window.electronAPI.stopRecording()
+      const result = stopPending
+        ? await window.electronAPI.stopRecording()
+        : await window.electronAPI.stopRecording({ afterTrack: true })
+      if (result === 'pending') {
+        setStopPending(true)
+        return
+      }
       setIsRecording(false)
+      setStopPending(false)
       setCurrentTrack(null)
       setElapsed(0)
       setSilenceWarning(false)
@@ -117,7 +139,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     } finally {
       busyRef.current = false
     }
-  }, [reportFailure])
+  }, [reportFailure, stopPending])
 
   useEffect(() => {
     const unsubStarted = window.electronAPI.onRecordingStarted((track) => {
@@ -133,12 +155,21 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     const unsubFinalizing = window.electronAPI.onRecordingFinalizing((track) => {
       setFinalizingTrack(track)
     })
+    // The song finished while a stop was waiting for it: recording is off, back to idle.
+    const unsubEnded = window.electronAPI.onRecordingEnded(() => {
+      setIsRecording(false)
+      setStopPending(false)
+      setCurrentTrack(null)
+      setElapsed(0)
+      setSilenceWarning(false)
+    })
     const unsubSilence = window.electronAPI.onSilenceWarning(() => setSilenceWarning(true))
     const unsubAudio = window.electronAPI.onAudioDetected(() => setSilenceWarning(false))
     return () => {
       unsubStarted()
       unsubFinished()
       unsubFinalizing()
+      unsubEnded()
       unsubSilence()
       unsubAudio()
     }
@@ -151,7 +182,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     return () => clearInterval(id)
   }, [isRecording])
 
-  return { isRecording, currentTrack, elapsed, silenceWarning, finalizingTrack, start, stop }
+  return { isRecording, stopPending: isRecording && stopPending, currentTrack, elapsed, silenceWarning, finalizingTrack, start, stop }
 }
 
 /** Read the running app's version (from package.json via Electron) */

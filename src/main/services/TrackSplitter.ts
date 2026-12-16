@@ -32,6 +32,8 @@ export declare interface TrackSplitter {
   on(event: 'error', listener: (err: Error) => void): this
   on(event: 'silenceWarning', listener: () => void): this
   on(event: 'audioDetected', listener: () => void): this
+  /** A "stop after this song" request has run its course and recording is now fully off. */
+  on(event: 'sessionEnded', listener: () => void): this
 }
 
 export class TrackSplitter extends EventEmitter {
@@ -48,6 +50,9 @@ export class TrackSplitter extends EventEmitter {
   private _recordingStartedAt = 0
   private _stopInFlight: Promise<void> | null = null
   private _pendingMetadataUpdate = false
+  // "Stop after this song" was requested: the song being recorded is allowed to finish, and the
+  // next track change (or the music stopping) ends recording instead of starting a new one.
+  private _stopAfterTrack = false
 
   // Pre-warmed recorder: always-running ffmpeg that can be promoted instantly
   // on a track change, eliminating the process spawn delay.
@@ -87,6 +92,7 @@ export class TrackSplitter extends EventEmitter {
     this._settings = settings
     if (this._active) return
     this._active = true
+    this._stopAfterTrack = false
 
     const currentTrack = this._gsmtc.currentTrack
     if (this._matchesSelectedSource(currentTrack) && currentTrack.isPlaying && currentTrack.title) {
@@ -108,13 +114,60 @@ export class TrackSplitter extends EventEmitter {
    * Stop recording and remove event listeners.
    */
   async stopListening(): Promise<void> {
+    this._detach()
+    await this._stopRecording()
+  }
+
+  /** Stop listening for track changes and drop the warm recorder; leaves any running recording alone. */
+  private _detach(): void {
     this._active = false
+    this._stopAfterTrack = false
     this._gsmtc.off('trackChanged', this._onTrackChanged)
     this._gsmtc.off('trackMetadataUpdated', this._onTrackMetadataUpdated)
     this._gsmtc.off('playStateChanged', this._onPlayStateChanged)
     this._gsmtc.off('artworkUpdated', this._onArtworkUpdated)
     this._killWarmRecorder()
-    await this._stopRecording()
+  }
+
+  /**
+   * Ask recording to stop once the song being recorded is over, instead of cutting it off now.
+   * Returns 'pending' when a song is being recorded and the stop is now waiting for it to end, or
+   * 'stopped' when there was nothing to wait for (recording is off already, or armed with no song
+   * in progress) and recording has been switched off right away. Calling `stopListening()` while
+   * pending is the "stop now" escape hatch.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Waiting for nothing: with no recording in progress there is no song end to wait for, so this
+   *   stops at once. Otherwise an armed-but-idle deck would sit in "stopping" forever.
+   * - Not listening at all (never started, or already stopped): the flag is not set, so it can't
+   *   leak into the next start; the result is 'stopped'.
+   * - Repeated requests: setting the flag again is harmless and still returns 'pending'.
+   * - Flag outliving the session: it is cleared by startListening(), _detach() (every stop path)
+   *   so a later session never inherits a stale "stop after this song".
+   */
+  async stopAfterTrack(): Promise<'pending' | 'stopped'> {
+    if (this._active && this._currentTrack && this._recorder.isRunning) {
+      this._stopAfterTrack = true
+      log(`[Splitter] stopAfterTrack: waiting for "${this._currentTrack.title}" to finish`)
+      return 'pending'
+    }
+    await this.stopListening()
+    return 'stopped'
+  }
+
+  /** True while a "stop after this song" request is waiting for the song to end. */
+  get isStopPending(): boolean {
+    return this._active && this._stopAfterTrack
+  }
+
+  /**
+   * Finish a pending "stop after this song": recording is fully off and the renderer is told.
+   * The recorder, if still running, is left to the caller to stop.
+   */
+  private _endSession(): void {
+    log('[Splitter] stop-after-song: session ended')
+    this._detach()
+    this.emit('sessionEnded')
   }
 
   updateSettings(settings: Partial<TrackSplitterSettings>): void {
@@ -176,6 +229,21 @@ export class TrackSplitter extends EventEmitter {
     this._trimSec = 0
     this._pendingMetadataUpdate = false
     this._stopInFlight = null
+
+    // "Stop after this song" was requested and the song has now changed: save the finished song
+    // exactly as a normal track change would (same cut point), but don't start the next one.
+    if (this._stopAfterTrack) {
+      log('[Splitter] trackChanged: stop-after-song — saving the finished song and stopping')
+      this._releasePowerSaveBlocker()
+      this._endSession()
+      void this._stopAndFinalizeDetached(outgoingRecorder, outgoingTrack, outgoingStartedAt, {
+        dropIfShortOnTrackChange: true,
+        fastStop: false,
+        trimSec: outgoingTrimSec,
+        stopAt: trackChangedAt - (newTrack.positionMs ?? 0)
+      })
+      return
+    }
 
     // Promote the warm recorder (already capturing audio) if available,
     // then start a fresh warm recorder for the next transition.
@@ -284,6 +352,9 @@ export class TrackSplitter extends EventEmitter {
 
     if (!isPlaying) {
       await this._stopRecording()
+      // The music stopped (for example the last song of a queue ended) while "stop after this
+      // song" was waiting: the song is saved by the stop above, so there is nothing left to wait for.
+      if (this._active && this._stopAfterTrack) this._endSession()
       return
     }
 

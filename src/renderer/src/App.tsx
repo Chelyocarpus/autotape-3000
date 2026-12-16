@@ -100,7 +100,7 @@ export function App() {
 
   const [trimEntry, setTrimEntry] = useState<RecordingEntry | null>(null)
 
-  const { isRecording, elapsed, silenceWarning, finalizingTrack, start, stop } = useRecording(onEntry)
+  const { isRecording, stopPending, elapsed, silenceWarning, finalizingTrack, start, stop } = useRecording(onEntry)
 
   // Allow the user to manually dismiss the silence dialog; it re-shows if silence returns
   const [silenceDismissed, setSilenceDismissed] = useState(false)
@@ -159,6 +159,7 @@ export function App() {
               <RecordButton
                 recordStyle={recordStyle}
                 isRecording={isRecording}
+                stopPending={stopPending}
                 elapsed={elapsed}
                 trackCount={entries.filter((e) => e.status === 'ok').length}
                 track={track}
