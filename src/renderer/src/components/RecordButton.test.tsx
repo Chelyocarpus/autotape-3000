@@ -307,9 +307,37 @@ describe('idle caption', () => {
   it('lights the cassette LED amber only when music is playing', () => {
     const led = (c: HTMLElement) => c.querySelector('circle[cx="100"]')?.getAttribute('fill')
     const withMusic = renderIdle(playing)
-    expect(led(withMusic.container)).toBe('#e8952a')
+    expect(led(withMusic.container)).toBe('var(--cassette-hub-orange)')
     withMusic.unmount()
     const paused = renderIdle({ ...playing, isPlaying: false })
-    expect(led(paused.container)).toBe('#2a1b16')
+    expect(led(paused.container)).toBe('var(--cassette-recess)')
+  })
+
+  it('lights the cassette LED with the recording rust while recording, not a separate red', () => {
+    const { container } = render(
+      <RecordButton recordStyle="cassette" isRecording elapsed={3} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+    expect(container.querySelector('circle[cx="100"]')?.getAttribute('fill')).toBe('var(--cassette-led-rec)')
+  })
+
+  it('keeps the cassette free of raw hex colours so a palette change reaches it, idle and recording', () => {
+    // Recording also renders the tape counter (its own colours), so check both branches.
+    for (const isRecording of [false, true]) {
+      const { container, unmount } = render(
+        <RecordButton recordStyle="cassette" isRecording={isRecording} elapsed={65} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      )
+      const markup = container.innerHTML
+      expect(markup, `isRecording=${isRecording}`).not.toMatch(/(fill|stroke)="#[0-9a-f]{3,8}"/i)
+      expect(markup, `isRecording=${isRecording}`).not.toMatch(/\[#[0-9a-f]{3,8}\]/i)
+      unmount()
+    }
+  })
+
+  // jsdom has no layout, so this only pins the class; the real two-line height (33px, same idle and
+  // hovered) was measured in the running app.
+  it('gives the idle hint a two-line minimum height (class only; jsdom cannot measure layout)', () => {
+    const { container } = renderIdle(playing)
+    const hint = container.querySelector('p[role="status"] + p')
+    expect(hint?.className).toMatch(/min-h-\[3em\]/)
   })
 })

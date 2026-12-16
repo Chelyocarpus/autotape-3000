@@ -30,6 +30,33 @@
   --rec-500: #d9826f;
 }
 
+/* The record-button cassette's own palette. Deliberately NOT overridden in the light theme:
+   the cassette is a physical object with a dark warm shell and cream label, so it looks the
+   same on both. Kept as tokens so a palette change reaches it. */
+:root {
+  --cassette-shell:        #5a4636;
+  --cassette-shell-edge:   #a88a70;
+  --cassette-recess:       #2a1b16;  /* corner screws, and the LED when off */
+  --cassette-deck:         #241611;  /* bottom trapezoid, and the text on the deck key */
+  --cassette-label:        #efe6d2;
+  --cassette-label-line:   #b9ad94;
+  --cassette-label-stripe: #f0c15a;
+  --cassette-ink:          #3a2f22;
+  --cassette-eye:          #120b09;
+  --cassette-window:       #a5a39d;  /* tape window, behind the tape */
+  --cassette-tape:         #7a4a2a;  /* tape packs on the reels */
+  --cassette-tape-dark:    #4a2c18;
+  --cassette-tape-strip:   #8a5a3c;  /* tape seen through the window */
+  --cassette-hub-orange:   #e8952a;  /* reel hubs, and the "music ready" LED */
+  --cassette-hub-white:    #fbf7ee;
+  --cassette-key:          #e8d8b8;
+  --cassette-key-hover:    #f7ebd3;
+  --cassette-drum:         #17110d;  /* tape-counter drums */
+  --cassette-counter-text: #f3e9d2;
+  /* Same value as the dark theme's --rec-500, so the LED matches the Recording dot and halo. */
+  --cassette-led-rec:      #d9826f;
+}
+
 /* Light theme — warm parchment */
 [data-theme="light"] {
   --app-bg: #fdf3ea;

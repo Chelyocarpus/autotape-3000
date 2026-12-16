@@ -122,27 +122,31 @@ function VinylDisc({ isRecording }: { isRecording: boolean }) {
   )
 }
 
-// Vivid "on air" red for the cassette's LED — the one red on the cassette. Everything
-// else stays neutral/amber so red never floods the button.
-const LIVE_RED = '#ff4d4d'
+// The cassette's "on air" LED — the one red on the cassette. It is the app's recording
+// "rust", not a separate brighter red, so it matches the halo and the Recording dot. The
+// cassette body is dark in both themes, so it takes the dark-theme rust (a theme-following
+// --rec-500 would turn a muddy brown on the light theme and vanish into the dark deck).
+// Everything else stays neutral/amber so red never floods the button.
+const LIVE_RED = 'var(--cassette-led-rec)'
 
 const REEL_SPOKES = [0, 60, 120, 180, 240, 300] as const
 
-// Palette: the app's warm shell, a cream label and reel window (so the tape reads on
-// dark themes), and brown magnetic tape. No red here on purpose — the LED is the
-// cassette's only red.
-const SHELL = '#5a4636'
-const SHELL_EDGE = '#a88a70'
-const LABEL_CREAM = '#efe6d2'
+// Palette: the cassette's own colours, defined once as --cassette-* in index.css. They are
+// the same on both themes (the shell is always a warm brown; the label and reel window are
+// cream so the tape reads on dark themes), plus brown magnetic tape. No red here on purpose —
+// the LED is the cassette's only red.
+const SHELL = 'var(--cassette-shell)'
+const SHELL_EDGE = 'var(--cassette-shell-edge)'
+const LABEL_CREAM = 'var(--cassette-label)'
 // Inside of the reel eye (around the hubs and center window), like the dark plastic
 // in a real cassette's window.
-const EYE_DARK = '#120b09'
-const INK = '#3a2f22'
-const HUB_ORANGE = '#e8952a'
+const EYE_DARK = 'var(--cassette-eye)'
+const INK = 'var(--cassette-ink)'
+const HUB_ORANGE = 'var(--cassette-hub-orange)'
 // Magnetic tape: a warm mid-brown body with a darker wound-edge ring, so a pack is
 // readable against the cream window rather than just a dark blob.
-const TAPE_BROWN = '#7a4a2a'
-const TAPE_DARK = '#4a2c18'
+const TAPE_BROWN = 'var(--cassette-tape)'
+const TAPE_DARK = 'var(--cassette-tape-dark)'
 
 // The orange hub is as tall as the center window (18 units, outer radius 9). The tape
 // is only a thin rim around it — packs run r 9.4 → 11 — and is clipped to the eye, so
@@ -211,7 +215,7 @@ function CounterDigit({ value }: { value: number }) {
 
   const cell = 'flex h-8 items-center justify-center'
   return (
-    <span className="relative block h-8 w-6 overflow-hidden rounded-[3px] bg-[#17110d]">
+    <span className="relative block h-8 w-6 overflow-hidden rounded-[3px] bg-[var(--cassette-drum)]">
       <span
         // key restarts the roll animation on every change
         key={shown.roll}
@@ -235,12 +239,12 @@ function TapeCounter({ seconds }: { seconds: number }) {
   return (
     // Housing: the cassette shell's warm brown with a light edge, so the dark drums are
     // framed and stand out on the near-black dark theme (bare drums melted into it).
-    <p className="mx-auto flex w-fit items-center rounded-md bg-[#5a4636] p-[3px] font-mono text-xl font-semibold tabular-nums text-[#f3e9d2] ring-1 ring-[#a88a70] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_0_rgba(0,0,0,0.4)]">
+    <p className="mx-auto flex w-fit items-center rounded-md bg-[var(--cassette-shell)] p-[3px] font-mono text-xl font-semibold tabular-nums text-[var(--cassette-counter-text)] ring-1 ring-[var(--cassette-shell-edge)] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_0_rgba(0,0,0,0.4)]">
       <span className="sr-only">{text}</span>
       <span aria-hidden="true" className="flex items-center gap-px">
         {chars.map((ch, i) =>
           ch === ':' ? (
-            <span key={`c${chars.length - i}`} className="px-1 text-[#f3e9d2]/80">:</span>
+            <span key={`c${chars.length - i}`} className="px-1 text-[var(--cassette-counter-text)]/80">:</span>
           ) : (
             // Keyed from the right, so when "9:59" becomes "10:00" the existing drums
             // keep their identity and only the new leading one appears.
@@ -276,7 +280,7 @@ function CassetteReel({ cx, packR, isRecording }: { cx: number; packR: number; i
       />
       {/* Big orange-ringed hub, as tall as the center window. White disc, a light
           center hole, and six drive teeth pointing in. */}
-      <circle cx={cx} cy={REEL_CY} r={HUB_R - 1} fill="#fbf7ee" stroke={HUB_ORANGE} strokeWidth="2" />
+      <circle cx={cx} cy={REEL_CY} r={HUB_R - 1} fill="var(--cassette-hub-white)" stroke={HUB_ORANGE} strokeWidth="2" />
       {REEL_SPOKES.map((deg) => (
         <line
           key={deg}
@@ -331,15 +335,15 @@ function TapeCassette({
       {/* Shell — mid warm brown with a light edge, readable on dark and light cards */}
       <rect x="1" y="1" width="110" height="70" rx="5" fill={SHELL} stroke={SHELL_EDGE} strokeWidth="1.5" />
       {[[5, 5.5], [107, 5.5], [5, 66.5], [107, 66.5]].map(([x, y]) => (
-        <circle key={`${x}-${y}`} cx={x} cy={y} r="1.5" fill="#2a1b16" />
+        <circle key={`${x}-${y}`} cx={x} cy={y} r="1.5" fill="var(--cassette-recess)" />
       ))}
 
       {/* Cream label: writing lines and two warm stripes (amber / yellow) */}
       <rect x="7" y="5" width="98" height="42" rx="3" fill={LABEL_CREAM} />
-      <line x1="10" y1="9" x2="102" y2="9" stroke="#b9ad94" strokeWidth="0.5" />
-      <line x1="10" y1="12" x2="102" y2="12" stroke="#b9ad94" strokeWidth="0.5" />
+      <line x1="10" y1="9" x2="102" y2="9" stroke="var(--cassette-label-line)" strokeWidth="0.5" />
+      <line x1="10" y1="12" x2="102" y2="12" stroke="var(--cassette-label-line)" strokeWidth="0.5" />
       <rect x="7" y="17" width="98" height="3" fill="var(--color-amber-500)" />
-      <rect x="7" y="20" width="98" height="3" fill="#f0c15a" />
+      <rect x="7" y="20" width="98" height="3" fill="var(--cassette-label-stripe)" />
 
       {/* Reel "eye": dark rim around a cream window */}
       <rect x="14" y="14" width="84" height="24" rx="12" fill={INK} />
@@ -351,18 +355,18 @@ function TapeCassette({
       {/* Tape seen through the window: a grey middle, with brown tape building up from the
           left edge (tape on the left reel) and the right edge (tape on the right reel) —
           they trade sizes as the tape moves. Each is a round pack's edge, so it curves. */}
-      <rect x={STRIP_X} y="18.5" width={STRIP_W} height="15" rx="1" fill="#a5a39d" />
+      <rect x={STRIP_X} y="18.5" width={STRIP_W} height="15" rx="1" fill="var(--cassette-window)" />
       <g clipPath="url(#cassette-strip-clip)">
         <circle
           cx={STRIP_X - STRIP_ARC_D}
           cy={REEL_CY}
-          fill="#8a5a3c"
+          fill="var(--cassette-tape-strip)"
           style={{ r: `${STRIP_ARC_D + shares.left * STRIP_W}px` }}
         />
         <circle
           cx={STRIP_X + STRIP_W + STRIP_ARC_D}
           cy={REEL_CY}
-          fill="#8a5a3c"
+          fill="var(--cassette-tape-strip)"
           style={{ r: `${STRIP_ARC_D + shares.right * STRIP_W}px` }}
         />
       </g>
@@ -395,7 +399,7 @@ function TapeCassette({
       <text x="97" y="46.2" fontSize="2.6" fontWeight="700" fill={INK} textAnchor="middle" style={text}>2X30 MIN</text>
 
       {/* Bottom trapezoid with capstan holes */}
-      <path d="M 20 71 L 27 50 L 85 50 L 92 71 Z" fill="#241611" stroke={SHELL_EDGE} strokeWidth="0.8" />
+      <path d="M 20 71 L 27 50 L 85 50 L 92 71 Z" fill="var(--cassette-deck)" stroke={SHELL_EDGE} strokeWidth="0.8" />
       <circle cx="33" cy="60" r="2.4" fill={SHELL} />
       <circle cx="79" cy="60" r="2.4" fill={SHELL} />
       {/* "Live" LED: dark at rest, steady amber when music is playing and the deck is ready,
@@ -404,7 +408,7 @@ function TapeCassette({
         cx="100"
         cy="60"
         r="2.4"
-        fill={isRecording ? LIVE_RED : ready ? HUB_ORANGE : '#2a1b16'}
+        fill={isRecording ? LIVE_RED : ready ? HUB_ORANGE : 'var(--cassette-recess)'}
         className={cn(
           'transition-[fill] duration-500',
           isRecording && 'motion-safe:animate-[rec-blink_3.2s_ease-in-out_infinite]'
@@ -490,11 +494,11 @@ export function RecordButton({
             {isCassette ? (
               <span
                 className={cn(
-                  'record-button-key flex items-center justify-center gap-1 w-14 h-5 rounded-[5px] bg-[#e8d8b8]',
-                  'text-[0.65625rem] font-bold uppercase tracking-wide leading-none text-[#241611]',
+                  'record-button-key flex items-center justify-center gap-1 w-14 h-5 rounded-[5px] bg-[var(--cassette-key)]',
+                  'text-[0.65625rem] font-bold uppercase tracking-wide leading-none text-[var(--cassette-deck)]',
                   'shadow-[0_2px_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
                   'transition-[transform,background-color,box-shadow] duration-150',
-                  'group-hover:bg-[#f7ebd3] group-active:translate-y-0.5 group-active:shadow-[0_0_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
+                  'group-hover:bg-[var(--cassette-key-hover)] group-active:translate-y-0.5 group-active:shadow-[0_0_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
                   // A soft pulse says "press me" — a few times, then it stops. It must NOT run
                   // forever: an endless box-shadow animation forces a repaint on every screen
                   // refresh and measured ~3.2 % CPU while the app sat idle (0.05 % without it).
@@ -504,8 +508,8 @@ export function RecordButton({
                 )}
               >
                 {isRecording
-                  ? <Square className="w-2.5 h-2.5 fill-[#241611] text-[#241611]" />
-                  : <Play className="w-3 h-3 fill-[#241611] text-[#241611]" />
+                  ? <Square className="w-2.5 h-2.5 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
+                  : <Play className="w-3 h-3 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
                 }
                 {/* aria-hidden: the button's own aria-label already names the action */}
                 <span aria-hidden="true">{isRecording ? 'Stop' : 'Start'}</span>
@@ -552,7 +556,10 @@ export function RecordButton({
                 {caption.status}
               </span>
             </p>
-            <p className="mt-0.5 min-h-4 text-[11px] text-zinc-500 uppercase tracking-widest">
+            {/* min-h-[3em] = two lines of this 11px / 1.5 text. Every hint fits in two lines at the
+                sidebar width, and reserving both keeps the block the same height whether or not a
+                hint is showing, so hovering the button never pushes what's below it. */}
+            <p className="mt-0.5 min-h-[3em] text-[11px] text-zinc-500 uppercase tracking-widest">
               <span key={caption.detail} className="inline-block motion-safe:animate-[on-air-in_0.18s_ease_forwards]">
                 {caption.detail}
               </span>

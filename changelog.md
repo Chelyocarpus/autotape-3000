@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.2] - 2026-12-16
+
+### Fixed
+
+- **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared. The space is now kept free, so nothing moves.
+
+### Changed
+
+- **The cassette's recording light is calmer** — It used to be a bright, pure red that didn't fit the app's warm palette. It now uses the app's recording tone (a soft terracotta), so it sits closer to the "Recording" dot and the pulsing ring. On the light theme the dot and ring are a deeper shade, so the light still looks a little brighter than they do.
+
 ## [2.6.1] - 2026-11-29
 
 ### Changed
