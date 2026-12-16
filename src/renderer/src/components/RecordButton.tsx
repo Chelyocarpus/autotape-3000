@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Square, Play } from 'lucide-react'
+import { Square, Play, Circle } from 'lucide-react'
 import { cn } from '../lib/utils'
 
 export type RecordStyle = 'vinyl' | 'cassette'
@@ -403,11 +403,25 @@ function TapeCassette({
       <circle cx="33" cy="60" r="2.4" fill={SHELL} />
       <circle cx="79" cy="60" r="2.4" fill={SHELL} />
       {/* "Live" LED: dark at rest, steady amber when music is playing and the deck is ready,
-          softly pulsing red while recording — the only red */}
+          softly pulsing red while recording — the only red. While recording it also gets a
+          faint glow of the same red, so the cassette itself shows it is taping even when the
+          reels are still (reduced motion) — the key's word and this light are then the cues. */}
+      {/* Always drawn and faded, not added/removed, so on stop it fades out together with the
+          light's own colour instead of vanishing half a second before it. */}
       <circle
+        data-led="glow"
         cx="100"
         cy="60"
-        r="2.4"
+        r="5"
+        fill={LIVE_RED}
+        opacity={isRecording ? 0.3 : 0}
+        className="transition-[opacity] duration-500"
+      />
+      <circle
+        data-led="light"
+        cx="100"
+        cy="60"
+        r="3"
         fill={isRecording ? LIVE_RED : ready ? HUB_ORANGE : 'var(--cassette-recess)'}
         className={cn(
           'transition-[fill] duration-500',
@@ -443,7 +457,8 @@ export function RecordButton({
           className={cn(
             'group relative cursor-pointer',
             isCassette
-              ? 'record-button-cassette w-40 aspect-112/72 rounded-xl'
+              // min-w: the cassette never draws smaller than 160px, so the deck key's word stays readable
+              ? 'record-button-cassette w-40 min-w-40 aspect-112/72 rounded-xl'
               : 'record-button-disc w-28 h-28 rounded-full',
             'transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900',
             isRecording
@@ -482,9 +497,12 @@ export function RecordButton({
             />
           )}
           {isCassette ? <TapeCassette isRecording={isRecording} elapsed={elapsed} ready={musicReady} /> : <VinylDisc isRecording={isRecording} />}
-          {/* Icon floats over the center — stop when recording, play when idle.
+          {/* Icon floats over the center — stop when recording, start when idle.
               On the cassette it becomes a deck key set into the bottom trapezoid,
-              clear of the reels; on the vinyl it sits on the center label. */}
+              clear of the reels; on the vinyl it sits on the center label (a play
+              triangle there). The cassette key says ● REC, not ▶: right under Now
+              Playing a triangle reads as "play the song", and REC is what a deck's
+              record key says. The dot stays deck ink, not red — the LED is the only red. */}
           <div
             className={cn(
               'absolute inset-0 flex items-center justify-center pointer-events-none',
@@ -494,7 +512,7 @@ export function RecordButton({
             {isCassette ? (
               <span
                 className={cn(
-                  'record-button-key flex items-center justify-center gap-1 w-14 h-5 rounded-[5px] bg-[var(--cassette-key)]',
+                  'record-button-key flex items-center justify-center gap-1 w-12 h-5 rounded-[5px] bg-[var(--cassette-key)]',
                   'text-[0.65625rem] font-bold uppercase tracking-wide leading-none text-[var(--cassette-deck)]',
                   'shadow-[0_2px_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.55)]',
                   'transition-[transform,background-color,box-shadow] duration-150',
@@ -509,10 +527,10 @@ export function RecordButton({
               >
                 {isRecording
                   ? <Square className="w-2.5 h-2.5 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
-                  : <Play className="w-3 h-3 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
+                  : <Circle className="w-2.5 h-2.5 fill-[var(--cassette-deck)] text-[var(--cassette-deck)]" />
                 }
                 {/* aria-hidden: the button's own aria-label already names the action */}
-                <span aria-hidden="true">{isRecording ? 'Stop' : 'Start'}</span>
+                <span aria-hidden="true">{isRecording ? 'Stop' : 'Rec'}</span>
               </span>
             ) : isRecording ? (
               <Square className="w-5 h-5 fill-white text-white drop-shadow" />
@@ -523,8 +541,9 @@ export function RecordButton({
         </button>
       </div>
 
-      {/* Elapsed / status */}
-      <div className="text-center">
+      {/* Elapsed / status. One height for both states (the cassette's counter block is the
+          tallest, 58.5px), so starting or stopping a recording doesn't nudge what's below. */}
+      <div className="min-h-[3.75rem] text-center">
         {isRecording ? (
           <>
             {isCassette ? (

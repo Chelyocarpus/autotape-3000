@@ -23,6 +23,7 @@ import {
   type TrustedFrames
 } from './services/security'
 import { isAbsoluteWindowsPath } from '../shared/paths'
+import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 
 // Must be called before app.whenReady() — marks the scheme as safe for fetch() in the renderer.
 protocol.registerSchemesAsPrivileged([
@@ -46,7 +47,7 @@ interface WindowState {
 
 const DEFAULT_WINDOW_STATE: WindowState = {
   width: 860,
-  height: 560,
+  height: MIN_WINDOW_HEIGHT,
   isMaximized: false
 }
 
@@ -62,6 +63,7 @@ function loadWindowState(): WindowState {
   try {
     const raw = readFileSync(p, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<WindowState>
+    // Sizes are fitted to the display in createWindow (fitWindowSize), not here.
     return { ...DEFAULT_WINDOW_STATE, ...parsed }
   } catch {
     return { ...DEFAULT_WINDOW_STATE }
@@ -215,18 +217,28 @@ function createWindow(): void {
   const savedState = loadWindowState()
   const initialTheme = resolveInitialTheme()
 
-  // Only restore position if the saved bounds are still visible on a display
+  // Only restore position if the saved x/y are real numbers and the bounds are still visible
+  // on a display. The size is first checked against the plain minimums, then fitted to the
+  // display the window will open on (its usable height may be below the 600px minimum).
+  const savedPos =
+    Number.isFinite(savedState.x) && Number.isFinite(savedState.y)
+      ? { x: savedState.x as number, y: savedState.y as number }
+      : null
+  const plainSize = fitWindowSize(savedState.width, savedState.height, DEFAULT_WINDOW_STATE, null)
   const hasValidPosition =
-    savedState.x !== undefined &&
-    savedState.y !== undefined &&
-    boundsAreVisible(savedState.x, savedState.y, savedState.width, savedState.height)
+    savedPos !== null && boundsAreVisible(savedPos.x, savedPos.y, plainSize.width, plainSize.height)
+  const display =
+    hasValidPosition && savedPos
+      ? screen.getDisplayMatching({ ...savedPos, width: plainSize.width, height: plainSize.height })
+      : screen.getPrimaryDisplay()
+  const size = fitWindowSize(savedState.width, savedState.height, DEFAULT_WINDOW_STATE, display.workArea)
 
   mainWindow = new BrowserWindow({
-    ...(hasValidPosition ? { x: savedState.x, y: savedState.y } : {}),
-    width: savedState.width,
-    height: savedState.height,
-    minWidth: 720,
-    minHeight: 480,
+    ...(hasValidPosition && savedPos ? savedPos : {}),
+    width: size.width,
+    height: size.height,
+    minWidth: size.minWidth,
+    minHeight: size.minHeight,
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: {

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared. The space is now kept free, so nothing moves.
+- **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared, and starting or stopping a recording did the same. The space is now kept free, so nothing moves.
 - **You now see it when a recording fails to start or stop** — The failure shows up as an error in the recordings list. Clicking the record button twice quickly also no longer sends two requests, which could record the same song twice.
 - **A setting that can't be saved now says so** — The change is undone and Settings shows a message, instead of showing a value that was never stored. A change made in the setup wizard is no longer overwritten by your next edit in Settings.
 - **Setup no longer finishes without saving** — If your settings couldn't be loaded or saved, the setup wizard now stays open and tells you. Before, it closed and dropped your choices.
@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The cassette's key now says REC** — It used to say "Start" next to a play triangle, which looked like a button for playing the song. It now shows a dot and "REC", like the record key on a tape deck.
+- **The sidebar stays full size in short windows** — The cover art and the record button used to shrink when the window was short. They now always keep their full size. To make room, the window can't be made shorter than 600 pixels (it was 480), and a window you had sized shorter opens at 600. On a screen with less room than that above the taskbar, the window can still shrink to fit the screen.
+- **The cassette's light glows while recording** — You can now tell the cassette is taping even with animations turned off in Windows.
 - **The download is smaller** — The app no longer packs in development files and a second copy of the media helper. The installer and portable files drop from about 230 MB to about 147 MB.
 - **The cassette's recording light is calmer** — It used to be a bright, pure red that didn't fit the app's warm palette. It now uses the app's recording tone (a soft terracotta), so it sits closer to the "Recording" dot and the pulsing ring. On the light theme the dot and ring are a deeper shade, so the light still looks a little brighter than they do.
 

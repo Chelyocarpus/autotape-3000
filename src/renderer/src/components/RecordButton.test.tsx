@@ -179,7 +179,10 @@ describe('RecordButton', () => {
   it('cassette key names the action in words and the button explains itself on hover', () => {
     const props = { elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { container: idle } = render(<RecordButton recordStyle="cassette" isRecording={false} {...props} />)
-    expect(idle.querySelector('button')?.textContent).toMatch(/start/i)
+    // A deck's record key: "REC", not "Start" beside a play triangle, which under Now Playing
+    // reads as "play the song". The accessible name still says what pressing does.
+    expect(idle.querySelector('.record-button-key')?.textContent).toBe('Rec')
+    expect(idle.querySelector('button')?.getAttribute('aria-label')).toBe('Start recording')
     expect(idle.querySelector('button')?.getAttribute('title')).toBe('Click to start recording')
     // The idle nudge is motion-only: gated behind motion-safe, stopped on hover.
     const idleKey = idle.querySelector('button span[class*="key-nudge"]')
@@ -305,7 +308,7 @@ describe('idle caption', () => {
   })
 
   it('lights the cassette LED amber only when music is playing', () => {
-    const led = (c: HTMLElement) => c.querySelector('circle[cx="100"]')?.getAttribute('fill')
+    const led = (c: HTMLElement) => c.querySelector('circle[data-led="light"]')?.getAttribute('fill')
     const withMusic = renderIdle(playing)
     expect(led(withMusic.container)).toBe('var(--cassette-hub-orange)')
     withMusic.unmount()
@@ -317,7 +320,19 @@ describe('idle caption', () => {
     const { container } = render(
       <RecordButton recordStyle="cassette" isRecording elapsed={3} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
-    expect(container.querySelector('circle[cx="100"]')?.getAttribute('fill')).toBe('var(--cassette-led-rec)')
+    // The light itself, not the glow drawn under it (both sit at cx=100).
+    expect(container.querySelector('circle[data-led="light"]')?.getAttribute('fill')).toBe('var(--cassette-led-rec)')
+  })
+
+  it('shows the LED glow only while recording, fading it rather than removing it', () => {
+    const props = { recordStyle: 'cassette' as const, elapsed: 3, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { container, rerender } = render(<RecordButton isRecording {...props} />)
+    const glow = () => container.querySelector('circle[data-led="glow"]')
+    expect(glow()?.getAttribute('opacity')).toBe('0.3')
+    rerender(<RecordButton isRecording={false} {...props} />)
+    // Still there (so it can fade with the light), just invisible.
+    expect(glow()?.getAttribute('opacity')).toBe('0')
+    expect(glow()?.getAttribute('class')).toMatch(/transition-\[opacity\]/)
   })
 
   it('keeps the cassette free of raw hex colours so a palette change reaches it, idle and recording', () => {
