@@ -3,7 +3,7 @@ import { execFile, spawn, ChildProcess } from 'child_process'
 import { createInterface } from 'readline'
 import { join } from 'path'
 import { app } from 'electron'
-import { log } from './log'
+import { log, logDebug } from './log'
 import type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
 
 export type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
@@ -333,7 +333,7 @@ export class GsmtcService extends EventEmitter {
   private _handleTrack(track: GsmtcTrack): void {
     const prev = this._currentTrack
     const pos = (track.positionMs ?? 0)
-    log(`[GSMTC] update pos=${pos}ms isPlaying=${track.isPlaying} title="${track.title}" artist="${track.artist}" pending=${this._metadataPending}`)
+    logDebug(`[GSMTC] update pos=${pos}ms isPlaying=${track.isPlaying} title="${track.title}" artist="${track.artist}" pending=${this._metadataPending}`)
 
     // Waiting for real metadata after a position-reset early-stop sentinel.
     if (this._metadataPending) {

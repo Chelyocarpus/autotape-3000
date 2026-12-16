@@ -39,12 +39,39 @@ A Windows desktop app that records system audio per track. It watches the Window
 ## Getting Started
 
 1. Download the latest release from the [Releases](https://github.com/Chelyocarpus/autotape-3000/releases) page: `Autotape3000-setup.exe` for the installer or `Autotape3000-portable.exe` for the portable version (no install needed).
-2. Run the installer or launch the portable executable. It doesn't need admin rights.
+2. Run the installer or launch the portable executable. It doesn't need admin rights. [Installer or portable?](#installer-or-portable) compares the two.
 3. On first launch, a setup wizard prompts you to choose an audio device and output folder.
 4. Hit the record button, then play music in any GSMTC-enabled app. Recordings split with each track change.
 
 > [!NOTE]
 > ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → ffmpeg Binary**.
+
+---
+
+## Installer or portable?
+
+Both downloads are the same app. They differ in where the files live.
+
+| | Installer (`Autotape3000-setup.exe`) | Portable (`Autotape3000-portable.exe`) |
+|---|---|---|
+| Setup | Installs for your Windows user and adds a Start menu entry | Nothing to install. Run the file from any folder |
+| Starts | Quickly | A little slower. The exe unpacks itself into a temp folder on every launch |
+| Settings, theme, window position, log | `%APPDATA%\autotape3000` | `Autotape3000-data` next to the exe |
+| Moving to another PC | Copy your settings by hand | Copy the exe and its `Autotape3000-data` folder |
+| Updating | Run the new installer. Your settings stay | Replace the exe. Keep the `Autotape3000-data` folder |
+| Removing | Uninstall in Windows Settings. Your settings stay in `%APPDATA%` until you delete them | Delete the exe and the `Autotape3000-data` folder |
+| Antivirus | ffmpeg and the helper program sit in the install folder | They appear in a temp folder on every launch, so antivirus tools may scan or block them |
+
+**Pick the installer** if the app stays on one PC. It starts faster and gives you a Start menu entry and an uninstaller.
+
+**Pick portable** if you can't install software, want to try the app first, or want it on a USB stick or a synced folder along with its settings.
+
+Things to know about portable:
+
+- **Recordings are not in the data folder.** They go to the output folder you chose in Settings, which defaults to `Music\Autotape 3000` on the PC you run it on. Choose a folder on the same stick if you want them to travel with the app.
+- **It starts with fresh settings.** To bring over settings from the installed version, copy `settings.json` from `%APPDATA%\autotape3000` into `Autotape3000-data`. Pick the audio device again on a different PC, because device names differ between machines.
+- **The folder must be writable.** On a disc, a locked network share or a protected folder like `Program Files`, Autotape falls back to `%APPDATA%\autotape3000` and writes the reason to the log.
+- **You need to update it by hand.** Neither build updates itself yet.
 
 ---
 
@@ -91,6 +118,22 @@ All settings are in the **Settings** tab:
 | Min save duration | `0 s` | Discard clips shorter than this |
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
 | ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
+
+---
+
+## Troubleshooting
+
+Autotape writes a log file you can attach to a bug report:
+
+```
+%APPDATA%\autotape3000\logs\autotape.log
+```
+
+The portable version writes it to `Autotape3000-data\logs\autotape.log` next to the exe instead.
+
+It records startup, each song that starts or stops recording, and any error with its details. The folder keeps the current file and up to three older ones (`autotape.1.log` to `autotape.3.log`), about 4 MB in total. Old lines are deleted automatically.
+
+The log includes song titles and artist names, plus the folder paths Autotape saves to. Look it over before you post it.
 
 ---
 

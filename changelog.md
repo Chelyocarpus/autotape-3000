@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.6.2] - 2026-12-16
 
+### Added
+
+- **A log file for bug reports** — Autotape now writes what it does and what goes wrong to `%APPDATA%\autotape3000\logs\autotape.log`. Errors include their full details, crashes and window problems are recorded, and old logs are deleted so the folder stays under about 4 MB. The log lists song titles, so check it before you share it.
+
+- **The portable version keeps its settings next to the exe** — It now stores settings, theme, window position and the log in an `Autotape3000-data` folder beside `Autotape3000-portable.exe`, so you can carry both on a USB stick. If that folder can't be written to, it uses the usual `%APPDATA%` folder and says why in the log. Recordings still go to the folder you chose in Settings. The README now compares the installer and the portable version.
+
 ### Fixed
 
 - **"Nothing playing" no longer sticks after a song change** — When a song's name arrived a moment after the song started (for example when a track restarts or repeats), the app kept showing "Nothing playing" even though it was recording. The title and artist now appear as soon as they are known.

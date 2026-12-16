@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, unlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { log } from './log'
+import { log, logWarn } from './log'
 
 /**
  * Max number of finalized MP3 recordings' lossless WAV sources retained at once.
@@ -117,7 +117,7 @@ export function sweepOrphanedLosslessSources(): void {
   try {
     entries = readdirSync(dir)
   } catch (err) {
-    log(`[LosslessSourceCache] orphan sweep failed to read tmpdir: ${(err as Error).message}`)
+    logWarn('[LosslessSourceCache] orphan sweep failed to read tmpdir', err)
     return
   }
 

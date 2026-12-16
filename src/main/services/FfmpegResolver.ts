@@ -2,7 +2,7 @@ import { execFile, spawnSync } from 'child_process'
 import { existsSync, realpathSync } from 'fs'
 import { app } from 'electron'
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
-import { log } from './log'
+import { log, logError, logWarn } from './log'
 
 // In a packaged Electron app the binary lives inside app.asar which cannot be
 // executed. The binary is physically in app.asar.unpacked due to asarUnpack
@@ -95,7 +95,7 @@ export function resolveFfmpegPath(): Promise<string> {
   const generation = _generation
   const run: Promise<string> = _runDetectionAsync()
     .catch((err: unknown) => {
-      log(`[FfmpegResolver] detection failed unexpectedly: ${(err as Error)?.message ?? err}`)
+      logError('[FfmpegResolver] detection failed unexpectedly', err)
       return _bundledFfmpegPath
     })
     .then((found) => {
@@ -134,7 +134,7 @@ function _probeExecutable(exePath: string): boolean {
   })
   if (probe.error || probe.status !== 0) {
     const reason = probe.error?.message ?? `exit ${probe.status}`
-    log(`[FfmpegResolver] probe failed for "${exePath}": ${reason}`)
+    logWarn(`[FfmpegResolver] probe failed for "${exePath}": ${reason}`)
     return false
   }
   return true
@@ -167,7 +167,7 @@ async function _probeExecutableAsync(exePath: string): Promise<boolean> {
   // Same EFTYPE workaround as the synchronous probe: route through cmd.exe on Windows.
   const result = await _execAsync(exePath, ['-version'], PROBE_TIMEOUT_MS, process.platform === 'win32')
   if (!result.ok) {
-    log(`[FfmpegResolver] probe failed for "${exePath}": ${result.reason}`)
+    logWarn(`[FfmpegResolver] probe failed for "${exePath}": ${result.reason}`)
     return false
   }
   return true
@@ -190,7 +190,7 @@ async function _runDetectionAsync(): Promise<string> {
     }
   }
 
-  log('[FfmpegResolver] WARNING: no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
+  logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
   return _bundledFfmpegPath
 }
 
@@ -218,6 +218,6 @@ function _runDetection(): string {
     }
   }
 
-  log('[FfmpegResolver] WARNING: no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
+  logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
   return _bundledFfmpegPath
 }

@@ -6,7 +6,7 @@ import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { writeId3Tags } from './MetadataTagger'
-import { log } from './log'
+import { log, logError } from './log'
 import type { RecordingEntry } from '../../shared/types'
 
 export type { RecordingEntry } from '../../shared/types'
@@ -782,7 +782,7 @@ export class TrackSplitter extends EventEmitter {
           ensureParentDir(outputPath)
         } catch (dirErr) {
           const message = dirErr instanceof Error ? dirErr.message : String(dirErr)
-          log(`[Splitter] _finalize: could not create folder for "${track.title}" — ${message}`)
+          logError(`[Splitter] _finalize: could not create folder for "${track.title}"`, dirErr)
           try { unlinkSync(tmpWav) } catch { /* ignore */ }
           this.emit('recordingFinished', {
             id: `${Date.now()}`,
@@ -821,7 +821,7 @@ export class TrackSplitter extends EventEmitter {
               startedAt
             } satisfies RecordingEntry)
           } catch (encErr) {
-            log(`[Splitter] _finalize: mp3 encode FAILED for "${track.title}" — ${encErr instanceof Error ? encErr.message : String(encErr)}`)
+            logError(`[Splitter] _finalize: mp3 encode FAILED for "${track.title}"`, encErr)
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
             try { unlinkSync(mp3Path) } catch { /* ignore */ }
             this.emit('recordingFinished', {

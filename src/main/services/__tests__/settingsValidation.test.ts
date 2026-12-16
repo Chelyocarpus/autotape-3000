@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../log', () => ({ log: vi.fn() }))
+vi.mock('../log', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }))
 
 import { sanitizeSettings } from '../settingsValidation'
 import type { UserSettings } from '../../../shared/types'
