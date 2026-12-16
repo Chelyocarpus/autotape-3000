@@ -72,9 +72,14 @@ export class TrackSplitter extends EventEmitter {
     this._wireRecorderToSplitter(this._recorder)
   }
 
-  /** Wire active-recorder events (error, silence) to this splitter. */
+  /** Wire active-recorder events (error, stopped, silence) to this splitter. */
   private _wireRecorderToSplitter(r: AudioRecorder): void {
-    r.on('error', (err) => this.emit('error', err))
+    r.on('error', (err) => {
+      this.emit('error', err)
+      this._onActiveRecorderDied(r, err.message)
+    })
+    // 'stopped' also fires after every stop we ask for; _onActiveRecorderDied tells those apart.
+    r.on('stopped', (tmpWav: string) => this._onActiveRecorderDied(r, undefined, tmpWav))
     r.on('silence-warning', () => this.emit('silenceWarning'))
     r.on('audio-detected', () => this.emit('audioDetected'))
   }
@@ -330,6 +335,52 @@ export class TrackSplitter extends EventEmitter {
       this._currentTrack = { ...cur, albumArtFile: track.albumArtFile, albumArtMime: track.albumArtMime }
       this.emit('recordingTrackUpdated', this._currentTrack)
     }
+  }
+
+  /**
+   * The recorder capturing the current song went away on its own (ffmpeg crashed, was killed, or
+   * could not start). Drops the song's state, tells the user, and keeps listening so the next
+   * song can still be recorded.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A stop we asked for also ends with 'stopped': ignored while a stop is in flight, once the
+   *   song's state has been taken by it (`_currentTrack` null), and for any recorder that is no
+   *   longer the active one (an outgoing recorder being finalized, a warm recorder).
+   * - Both 'error' and 'stopped' can arrive for one crash: the first clears `_currentTrack`, so
+   *   the second finds nothing to do and the user gets one error row, not two.
+   * - Silent loss: before this, a crash was only logged, so the window kept showing a recording
+   *   that was producing nothing. An error row now says the song was lost and why.
+   * - Leftovers: the half-written temp WAV is deleted, the power-save blocker is released, and
+   *   the song's start time and trim offset are reset so the next song starts clean.
+   * - A pending "stop after this song" has no song left to wait for, so it ends here.
+   */
+  private _onActiveRecorderDied(r: AudioRecorder, reason?: string, tmpWav?: string): void {
+    if (!this._active || r !== this._recorder || this._stopInFlight) return
+    const track = this._currentTrack
+    if (!track) return
+    logError(`[Splitter] recorder stopped unexpectedly while recording "${track.title}"${reason ? `: ${reason}` : ''}`)
+    const startedAt = this._recordingStartedAt
+    this._currentTrack = null
+    this._recordingStartedAt = 0
+    this._trimSec = 0
+    this._pendingMetadataUpdate = false
+    this._releasePowerSaveBlocker()
+    if (tmpWav) {
+      try { unlinkSync(tmpWav) } catch { /* ignore */ }
+    }
+    this.emit('recordingFinished', {
+      id: `${Date.now()}`,
+      artist: track.artist,
+      title: track.title || 'Current song',
+      filePath: '',
+      albumArtFile: track.albumArtFile,
+      albumArtMime: track.albumArtMime,
+      durationSec: 0,
+      status: 'error',
+      error: 'Recording stopped unexpectedly (ffmpeg exited), so this song was not saved.',
+      startedAt
+    } satisfies RecordingEntry)
+    if (this._stopAfterTrack) this._endSession()
   }
 
   /**
@@ -665,8 +716,12 @@ export class TrackSplitter extends EventEmitter {
         log(`[Splitter] _stopRecording: recorder not running but currentTrack="${this._currentTrack.title}" — clearing stale state`)
         this._currentTrack = null
         this._recordingStartedAt = 0
+        this._trimSec = 0
         this._pendingMetadataUpdate = false
       }
+      // Nothing is capturing, so nothing needs the machine kept awake — even when the blocker
+      // was taken for a recording that died without going through a normal stop.
+      this._releasePowerSaveBlocker()
       return
     }
 
