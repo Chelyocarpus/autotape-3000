@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Nothing playing" no longer sticks after a song change** — When a song's name arrived a moment after the song started (for example when a track restarts or repeats), the app kept showing "Nothing playing" even though it was recording. The title and artist now appear as soon as they are known.
 - **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared, and starting or stopping a recording did the same. The space is now kept free, so nothing moves.
 - **You now see it when a recording fails to start or stop** — The failure shows up as an error in the recordings list. Clicking the record button twice quickly also no longer sends two requests, which could record the same song twice.
 - **A setting that can't be saved now says so** — The change is undone and Settings shows a message, instead of showing a value that was never stored. A change made in the setup wizard is no longer overwritten by your next edit in Settings.

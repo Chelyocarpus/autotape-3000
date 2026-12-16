@@ -302,6 +302,13 @@ function wireGsmtc(): void {
     void oldTrack
   })
 
+  // After a position-reset sentinel (empty title) the real title/artist arrives as
+  // trackMetadataUpdated, not trackChanged. Forward it on the same channel so the
+  // renderer replaces the sentinel instead of staying on "Nothing playing".
+  gsmtcService.on('trackMetadataUpdated', (track) => {
+    mainWindow?.webContents.send('gsmtc:track-changed', track)
+  })
+
   gsmtcService.on('playStateChanged', (isPlaying) => {
     mainWindow?.webContents.send('gsmtc:play-state', isPlaying)
   })
