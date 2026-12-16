@@ -240,7 +240,10 @@ export class TrackSplitter extends EventEmitter {
         dropIfShortOnTrackChange: true,
         fastStop: false,
         trimSec: outgoingTrimSec,
-        stopAt: trackChangedAt - (newTrack.positionMs ?? 0)
+        // Back-date by the new song's position only when it is actually playing: a paused song's
+        // position is where it was left, not time that has passed since the switch, and
+        // subtracting it would cut the end off the song being saved.
+        stopAt: newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
       })
       return
     }
@@ -338,19 +341,22 @@ export class TrackSplitter extends EventEmitter {
    *   the in-flight stop to fully settle, then re-read live GSMTC/active
    *   state (not the possibly-stale `isPlaying`/track captured before the
    *   wait) before deciding whether to start.
+   * - A pending "stop after this song" must always end here, never be left armed: every path
+   *   that stops the recording because playback stopped or moved to a source we don't record
+   *   (the filter-mismatch branch included) ends the session too, so the window never keeps
+   *   showing "Stops after song" with nothing recording and a later play can't restart it.
+   * - Pause followed quickly by resume while that stop is settling: after the wait the session
+   *   may already be over (`_active` false) or still pending. In both cases the resume must not
+   *   start a recorder or a warm recorder — it would capture audio after the window went idle.
    */
   private _onPlayStateChanged = async (isPlaying: boolean): Promise<void> => {
     if (!this._active) return
     log(`[Splitter] playStateChanged → ${isPlaying} recorderRunning=${this._recorder.isRunning}`)
 
     const t = this._gsmtc.currentTrack
-    if (!this._matchesSelectedSource(t)) {
-      log('[Splitter] playStateChanged: source does not match filter — stopping')
-      await this._stopRecording()
-      return
-    }
-
-    if (!isPlaying) {
+    const sourceMatches = this._matchesSelectedSource(t)
+    if (!sourceMatches || !isPlaying) {
+      if (!sourceMatches) log('[Splitter] playStateChanged: source does not match filter — stopping')
       await this._stopRecording()
       // The music stopped (for example the last song of a queue ended) while "stop after this
       // song" was waiting: the song is saved by the stop above, so there is nothing left to wait for.
@@ -360,6 +366,14 @@ export class TrackSplitter extends EventEmitter {
 
     while (this._stopInFlight) {
       await this._stopInFlight
+    }
+    // The session ended while we waited (a stop, or the end of "stop after this song").
+    if (!this._active) return
+    // Still waiting for the song to end but nothing is being recorded any more: playback resumed
+    // after the recording was already stopped, so the wait is over. Don't start a new recording.
+    if (this._stopAfterTrack && !this._recorder.isRunning) {
+      this._endSession()
+      return
     }
     const live = this._gsmtc.currentTrack
     if (this._active && live.isPlaying && this._matchesSelectedSource(live) && live.title && !this._recorder.isRunning) {

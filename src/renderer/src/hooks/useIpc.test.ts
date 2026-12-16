@@ -323,9 +323,17 @@ describe('useRecording start and stop', () => {
     const { result } = renderHook(() => useRecording(onEntry))
     await act(async () => {
       await result.current.start()
-      await result.current.stop()
+    })
+    await act(async () => {
       await result.current.stop()
     })
+    expect(result.current.stopPending).toBe(true)
+    await act(async () => {
+      await result.current.stop() // the stop-now request, rejected
+    })
+    // Calls: wait-for-song, stop-now (no options), then the retry below also stop-now.
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(1, { afterTrack: true })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(2)
     expect(onEntry).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', error: 'busy' }))
     expect(result.current.isRecording).toBe(true)
     expect(result.current.stopPending).toBe(true)
@@ -333,6 +341,7 @@ describe('useRecording start and stop', () => {
     await act(async () => {
       await result.current.stop()
     })
+    expect(window.electronAPI.stopRecording).toHaveBeenNthCalledWith(3)
     expect(result.current.isRecording).toBe(false)
 
     await act(async () => {
