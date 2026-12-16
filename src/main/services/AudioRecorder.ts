@@ -4,9 +4,10 @@ import { EventEmitter } from 'events'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { getFfmpegPath } from './FfmpegResolver'
+import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
 import { log } from './log'
 import NodeID3 from 'node-id3'
+import { parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 
 function runFfmpegAsync(binary: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
@@ -25,8 +26,11 @@ export declare interface AudioRecorder {
 }
 
 export class AudioRecorder extends EventEmitter {
-  private static _firstDshowInput: string | null | undefined = undefined
+  /** What the "Automatic" device (AUTO_DEVICE_ID) records from: a loopback device if one exists, else the first device. */
+  private static _autoDshowInput: string | null | undefined = undefined
   private static _probePromise: Promise<void> | null = null
+  /** Bumped by resetProbe(); a probe only records its result while its own number is still current. */
+  private static _probeGeneration = 0
 
   // Every currently-spawned capture process (main + pre-warmed recorder), tracked so
   // the app can force-kill them on quit instead of leaving dshow capture running.
@@ -62,7 +66,7 @@ export class AudioRecorder extends EventEmitter {
    */
   static probe(): Promise<void> {
     if (!AudioRecorder._probePromise) {
-      AudioRecorder._probePromise = AudioRecorder._doProbe()
+      AudioRecorder._probePromise = AudioRecorder._doProbe(AudioRecorder._probeGeneration)
     }
     return AudioRecorder._probePromise
   }
@@ -72,26 +76,38 @@ export class AudioRecorder extends EventEmitter {
    * re-runs detection. Call this after changing the ffmpeg path.
    */
   static resetProbe(): void {
+    AudioRecorder._probeGeneration++
     AudioRecorder._probePromise = null
-    AudioRecorder._firstDshowInput = undefined
+    AudioRecorder._autoDshowInput = undefined
   }
 
-  private static async _doProbe(): Promise<void> {
-    const binary = getFfmpegPath()
+  /**
+   * Robustness / pitfalls guarded against:
+   * - A late result from a superseded probe: the user can save a new ffmpeg path while the first
+   *   probe (old binary) is still listing devices. resetProbe() bumps the generation, so the old
+   *   probe's result, or its failure, is dropped instead of overwriting what the new binary found.
+   *   Without this, "Automatic" could record from a device only the old ffmpeg listed.
+   * - A failed probe: recorded as "no automatic device" (null) rather than left undefined, so the
+   *   recorder falls back instead of waiting on a result that will never come.
+   */
+  private static async _doProbe(generation: number): Promise<void> {
+    const isCurrent = (): boolean => generation === AudioRecorder._probeGeneration
     try {
+      // Wait for the verified path (off the main thread) rather than guessing: this probe
+      // is the one caller that must know the ffmpeg it runs actually works.
+      const binary = await resolveFfmpegPath()
       const dshowOut = await runFfmpegAsync(binary, [
         '-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'
       ])
-      // Extract only the audio section to avoid matching video device names
-      const audioSectionIdx = dshowOut.indexOf('DirectShow audio devices')
-      const audioSection = audioSectionIdx >= 0 ? dshowOut.slice(audioSectionIdx) : dshowOut
-      // Match device lines: [dshow @ addr]  "Device Name"
-      const m = /\[dshow[^\]]*\]\s+"([^"@][^"]*)"/i.exec(audioSection)
-      AudioRecorder._firstDshowInput = m ? `audio=${m[1].trim()}` : null
-      log(`[AudioRecorder] first dshow audio input: ${AudioRecorder._firstDshowInput ?? '(none)'}`)
+      if (!isCurrent()) return
+      // Same parsing and same pick as the device list shown in the UI, so the "Automatic" entry
+      // and what actually records can't disagree.
+      const auto = pickAutoDevice(parseDshowAudioNames(dshowOut).map((name) => ({ name })))
+      AudioRecorder._autoDshowInput = auto ? `audio=${auto.name}` : null
+      log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput ?? '(none)'}`)
     } catch (err) {
       log(`[AudioRecorder] probe failed: ${(err as Error).message}`)
-      AudioRecorder._firstDshowInput = null
+      if (isCurrent()) AudioRecorder._autoDshowInput = null
     }
   }
 
@@ -160,12 +176,12 @@ export class AudioRecorder extends EventEmitter {
 
   private _buildCaptureArgs(deviceId: string, outputPath: string): string[] {
     // dshow device IDs are stored as: dshow:audio=Device Name
-    // For 'default' or unknown IDs, fall back to the first probed dshow device.
+    // For 'default' (Automatic) or unknown IDs, use the probed automatic device.
     let input: string
     if (deviceId.startsWith('dshow:')) {
       input = deviceId.slice('dshow:'.length)
     } else {
-      input = this._getFirstDshowAudioInput() ?? `audio=${deviceId}`
+      input = this._getAutoDshowAudioInput() ?? `audio=${deviceId}`
     }
 
     return [
@@ -183,9 +199,9 @@ export class AudioRecorder extends EventEmitter {
     ]
   }
 
-  private _getFirstDshowAudioInput(): string | null {
+  private _getAutoDshowAudioInput(): string | null {
     // Falls back to null if probe hasn't completed — caller handles null gracefully
-    if (AudioRecorder._firstDshowInput !== undefined) return AudioRecorder._firstDshowInput
+    if (AudioRecorder._autoDshowInput !== undefined) return AudioRecorder._autoDshowInput
     return null
   }
 

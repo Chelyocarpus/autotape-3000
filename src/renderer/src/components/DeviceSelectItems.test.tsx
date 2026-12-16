@@ -40,6 +40,17 @@ describe('DeviceSelectItems', () => {
     expect(screen.getByText('VB-Audio Virtual Cable')).toBeInTheDocument()
   })
 
+  it('lists "Automatic" first and never counts it as a recommended loopback device', () => {
+    // The label names the device it resolves to, which may itself match a loopback hint.
+    const auto: AudioDevice = { id: 'default', name: 'Automatic: Stereo Mix (Realtek)' }
+    renderItems([auto, mic])
+
+    const options = screen.getAllByRole('option').map((o) => o.textContent)
+    expect(options[0]).toBe('Automatic: Stereo Mix (Realtek)')
+    expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
+    expect(screen.getByText('Microphone (Realtek)')).toBeInTheDocument()
+  })
+
   it('omits the "Recommended" header entirely when no loopback device is present', () => {
     renderItems([mic, speakers])
 

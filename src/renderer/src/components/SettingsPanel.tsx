@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import type { ComponentType } from 'react'
 import {
   FolderOpen, RefreshCw, FileAudio, Gauge, Radio, Timer, Headphones, FileMinus2, Cpu, Clapperboard,
-  Disc3, Waves, SlidersHorizontal, Wrench
+  Disc3, Waves, SlidersHorizontal, Wrench, CassetteTape, ImageIcon, FolderTree
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
@@ -12,6 +12,17 @@ import { Separator } from './ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { DeviceSelectItems } from './DeviceSelectItems'
 import { useSettings, useAudioDevices, useSourceSessions, useFfmpegPath, useAppVersion } from '../hooks/useIpc'
+import type { RecordStyle } from './RecordButton'
+import type { ThumbSize } from './RecordingLog'
+import {
+  CUSTOM_PRESET_ID,
+  FOLDER_PRESETS,
+  FOLDER_TOKENS,
+  MAX_TEMPLATE_LENGTH,
+  presetIdFor,
+  previewFolderPath
+} from '../../../shared/folderTemplate'
+import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../../shared/paths'
 import type { UserSettings } from '../types'
 
 // Groups fields into named chunks (≤4 fields each) so the panel doesn't read as one flat
@@ -37,35 +48,80 @@ function SectionHeader({
   )
 }
 
-export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
-  const { settings, save } = useSettings()
+export function SettingsPanel({
+  onOpenWizard,
+  recordStyle = 'cassette',
+  onRecordStyleChange,
+  thumbSize = 'big',
+  onThumbSizeChange
+}: {
+  onOpenWizard?: () => void
+  recordStyle?: RecordStyle
+  onRecordStyleChange?: (style: RecordStyle) => void
+  thumbSize?: ThumbSize
+  onThumbSizeChange?: (size: ThumbSize) => void
+}) {
+  const { settings, save, loadError, retry } = useSettings()
   const devices = useAudioDevices()
   const sourceSessions = useSourceSessions()
   const { resolvedPath, detecting, detect } = useFfmpegPath()
   const appVersion = useAppVersion()
-  const [local, setLocal] = useState<UserSettings | null>(null)
+  // Seeded from the shared cache, so on every visit after the first there is no render without data.
+  const [local, setLocal] = useState<UserSettings | null>(settings)
+  // "Custom pattern" is a mode, not just a template value: picking it must reveal the field even
+  // while the template still equals one of the presets.
+  const [customFolders, setCustomFolders] = useState<boolean | null>(null)
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<UserSettings | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
 
+  // Follow the shared settings: the first load, a change made elsewhere (the setup wizard saves
+  // the device and folder while this panel stays mounted behind it), and a failed save being
+  // rolled back. An edit still waiting in the debounce is the user's newest word, so it is kept.
   useEffect(() => {
-    if (settings && !local) setLocal(settings)
-  }, [settings, local])
+    if (settings && !pendingSaveRef.current) setLocal(settings)
+  }, [settings])
 
   // Flush any debounced save that hasn't fired yet so a change isn't lost if the panel closes quickly.
   useEffect(() => {
     return () => {
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current)
-        if (pendingSaveRef.current) save(pendingSaveRef.current)
+        // The panel is gone, so there is nowhere to show a failure; just don't leave it unhandled.
+        if (pendingSaveRef.current) save(pendingSaveRef.current).catch(() => {})
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   if (!local) {
-    return <div className="text-zinc-500 text-sm p-4">Loading settings…</div>
+    // Settings are fetched at startup and cached, so this is normally never reached. If the
+    // fetch failed, say so and offer a retry rather than waiting forever; otherwise render an
+    // empty (not text-bearing) placeholder for the instant before they arrive.
+    return loadError ? (
+      <div role="alert" className="flex flex-col items-start gap-2 p-4 text-sm text-zinc-400">
+        <p>Couldn&rsquo;t load your settings.</p>
+        <Button variant="outline" size="sm" onClick={retry}>
+          Try again
+        </Button>
+      </div>
+    ) : (
+      <div aria-busy="true" className="min-h-40" />
+    )
   }
 
+  const foldersCustom = customFolders ?? presetIdFor(local.folderTemplate) === CUSTOM_PRESET_ID
+
+  /**
+   * Apply an edit now and save it after a short pause.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Stale base: `local` follows the shared settings (effect above), so an edit never writes
+   *   back an older device or folder that another screen has since saved.
+   * - A burst of edits: only the last one is saved, and it carries all the earlier ones.
+   * - A failed save: the shared value is rolled back (see useSettings), the field follows it,
+   *   and the warning below tells the user instead of leaving a value that was never stored.
+   */
   function update(patch: Partial<UserSettings>) {
     const next = { ...local!, ...patch }
     setLocal(next)
@@ -74,7 +130,10 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
     saveTimeoutRef.current = setTimeout(() => {
       saveTimeoutRef.current = null
       pendingSaveRef.current = null
-      save(next)
+      save(next).then(
+        () => setSaveFailed(false),
+        () => setSaveFailed(true)
+      )
     }, 500)
   }
 
@@ -85,6 +144,12 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
 
   return (
     <div className="flex flex-col gap-6 p-1">
+      {saveFailed && (
+        <p role="alert" className="text-xs text-[var(--rec-500)]">
+          Couldn&rsquo;t save your last change, so it was undone. Try again.
+        </p>
+      )}
+
       {/* ── Output ── */}
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Disc3}>Output</SectionHeader>
@@ -106,6 +171,70 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
               <TooltipContent side="top">Browse…</TooltipContent>
             </Tooltip>
           </div>
+          {/* The app refuses a relative path, so say so instead of letting the field look saved. */}
+          {!isAbsoluteWindowsPath(local.outputDir.trim()) && (
+            <p role="alert" className="text-xs text-[var(--rec-500)]">
+              Not saved: enter a full path, like C:\Music.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="flex items-center gap-1.5"><FolderTree className="w-3.5 h-3.5 text-zinc-500" />Save Into Folders</Label>
+          <Select
+            value={foldersCustom ? CUSTOM_PRESET_ID : presetIdFor(local.folderTemplate)}
+            onValueChange={(id) => {
+              if (id === CUSTOM_PRESET_ID) {
+                setCustomFolders(true)
+                return
+              }
+              setCustomFolders(false)
+              update({ folderTemplate: FOLDER_PRESETS.find((p) => p.id === id)?.template ?? '' })
+            }}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {FOLDER_PRESETS.map((p) => (
+                <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
+              ))}
+              <SelectItem value={CUSTOM_PRESET_ID}>Custom pattern…</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {foldersCustom && (
+            <>
+              <Input
+                value={local.folderTemplate}
+                maxLength={MAX_TEMPLATE_LENGTH}
+                onChange={(e) => update({ folderTemplate: e.target.value })}
+                placeholder="{artist}/{album}"
+                aria-label="Folder pattern"
+                className="font-mono text-xs select-text"
+              />
+              <p className="text-xs text-zinc-500">
+                Use {FOLDER_TOKENS.map((t) => t.token).join(' ')}. A <span className="font-mono">/</span> starts
+                a new folder. Everything else is kept as typed.
+              </p>
+            </>
+          )}
+
+          <p className="text-xs text-zinc-500 break-all select-text" aria-live="polite">
+            Example:{' '}
+            <span className="font-mono">
+              {previewFolderPath(
+                local.outputDir,
+                local.folderTemplate,
+                { artist: 'Daft Punk', album: 'Discovery', recordedAt: Date.now() },
+                `Daft Punk - One More Time.${local.format}`
+              )}
+            </span>
+          </p>
+          <p className="text-xs text-zinc-500">
+            Folders are only created when a recording is saved. A song counts as a duplicate only if it is
+            already in the folder it would be saved to.
+          </p>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -179,7 +308,7 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label className="flex items-center gap-1.5"><Headphones className="w-3.5 h-3.5 text-zinc-500" />Audio Device (WASAPI)</Label>
+          <Label className="flex items-center gap-1.5"><Headphones className="w-3.5 h-3.5 text-zinc-500" />Audio Device</Label>
           <Select
             value={local.deviceId}
             onValueChange={(v) => update({ deviceId: v })}
@@ -189,12 +318,16 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
             </SelectTrigger>
             <SelectContent>
               {devices.length === 0 && (
-                <SelectItem value="default">Default Audio Output</SelectItem>
+                <SelectItem value="default">Automatic</SelectItem>
               )}
               <DeviceSelectItems devices={devices} />
             </SelectContent>
           </Select>
-          <p className="text-xs text-zinc-500">Select a virtual audio cable for isolated capture</p>
+          <p className="text-xs text-zinc-500">
+            Must be a device that carries your music, like a virtual audio cable or Stereo Mix; a
+            microphone records the room, not the PC. Automatic uses one of those if found, otherwise
+            the first device listed.
+          </p>
         </div>
       </div>
 
@@ -236,6 +369,41 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
             </SelectContent>
           </Select>
         </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="flex items-center gap-1.5"><CassetteTape className="w-3.5 h-3.5 text-zinc-500" />Record Button</Label>
+          <Select
+            value={recordStyle}
+            onValueChange={(v) => onRecordStyleChange?.(v as RecordStyle)}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="vinyl">Vinyl record (spinning disc)</SelectItem>
+              <SelectItem value="cassette">Cassette tape (turning reels)</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-zinc-500">How the button in the sidebar looks and animates while recording.</p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="flex items-center gap-1.5"><ImageIcon className="w-3.5 h-3.5 text-zinc-500" />Album Art Size</Label>
+          <Select
+            value={thumbSize}
+            onValueChange={(v) => onThumbSizeChange?.(v as ThumbSize)}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="small">Small (compact list)</SelectItem>
+              <SelectItem value="medium">Medium</SelectItem>
+              <SelectItem value="big">Big</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-zinc-500">Size of the cover thumbnails in the recording list.</p>
+        </div>
       </div>
 
       <Separator />
@@ -272,6 +440,11 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
               <TooltipContent side="top">Auto-detect ffmpeg</TooltipContent>
             </Tooltip>
           </div>
+          {local.ffmpegPath.trim() !== '' && !isValidFfmpegPath(local.ffmpegPath.trim()) && (
+            <p role="alert" className="text-xs text-[var(--rec-500)]">
+              Not saved: enter the full path to ffmpeg.exe, or clear the field to auto-detect.
+            </p>
+          )}
           <p className="text-xs text-zinc-500 select-text">
             {local.ffmpegPath
               ? 'Custom path — clear the field to auto-detect.'
@@ -294,7 +467,7 @@ export function SettingsPanel({ onOpenWizard }: { onOpenWizard?: () => void }) {
           >
             Open setup wizard
           </Button>
-          <p className="text-xs text-zinc-500">Re-run the first-time setup to reconfigure FFmpeg, audio device, or save location.</p>
+          <p className="text-xs text-zinc-500">Re-run the first-time setup to change your audio device or save location.</p>
         </div>
       </div>
 

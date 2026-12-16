@@ -30,6 +30,33 @@
   --rec-500: #d9826f;
 }
 
+/* The record-button cassette's own palette. Deliberately NOT overridden in the light theme:
+   the cassette is a physical object with a dark warm shell and cream label, so it looks the
+   same on both. Kept as tokens so a palette change reaches it. */
+:root {
+  --cassette-shell:        #5a4636;
+  --cassette-shell-edge:   #a88a70;
+  --cassette-recess:       #2a1b16;  /* corner screws, and the LED when off */
+  --cassette-deck:         #241611;  /* bottom trapezoid, and the text on the deck key */
+  --cassette-label:        #efe6d2;
+  --cassette-label-line:   #b9ad94;
+  --cassette-label-stripe: #f0c15a;
+  --cassette-ink:          #3a2f22;
+  --cassette-eye:          #120b09;
+  --cassette-window:       #a5a39d;  /* tape window, behind the tape */
+  --cassette-tape:         #7a4a2a;  /* tape packs on the reels */
+  --cassette-tape-dark:    #4a2c18;
+  --cassette-tape-strip:   #8a5a3c;  /* tape seen through the window */
+  --cassette-hub-orange:   #e8952a;  /* reel hubs, and the "music ready" LED */
+  --cassette-hub-white:    #fbf7ee;
+  --cassette-key:          #e8d8b8;
+  --cassette-key-hover:    #f7ebd3;
+  --cassette-drum:         #17110d;  /* tape-counter drums */
+  --cassette-counter-text: #f3e9d2;
+  /* Same value as the dark theme's --rec-500, so the LED matches the Recording dot and halo. */
+  --cassette-led-rec:      #d9826f;
+}
+
 /* Light theme — warm parchment */
 [data-theme="light"] {
   --app-bg: #fdf3ea;
@@ -95,10 +122,24 @@
   50%       { transform: scaleY(1); }
 }
 
-@keyframes record-ring {
-  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--rec-500) 60%, transparent); }
-  70%  { box-shadow: 0 0 0 8px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
+/* The recording pulse around the record button: a ring that swells and fades. Done with
+   transform + opacity on a separate layer (the ring is a static box-shadow on the element
+   being scaled) instead of animating box-shadow itself — a box-shadow animation repaints
+   every screen refresh on the main thread, transform/opacity run on the GPU compositor. */
+/* Kept deliberately gentle: it fades in from nothing (no pop at the start of each beat), peaks at
+   a low opacity, and drifts out slowly while it grows only a little — a slow breath, not a flash. */
+@keyframes record-halo {
+  0%   { opacity: 0;    transform: scale(1); }
+  20%  { opacity: 0.32; transform: scale(1); }
+  80%  { opacity: 0;    transform: scale(var(--halo-grow, 1.07)); }
+  100% { opacity: 0;    transform: scale(var(--halo-grow, 1.07)); }
+}
+
+/* The small "live" dots (cassette LED, status dot): a soft dim and return instead of Tailwind's
+   animate-pulse, which drops to half brightness every 2 s and reads as blinking. */
+@keyframes rec-blink {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.7; }
 }
 
 @keyframes vinyl-spin {
@@ -137,6 +178,26 @@
     opacity: 1;
     box-shadow: 0 0 0 0 transparent;
   }
+}
+
+/* Idle "press me" cue on the cassette's deck key: a soft amber halo that swells and
+   fades. Keeps the key's own drop shadow so it doesn't flatten while pulsing. */
+@keyframes key-nudge {
+  0%, 100% {
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 0 0 color-mix(in srgb, var(--color-amber-500) 0%, transparent);
+  }
+  50% {
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 0 4px color-mix(in srgb, var(--color-amber-500) 45%, transparent);
+  }
+}
+
+/* One step of the cassette's mechanical counter: the drum rolls up by exactly one
+   digit cell (the column is two cells tall, so -50% is one cell). */
+@keyframes digit-roll {
+  from { translate: 0 0; }
+  to   { translate: 0 -50%; }
 }
 
 @keyframes on-air-in {
@@ -270,38 +331,4 @@ html, body, #root {
   .soundwave-bar-1 { transform: scaleY(0.45); }
   .soundwave-bar-2 { transform: scaleY(1); }
   .soundwave-bar-3 { transform: scaleY(0.7); }
-}
-
-/* Sidebar compact mode — near the window's enforced 480px minimum height
-   (src/main/index.ts minHeight), the Now Playing art + vinyl button don't
-   both fit at their default size: the record button's own idle status text
-   ("Click to record" / tagline) was being silently clipped off by the
-   sidebar's overflow-hidden. Shrinking the art and button and tightening
-   gaps/padding here keeps everything visible with room to spare, verified
-   down to the actual 720x480 floor — 560px gives clear margin above where
-   clipping was observed starting (between 500-520px). */
-@media (max-height: 560px) {
-  .sidebar-content {
-    padding-top: 0.75rem;
-    padding-bottom: 0.75rem;
-    gap: 0.5rem;
-  }
-  .now-playing-stack {
-    gap: 0.5rem;
-  }
-  .now-playing-art {
-    width: 5rem;
-    height: 5rem;
-  }
-  .now-playing-art-icon {
-    width: 2rem;
-    height: 2rem;
-  }
-  .record-button-stack {
-    gap: 0.5rem;
-  }
-  .record-button-disc {
-    width: 4.75rem;
-    height: 4.75rem;
-  }
 }

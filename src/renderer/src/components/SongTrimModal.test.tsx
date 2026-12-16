@@ -283,4 +283,21 @@ describe('SongTrimModal', () => {
     expect(await screen.findByText('disk full')).toBeInTheDocument()
     await waitFor(() => expect(saveButton).toBeEnabled())
   })
+  it('keeps the header Close button off while a save runs, so the result is never hidden', async () => {
+    let finishSave: (r: { durationSec: number }) => void = () => {}
+    window.electronAPI.trimApply = vi.fn(() => new Promise<{ durationSec: number }>((r) => { finishSave = r }))
+    const onClose = vi.fn()
+    render(<SongTrimModal entry={entry} onClose={onClose} onSaved={vi.fn()} />)
+
+    const saveButton = await screen.findByRole('button', { name: /save trimmed file/i })
+    await waitFor(() => expect(saveButton).toBeEnabled())
+    fireEvent.click(saveButton)
+
+    const closeButton = await screen.findByRole('button', { name: 'Close' })
+    await waitFor(() => expect(closeButton).toBeDisabled())
+    fireEvent.click(closeButton)
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => finishSave({ durationSec: 100 }))
+  })
 })

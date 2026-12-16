@@ -14,6 +14,7 @@ const DEFAULTS: UserSettings = {
   duplicateAction: 'increment',
   sessionFilter: 'auto',
   minSaveSeconds: 0,
+  folderTemplate: '',
   ffmpegPath: ''
 }
 

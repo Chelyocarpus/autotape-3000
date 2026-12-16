@@ -16,7 +16,8 @@ import { Button } from './ui/button'
 import { Input } from './ui/input'
 import { Select, SelectContent, SelectTrigger, SelectValue } from './ui/select'
 import { cn } from '../lib/utils'
-import { isLoopbackDevice } from '../lib/audioDevice'
+import { AUTO_DEVICE_ID, isRecommendedDevice } from '../lib/audioDevice'
+import { isAbsoluteWindowsPath } from '../../../shared/paths'
 import { useFocusTrap } from '../lib/focusTrap'
 import { DeviceSelectItems } from './DeviceSelectItems'
 import { useSettings, useAudioDevices } from '../hooks/useIpc'
@@ -37,7 +38,7 @@ export function OnboardingWizard({
   onCancel?: () => void
 }) {
   const [step, setStep] = useState(0)
-  const { settings, save } = useSettings()
+  const { settings, save, loadError, retry } = useSettings()
   const devices = useAudioDevices()
   const dialogRef = useRef<HTMLDivElement>(null)
 
@@ -82,8 +83,8 @@ export function OnboardingWizard({
                 />
                 <span
                   className={cn(
-                    'text-[10px] font-semibold tracking-wider uppercase transition-colors duration-200',
-                    i === step ? 'text-zinc-300' : 'text-zinc-600'
+                    'text-[11px] font-semibold tracking-wider uppercase transition-colors duration-200',
+                    i === step ? 'text-zinc-300' : 'text-zinc-500'
                   )}
                 >
                   {label}
@@ -118,6 +119,8 @@ export function OnboardingWizard({
               devices={devices}
               settings={settings}
               save={save}
+              loadError={loadError}
+              onRetry={retry}
               onNext={() => setStep(2)}
               onBack={() => setStep(0)}
             />
@@ -126,6 +129,8 @@ export function OnboardingWizard({
             <OutputStep
               settings={settings}
               save={save}
+              loadError={loadError}
+              onRetry={retry}
               onComplete={handleComplete}
               onBack={() => setStep(1)}
             />
@@ -168,7 +173,7 @@ function WelcomeStep({ onNext }: { onNext: () => void }) {
           ))}
         </div>
 
-        <p className="text-xs text-zinc-600 leading-relaxed px-0.5 mt-auto">
+        <p className="text-xs text-zinc-500 leading-relaxed px-0.5 mt-auto">
           Autotape records audio playing through your PC and splits it into individual tracks.
           Track metadata and album art are embedded when the source app reports them.
         </p>
@@ -190,12 +195,56 @@ interface DeviceStepProps {
   devices: AudioDevice[]
   settings: UserSettings | null
   save: (s: UserSettings) => Promise<void>
+  loadError: boolean
+  onRetry: () => void
   onNext: () => void
   onBack: () => void
 }
 
-function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps) {
+/**
+ * What a step needs to say about saving: settings that never loaded (nothing can be saved, and
+ * guessing defaults could overwrite the user's real ones) or a save that failed.
+ */
+function SaveStatus({
+  settingsReady,
+  loadError,
+  onRetry,
+  saveFailed
+}: {
+  settingsReady: boolean
+  loadError: boolean
+  onRetry: () => void
+  saveFailed: boolean
+}) {
+  if (!settingsReady) {
+    return loadError ? (
+      <div role="alert" className="flex items-center gap-2 text-xs text-[var(--rec-500)]">
+        Couldn&rsquo;t load your settings.
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          Try again
+        </Button>
+      </div>
+    ) : (
+      <div className="flex items-center gap-2 text-xs text-zinc-500">
+        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+        Loading your settings…
+      </div>
+    )
+  }
+  if (saveFailed) {
+    return (
+      <p role="alert" className="text-xs text-[var(--rec-500)]">
+        Couldn&rsquo;t save. Check the details and try again.
+      </p>
+    )
+  }
+  return null
+}
+
+function DeviceStep({ devices, settings, save, loadError, onRetry, onNext, onBack }: DeviceStepProps) {
   const [selectedId, setSelectedId] = useState<string>(() => settings?.deviceId ?? 'default')
+  const [saving, setSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
 
   // When settings load, seed the selection (keep 'default' if nothing else is set)
   useEffect(() => {
@@ -204,13 +253,27 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
     }
   }, [settings, selectedId])
 
-  const loopbackDevices = devices.filter((d) => isLoopbackDevice(d.name))
+  const loopbackDevices = devices.filter(isRecommendedDevice)
+  const selectedDevice = devices.find((d) => d.id === selectedId)
 
+  /**
+   * Robustness / pitfalls guarded against:
+   * - Moving on without saving: the step only advances after the save resolves; with no settings
+   *   loaded, or a rejected save, it stays put and says so (the button is also off meanwhile).
+   * - A second click during the save: ignored while one is running.
+   */
   const handleContinue = async () => {
-    if (settings && selectedId) {
+    if (!settings || !selectedId || saving) return
+    setSaving(true)
+    setSaveFailed(false)
+    try {
       await save({ ...settings, deviceId: selectedId })
+      onNext()
+    } catch {
+      setSaveFailed(true)
+    } finally {
+      setSaving(false)
     }
-    onNext()
   }
 
   return (
@@ -221,8 +284,9 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
           <h2 className="text-sm font-semibold text-zinc-100">Audio Capture Device</h2>
         </div>
         <p className="text-xs text-zinc-500 leading-relaxed">
-          Choose the audio output device to record from. "Default Audio Output" works for most setups.
-          For music-only capture, use a virtual cable to isolate the source.
+          Choose the device to record from. It has to be one that carries your music, such as a virtual
+          cable or "Stereo Mix"; a microphone won't work. "Automatic" picks a virtual cable or Stereo Mix
+          if it finds one, otherwise the first device Windows lists.
         </p>
       </div>
 
@@ -262,8 +326,9 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
             </SelectContent>
           </Select>
 
-          {loopbackDevices.length > 0 && selectedId && !isLoopbackDevice(devices.find((d) => d.id === selectedId)?.name ?? '') && (
-            <p className="text-[11px] text-zinc-600 leading-relaxed">
+          {/* Automatic already prefers a virtual cable when one exists (and one does, here). */}
+          {loopbackDevices.length > 0 && selectedDevice && selectedId !== AUTO_DEVICE_ID && !isRecommendedDevice(selectedDevice) && (
+            <p className="text-[11px] text-zinc-500 leading-relaxed">
               For best results, route your music player through a virtual cable (e.g. VB-Audio) so
               only music is captured, not all system audio.
             </p>
@@ -271,10 +336,12 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
         </div>
       )}
 
+      <SaveStatus settingsReady={settings !== null} loadError={loadError} onRetry={onRetry} saveFailed={saveFailed} />
+
       <NavRow
         onBack={onBack}
         onNext={handleContinue}
-        nextDisabled={!selectedId}
+        nextDisabled={!selectedId || !settings || saving}
         nextLabel="Continue"
       />
     </div>
@@ -286,12 +353,16 @@ function DeviceStep({ devices, settings, save, onNext, onBack }: DeviceStepProps
 interface OutputStepProps {
   settings: UserSettings | null
   save: (s: UserSettings) => Promise<void>
+  loadError: boolean
+  onRetry: () => void
   onComplete: () => void
   onBack: () => void
 }
 
-function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
+function OutputStep({ settings, save, loadError, onRetry, onComplete, onBack }: OutputStepProps) {
   const [dir, setDir] = useState<string>(() => settings?.outputDir ?? '')
+  const [saving, setSaving] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
 
   useEffect(() => {
     if (settings?.outputDir && !dir) {
@@ -304,11 +375,25 @@ function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
     if (picked) setDir(picked)
   }
 
+  /**
+   * Robustness / pitfalls guarded against:
+   * - Finishing setup without saving: onComplete() (which marks first-run setup as done, so the
+   *   wizard never returns) only runs after the save resolves. With no settings loaded, or a
+   *   rejected save, the wizard stays open and says so, so the chosen folder isn't silently lost.
+   * - A second click during the save: ignored while one is running.
+   */
   const handleComplete = async () => {
-    if (settings) {
+    if (!settings || saving) return
+    setSaving(true)
+    setSaveFailed(false)
+    try {
       await save({ ...settings, outputDir: dir })
+      onComplete()
+    } catch {
+      setSaveFailed(true)
+    } finally {
+      setSaving(false)
     }
-    onComplete()
   }
 
   return (
@@ -335,10 +420,15 @@ function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
             <FolderOpen className="w-4 h-4" />
           </Button>
         </div>
+        {dir.trim() !== '' && !isAbsoluteWindowsPath(dir.trim()) && (
+          <p role="alert" className="text-[11px] text-[var(--rec-500)]">
+            Enter a full path, like C:\Music, or use Browse.
+          </p>
+        )}
         {dir && (
           <button
             onClick={() => window.electronAPI.openPath(dir)}
-            className="flex items-center gap-1.5 text-[11px] text-zinc-600 hover:text-zinc-400 transition-colors w-fit"
+            className="flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-400 transition-colors w-fit"
           >
             <ExternalLink className="w-3 h-3" />
             Open in Explorer
@@ -351,10 +441,12 @@ function OutputStep({ settings, save, onComplete, onBack }: OutputStepProps) {
         — is embedded when the source app reports it. You can change the format in Settings at any time.
       </div>
 
+      <SaveStatus settingsReady={settings !== null} loadError={loadError} onRetry={onRetry} saveFailed={saveFailed} />
+
       <NavRow
         onBack={onBack}
         onNext={handleComplete}
-        nextDisabled={!dir.trim()}
+        nextDisabled={!isAbsoluteWindowsPath(dir.trim()) || !settings || saving}
         nextLabel="Finish setup"
         nextIcon={Check}
       />

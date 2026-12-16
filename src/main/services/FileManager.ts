@@ -1,5 +1,6 @@
 import { existsSync, unlinkSync, mkdirSync } from 'fs'
-import { join, extname, basename, dirname, resolve } from 'path'
+import { join, extname, basename, dirname, resolve, relative, isAbsolute } from 'path'
+import { expandFolderTemplate } from '../../shared/folderTemplate'
 import type { DuplicateAction, MediaFormat } from '../../shared/types'
 import { log } from './log'
 
@@ -11,6 +12,12 @@ export interface OutputFileOptions {
   title: string
   format: MediaFormat
   duplicateAction: DuplicateAction
+  /** Album of the track, for {album} in folderTemplate. */
+  album?: string
+  /** When the recording started (ms), for the date tokens in folderTemplate. Defaults to now. */
+  recordedAt?: number
+  /** Subfolders under outputDir to save into, e.g. "{artist}/{album}". Empty/omitted = none. */
+  folderTemplate?: string
   /**
    * Paths a caller has already claimed for an in-flight write (e.g. an encode
    * still running) but that don't exist on disk yet. Treated as taken alongside
@@ -46,15 +53,65 @@ function buildBaseName(artist: string, title: string): string {
  * back to a fixed safe name rather than throwing, since callers don't expect
  * this to fail and an uncaught exception here would crash the recording loop.
  */
-function buildCandidatePath(outputDir: string, fileName: string): string {
+function buildCandidatePath(outputDir: string, fileName: string, rootDir: string = outputDir): string {
   const resolvedDir = resolve(outputDir)
   const safeName = basename(fileName)
   const candidate = resolve(resolvedDir, safeName)
-  if (dirname(candidate) !== resolvedDir) {
+  // Two independent checks: the file sits directly in the folder asked for, AND that folder is
+  // the output root or somewhere inside it (folder templates add levels, so "directly inside
+  // outputDir" is no longer the whole story).
+  if (dirname(candidate) !== resolvedDir || !isInside(resolve(rootDir), candidate)) {
     log(`[FileManager] Rejected output path that escaped outputDir: "${fileName}"`)
-    return join(resolvedDir, FALLBACK_BASE_NAME + extname(fileName))
+    return join(resolve(rootDir), FALLBACK_BASE_NAME + extname(fileName))
   }
   return join(outputDir, safeName)
+}
+
+/** True if `target` is `root` itself or lies inside it. Uses relative() so it holds for any
+ *  spelling of the same location (case differences, "." segments, trailing separators). */
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/** Windows' classic path limit is 260 characters including the terminator; stay clear of it. */
+const MAX_PATH_CHARS = 240
+/** Folder names are shortened to this when the full path would be too long. */
+const SHRUNK_SEGMENT_LENGTH = 24
+
+/**
+ * Work out which directory a track belongs in: outputDir plus the folders the template yields.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Over-long paths: deep or long folder names + a long file name can pass Windows' path limit,
+ *   after which the write fails. Folder names are first shortened, and if that is not enough
+ *   the file goes straight in outputDir — saving somewhere sensible beats losing the recording.
+ * - Containment: every folder name already went through sanitizeSegment (no separators, no ".."),
+ *   and buildCandidatePath re-verifies the final location is inside outputDir regardless.
+ */
+function resolveTargetDir(outputDir: string, segments: string[], longestFileName: string): string {
+  if (segments.length === 0) return outputDir
+  const fits = (parts: string[]): boolean =>
+    join(resolve(outputDir), ...parts, longestFileName).length <= MAX_PATH_CHARS
+  if (fits(segments)) return join(outputDir, ...segments)
+
+  const shrunk = segments.map((s) => s.slice(0, SHRUNK_SEGMENT_LENGTH).replace(/[\s.]+$/, '') || '_')
+  if (fits(shrunk)) {
+    log(`[FileManager] Shortened folder names to keep the path under ${MAX_PATH_CHARS} characters`)
+    return join(outputDir, ...shrunk)
+  }
+  log(`[FileManager] Path too long even with short folder names — saving directly in the output folder`)
+  return outputDir
+}
+
+/**
+ * Create the folder a resolved output path will be written into. Resolving a path deliberately
+ * does NOT create subfolders (a recording that is then skipped as a duplicate, or discarded as
+ * too short, would otherwise leave an empty "Artist/Album" folder behind); the caller invokes
+ * this right before it writes. Recursive, so it is safe if another recording just made it.
+ */
+export function ensureParentDir(filePath: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
 }
 
 /**
@@ -82,7 +139,18 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
 
   const baseName = buildBaseName(artist, title)
   const ext = `.${format}`
-  const candidate = buildCandidatePath(outputDir, `${baseName}${ext}`)
+
+  // Subfolders from the template (artist, album, date …). Duplicates are judged inside the
+  // folder a track would be saved to, so the same song recorded on two different days (with
+  // date folders) is not treated as a duplicate of the first.
+  const segments = expandFolderTemplate(opts.folderTemplate ?? '', {
+    artist,
+    album: opts.album ?? '',
+    recordedAt: opts.recordedAt ?? Date.now()
+  })
+  // Reserve room for the longest name this call may try: the "(1000)" increment suffix.
+  const targetDir = resolveTargetDir(outputDir, segments, `${baseName} (1000)${ext}`)
+  const candidate = buildCandidatePath(targetDir, `${baseName}${ext}`, outputDir)
 
   if (!isTaken(candidate)) {
     return candidate
@@ -102,12 +170,12 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
       // candidate — see buildCandidatePath's fallback) can't spin forever.
       const MAX_INCREMENT_ATTEMPTS = 1000
       for (let i = 2; i <= MAX_INCREMENT_ATTEMPTS; i++) {
-        const attempt = buildCandidatePath(outputDir, `${baseName} (${i})${ext}`)
+        const attempt = buildCandidatePath(targetDir, `${baseName} (${i})${ext}`, outputDir)
         if (!isTaken(attempt)) return attempt
       }
       // Give up finding a free "(n)" slot — fall back to a timestamped name so
       // we still terminate and return a usable, near-certainly-unique path.
-      return buildCandidatePath(outputDir, `${baseName} (${Date.now()})${ext}`)
+      return buildCandidatePath(targetDir, `${baseName} (${Date.now()})${ext}`, outputDir)
     }
   }
 }

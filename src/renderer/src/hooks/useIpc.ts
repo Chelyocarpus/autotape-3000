@@ -55,22 +55,69 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
   // it can't get stuck showing if a finalize fails.
   const [finalizingTrack, setFinalizingTrack] = useState<GsmtcTrack | null>(null)
   const startTimeRef = useRef<number>(0)
+  // Set synchronously (state would lag a render behind a fast second click) while a start or stop
+  // request is in flight.
+  const busyRef = useRef(false)
 
+  // A failed start/stop is shown as an error row in the recordings list: it is the one place that
+  // is already announced to screen readers and that the user is looking at.
+  const reportFailure = useCallback(
+    (what: string, err: unknown) => {
+      onEntry({
+        id: `local-${Date.now()}`,
+        artist: '',
+        title: what,
+        filePath: '',
+        durationSec: 0,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+        startedAt: Date.now()
+      })
+    },
+    [onEntry]
+  )
+
+  /**
+   * Start or stop recording.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A second click while the first request is pending (start waits on the ffmpeg probe): ignored,
+   *   so only one request is sent and the button can't flip the state twice.
+   * - A rejected request: the busy flag is released in `finally` so the user can retry, the UI
+   *   state stays what it was (recording only flips after the main process says so), and the
+   *   failure is shown instead of being an unhandled rejection.
+   */
   const start = useCallback(async () => {
-    await window.electronAPI.startRecording()
-    setIsRecording(true)
-    setSilenceWarning(false)
-    startTimeRef.current = Date.now()
-    setElapsed(0)
-  }, [])
+    if (busyRef.current) return
+    busyRef.current = true
+    try {
+      await window.electronAPI.startRecording()
+      setIsRecording(true)
+      setSilenceWarning(false)
+      startTimeRef.current = Date.now()
+      setElapsed(0)
+    } catch (err) {
+      reportFailure('Couldn’t start recording', err)
+    } finally {
+      busyRef.current = false
+    }
+  }, [reportFailure])
 
   const stop = useCallback(async () => {
-    await window.electronAPI.stopRecording()
-    setIsRecording(false)
-    setCurrentTrack(null)
-    setElapsed(0)
-    setSilenceWarning(false)
-  }, [])
+    if (busyRef.current) return
+    busyRef.current = true
+    try {
+      await window.electronAPI.stopRecording()
+      setIsRecording(false)
+      setCurrentTrack(null)
+      setElapsed(0)
+      setSilenceWarning(false)
+    } catch (err) {
+      reportFailure('Couldn’t stop recording', err)
+    } finally {
+      busyRef.current = false
+    }
+  }, [reportFailure])
 
   useEffect(() => {
     const unsubStarted = window.electronAPI.onRecordingStarted((track) => {
@@ -116,20 +163,113 @@ export function useAppVersion(): string {
   return version
 }
 
+// ─── Settings store ─────────────────────────────────────────────────────────
+// Settings are read from the main process over IPC. Every mount of the Settings tab (or the
+// setup wizard) used to fetch them again, so each visit flashed "Loading settings…". They are now
+// fetched once — prefetchSettings() runs at startup — and kept here, so any later mount has them
+// on its very first render.
+//
+// Robustness / pitfalls guarded against:
+// - One store shared by every consumer (Settings tab + setup wizard), updated in one place
+//   (save), so two mounted at once can never show or write different values.
+// - A slow initial fetch that finishes AFTER a save must not overwrite the newer saved value:
+//   the fetch result only fills an empty cache.
+// - Concurrent callers share one in-flight fetch instead of each asking the main process.
+// - A failed fetch is not cached as "loaded" (nothing to fall back to — guessing defaults here
+//   could later be saved over the user's real settings): the error is surfaced with a retry.
+let settingsCache: UserSettings | null = null
+let settingsInflight: Promise<UserSettings> | null = null
+const settingsListeners = new Set<(s: UserSettings) => void>()
+
+/** Fetch settings once (safe to call repeatedly). Resolves with the cached value if present. */
+export function prefetchSettings(): Promise<UserSettings> {
+  if (settingsCache) return Promise.resolve(settingsCache)
+  if (!settingsInflight) {
+    const run: Promise<UserSettings> = window.electronAPI
+      .getSettings()
+      .then((s) => {
+        // A save may have landed while this was in flight; it is newer, keep it.
+        if (!settingsCache) settingsCache = s
+        return settingsCache
+      })
+      .finally(() => {
+        if (settingsInflight === run) settingsInflight = null
+      })
+    settingsInflight = run
+  }
+  return settingsInflight
+}
+
+/** Drop the cached settings. For tests, so cases don't leak state into each other. */
+export function resetSettingsCache(): void {
+  settingsCache = null
+  settingsInflight = null
+  settingsListeners.clear()
+}
+
 /** Load and save settings */
 export function useSettings() {
-  const [settings, setSettings] = useState<UserSettings | null>(null)
+  // Starts with the cached value when there is one, so a remount never renders "no settings".
+  const [settings, setSettings] = useState<UserSettings | null>(settingsCache)
+  const [loadError, setLoadError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    window.electronAPI.getSettings().then(setSettings).catch(() => {})
-  }, [])
+    let alive = true
+    const onChange = (s: UserSettings) => {
+      if (alive) setSettings(s)
+    }
+    settingsListeners.add(onChange)
 
+    setLoadError(false)
+    prefetchSettings()
+      .then((s) => {
+        if (alive) setSettings(s)
+      })
+      .catch(() => {
+        if (alive) setLoadError(true)
+      })
+
+    return () => {
+      alive = false
+      settingsListeners.delete(onChange)
+    }
+  }, [attempt])
+
+  /**
+   * Save settings: show the new value at once, then ask the main process to persist it.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A save that fails looking like it worked: the shared value is put back (and every consumer
+   *   told) when the main process rejects, and the error is rethrown so the caller can say so.
+   *   Otherwise a later Settings visit would show a value the disk never got.
+   * - A newer save landing meanwhile: the rollback only happens if this save's value is still the
+   *   shared one, so a failure of an older save can't undo a newer, successful one.
+   * - Nothing to roll back to (settings were never loaded): the cache is cleared rather than
+   *   notifying listeners with null, and the next mount fetches again.
+   */
   const save = useCallback(async (s: UserSettings) => {
-    setSettings(s)
-    await window.electronAPI.saveSettings(s)
+    const previous = settingsCache
+    settingsCache = s
+    for (const notify of settingsListeners) notify(s)
+    try {
+      await window.electronAPI.saveSettings(s)
+    } catch (err) {
+      if (settingsCache === s) {
+        // A copy, not `previous` itself: React may batch "new value" and "old value" into one
+        // render, and putting back the very same object would then look like no change at all,
+        // leaving a screen on the value that was never stored.
+        const restored = previous ? { ...previous } : null
+        settingsCache = restored
+        if (restored) for (const notify of settingsListeners) notify(restored)
+      }
+      throw err
+    }
   }, [])
 
-  return { settings, save }
+  const retry = useCallback(() => setAttempt((n) => n + 1), [])
+
+  return { settings, save, loadError, retry }
 }
 
 /** Load audio devices list */

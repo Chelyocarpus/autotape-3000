@@ -93,3 +93,11 @@ describe('SilenceDialog', () => {
     opener.remove()
   })
 })
+
+describe('App title', () => {
+  it('is plain text, not a focusable button, since its only job is a mouse-only easter egg', () => {
+    render(<App />)
+    expect(screen.queryByRole('button', { name: 'Autotape 3000' })).not.toBeInTheDocument()
+    expect(screen.getByText('Autotape 3000')).not.toHaveAttribute('tabindex')
+  })
+})

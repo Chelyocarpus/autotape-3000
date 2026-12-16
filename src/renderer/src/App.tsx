@@ -1,8 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Sun, Moon, Library, SlidersHorizontal, AlertTriangle } from 'lucide-react'
 import { NowPlaying } from './components/NowPlaying'
-import { RecordButton } from './components/RecordButton'
-import { RecordingLog } from './components/RecordingLog'
+import { RecordButton, RECORD_STYLE_KEY, parseRecordStyle, type RecordStyle } from './components/RecordButton'
+import { RecordingLog, THUMB_SIZE_KEY, parseThumbSize, type ThumbSize } from './components/RecordingLog'
 import { SettingsPanel } from './components/SettingsPanel'
 import { OnboardingWizard, ONBOARDING_KEY } from './components/OnboardingWizard'
 import { SongTrimModal } from './components/SongTrimModal'
@@ -41,22 +41,42 @@ export function App() {
     window.electronAPI.saveTheme(theme)
   }, [theme])
 
-  const toggleTheme = useCallback(() => {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+  // Purely a look-and-feel preference, so it lives in localStorage like the theme
+  // rather than in the main-process settings file. Storage can throw (blocked site
+  // data), so both directions fall back to the default instead of crashing.
+  const [recordStyle, setRecordStyle] = useState<RecordStyle>(() => {
+    try {
+      return parseRecordStyle(localStorage.getItem(RECORD_STYLE_KEY))
+    } catch {
+      return 'cassette'
+    }
+  })
+  const [thumbSize, setThumbSize] = useState<ThumbSize>(() => {
+    try {
+      return parseThumbSize(localStorage.getItem(THUMB_SIZE_KEY))
+    } catch {
+      return 'big'
+    }
+  })
+  const changeThumbSize = useCallback((next: ThumbSize) => {
+    setThumbSize(next)
+    try {
+      localStorage.setItem(THUMB_SIZE_KEY, next)
+    } catch {
+      /* preference just won't persist */
+    }
+  }, [])
+  const changeRecordStyle = useCallback((next: RecordStyle) => {
+    setRecordStyle(next)
+    try {
+      localStorage.setItem(RECORD_STYLE_KEY, next)
+    } catch {
+      /* preference just won't persist */
+    }
   }, [])
 
-  const titleClickRef = useRef(0)
-  const titleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [titleSecret, setTitleSecret] = useState(false)
-  const handleTitleClick = useCallback(() => {
-    titleClickRef.current += 1
-    if (titleTimerRef.current) clearTimeout(titleTimerRef.current)
-    titleTimerRef.current = setTimeout(() => { titleClickRef.current = 0 }, 1500)
-    if (titleClickRef.current >= 5) {
-      titleClickRef.current = 0
-      setTitleSecret(true)
-      setTimeout(() => setTitleSecret(false), 3000)
-    }
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
   }, [])
 
   const [showOnboarding, setShowOnboarding] = useState(
@@ -106,17 +126,7 @@ export function App() {
           <svg viewBox="0 0 256 256" className="w-4 h-4 shrink-0 text-zinc-500" fill="currentColor" aria-hidden="true">
               <path d="M224,44H32A20,20,0,0,0,12,64V192a20,20,0,0,0,20,20H224a20,20,0,0,0,20-20V64A20,20,0,0,0,224,44Zm-4,144H183l-12.6-16.8A8,8,0,0,0,164,168H92a8,8,0,0,0-6.4,3.2L73,188H36V68H220ZM82,152h92a34,34,0,0,0,0-68H82a34,34,0,0,0,0,68Zm0-44a10,10,0,1,1-10,10A10,10,0,0,1,82,108Zm102,10a10,10,0,1,1-10-10A10,10,0,0,1,184,118Zm-42.5,10h-27a34.08,34.08,0,0,0,0-20h27a34.08,34.08,0,0,0,0,20Z"/>
             </svg>
-          <button
-            className="app-no-drag text-xs font-semibold text-zinc-500 tracking-widest uppercase hover:text-zinc-400 transition-colors"
-            onClick={handleTitleClick}
-          >
-            Autotape 3000
-          </button>
-          {titleSecret && (
-            <span className="text-[0.65625rem] text-zinc-600 tracking-widest uppercase animate-[on-air-in_0.2s_ease_forwards]">
-              Tuned in.
-            </span>
-          )}
+          <span className="text-xs font-semibold text-zinc-500 tracking-widest uppercase">Autotape 3000</span>
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -147,9 +157,11 @@ export function App() {
             <Separator className="w-full shrink-0" />
             <div className="shrink min-h-32 overflow-hidden flex flex-col items-center w-full">
               <RecordButton
+                recordStyle={recordStyle}
                 isRecording={isRecording}
                 elapsed={elapsed}
                 trackCount={entries.filter((e) => e.status === 'ok').length}
+                track={track}
                 onStart={start}
                 onStop={stop}
               />
@@ -174,11 +186,15 @@ export function App() {
               </TabsList>
 
               <TabsContent value="recordings" className="flex-1 min-h-0 pt-1.5">
-                <RecordingLog entries={entries} onTrimEntry={setTrimEntry} finalizingTrack={finalizingTrack} />
+                <RecordingLog entries={entries} onTrimEntry={setTrimEntry} finalizingTrack={finalizingTrack} thumbSize={thumbSize} />
               </TabsContent>
 
               <TabsContent value="settings" className="flex-1 overflow-y-auto pt-1.5 px-4 pb-4">
                 <SettingsPanel
+                  recordStyle={recordStyle}
+                  onRecordStyleChange={changeRecordStyle}
+                  thumbSize={thumbSize}
+                  onThumbSizeChange={changeThumbSize}
                   onOpenWizard={() => {
                     setOnboardingCancelable(true)
                     setShowOnboarding(true)
@@ -256,7 +272,7 @@ export function SilenceDialog({ onDismiss }: { onDismiss: () => void }) {
             <AlertTriangle className="h-5 w-5 text-[var(--rec-500)]" />
           </span>
           <div>
-            <p id="silence-dialog-title" className="text-sm font-semibold text-zinc-100">Tape's rolling, but nothing's coming through</p>
+            <p id="silence-dialog-title" className="text-sm font-semibold text-zinc-100">Recording, but no sound is coming in</p>
             <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
               Autotape is recording but picking up silence. Check that your audio device in Settings matches where your music is playing.
             </p>

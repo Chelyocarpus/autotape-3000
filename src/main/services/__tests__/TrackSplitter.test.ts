@@ -4,7 +4,7 @@ import type { GsmtcService, GsmtcTrack } from '../GsmtcService'
 import type { RecordingEntry, TrackSplitterSettings } from '../TrackSplitter'
 
 // TrackSplitter drives everything through a real AudioRecorder (ffmpeg child process)
-// and touches the filesystem via FileManager/MetadataTagger/TrimPresetsStore. None of
+// and touches the filesystem via FileManager/MetadataTagger. None of
 // that is needed to exercise the splitter's own state machine and trim math, so every
 // collaborator is faked and the splitter is driven only through its public event-based
 // API (gsmtc events in, recordingStarted/recordingFinished events out).
@@ -73,15 +73,12 @@ vi.mock('../FileManager', () => ({
     ({ outputDir, artist, title, format }: { outputDir: string; artist: string; title: string; format: string }) =>
       `${outputDir}\\${artist} - ${title}.${format}`
   ),
-  swapExtension: (filePath: string, newExt: string) => filePath.replace(/\.[^.]+$/, `.${newExt}`)
+  swapExtension: (filePath: string, newExt: string) => filePath.replace(/\.[^.]+$/, `.${newExt}`),
+  ensureParentDir: vi.fn()
 }))
 
 vi.mock('../MetadataTagger', () => ({
   writeId3Tags: vi.fn().mockResolvedValue(undefined)
-}))
-
-vi.mock('../TrimPresetsStore', () => ({
-  getTrimPreset: vi.fn(() => null)
 }))
 
 vi.mock('../LosslessSourceCache', () => ({
@@ -167,6 +164,29 @@ describe('TrackSplitter', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.mocked(console.log).mockRestore()
+  })
+
+  it('startListening() twice (a double click) attaches the GSMTC handlers once, not twice', async () => {
+    const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+
+    splitter.startListening(makeSettings({ minSaveSeconds: 1 }))
+    const recordersAfterFirst = FakeRecorder.instances.length
+    splitter.startListening(makeSettings({ minSaveSeconds: 7 }))
+
+    for (const event of ['trackChanged', 'trackMetadataUpdated', 'playStateChanged', 'artworkUpdated']) {
+      expect(gsmtc.listenerCount(event)).toBe(1)
+    }
+    // The second call neither starts another warm recorder nor re-runs the start-up work...
+    expect(FakeRecorder.instances).toHaveLength(recordersAfterFirst)
+    // ...but it does take the newer settings.
+    expect((splitter as unknown as { _settings: TrackSplitterSettings })._settings.minSaveSeconds).toBe(7)
+
+    // After a stop, listening works again and still attaches exactly one handler per event.
+    await splitter.stopListening()
+    expect(gsmtc.listenerCount('trackChanged')).toBe(0)
+    splitter.startListening(makeSettings())
+    expect(gsmtc.listenerCount('trackChanged')).toBe(1)
   })
 
   it('trims the warm-recorder pre-roll and computes the precise duration at the next track change, using a graceful stop', async () => {

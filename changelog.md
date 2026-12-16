@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.2] - 2026-12-16
+
+### Fixed
+
+- **The text under the record button no longer jumps** — Pointing at the button used to push everything below it down a little when the hint appeared, and starting or stopping a recording did the same. The space is now kept free, so nothing moves.
+- **You now see it when a recording fails to start or stop** — The failure shows up as an error in the recordings list. Clicking the record button twice quickly also no longer sends two requests, which could record the same song twice.
+- **A setting that can't be saved now says so** — The change is undone and Settings shows a message, instead of showing a value that was never stored. A change made in the setup wizard is no longer overwritten by your next edit in Settings.
+- **Setup no longer finishes without saving** — If your settings couldn't be loaded or saved, the setup wizard now stays open and tells you. Before, it closed and dropped your choices.
+- **The trim window can't be closed while it saves** — The X button is now off during a save, like Cancel, so you always see whether the save worked.
+- **A broken ffmpeg is named as the problem** — If ffmpeg can't run, the audio device list now says so and points you to the ffmpeg setting. Before, it claimed no capture device existed. Changing the ffmpeg location while the app is still starting also no longer leaves "Automatic" on a device the old ffmpeg found.
+- **More artist names make valid folders** — Names like "COM¹", and very long names that end in an emoji, no longer produce folders Windows can't create.
+- **The Settings text no longer promises FFmpeg setup** — The setup wizard never had an FFmpeg step.
+
+### Changed
+
+- **The cassette's key now says REC** — It used to say "Start" next to a play triangle, which looked like a button for playing the song. It now shows a dot and "REC", like the record key on a tape deck.
+- **The sidebar stays full size in short windows** — The cover art and the record button used to shrink when the window was short. They now always keep their full size. To make room, the window can't be made shorter than 600 pixels (it was 480), and a window you had sized shorter opens at 600. On a screen with less room than that above the taskbar, the window can still shrink to fit the screen.
+- **Plainer wording across the app** — The text under the record button, the silence warning, the empty recordings list and the trim tool say "recording" and describe what happens. "Ready to roll" now reads "Ready to record", and a song that is saving shows "Saving…" instead of "Rewinding…". Clicking the app title five times no longer shows the hidden "Tuned in." message.
+- **The cassette's light glows while recording** — You can now tell the cassette is taping even with animations turned off in Windows.
+- **The download is smaller** — The app no longer packs in development files and a second copy of the media helper. The installer and portable files drop from about 230 MB to about 147 MB.
+- **The cassette's recording light is calmer** — It used to be a bright, pure red that didn't fit the app's warm palette. It now uses the app's recording tone (a soft terracotta), so it sits closer to the "Recording" dot and the pulsing ring. On the light theme the dot and ring are a deeper shade, so the light still looks a little brighter than they do.
+
+## [2.6.1] - 2026-11-29
+
+### Changed
+
+- **The text under the record button now reacts instead of saying "Click to start"** — It tells you what's happening: "Waiting for music", "Paused", or "Ready to roll". When you point at the button (or tab to it) it says what pressing will do, and on the cassette the small light turns amber while music is playing and the deck is ready. The song's name isn't repeated there, since Now Playing already shows it. The rotating taglines are gone too: while recording it now simply says "Recording".
+- **The cassette's hover shadow is fixed** — Pointing at the cassette used to show a wide, smudgy glow that was cut off at both sides. It now lifts slightly with a small, clean shadow underneath.
+- **The recording pulse is calmer** — The red ring around the record button now fades in and out slowly and faintly instead of flashing, and the small red "live" lights blink more softly. Nothing animates if your system has "reduce motion" on.
+
+### Removed
+
+- **Trim presets are removed** — The trim editor no longer has "Save as preset" (per song or for all songs) or the "preset saved" badge, and recordings are no longer trimmed automatically from a saved preset. Presets you saved earlier are ignored.
+
+### Security
+
+- **The app is stricter about what it will accept and act on** — Links only open in your browser if they're ordinary web links. Trimming and playback preview only work on recordings made in the current session, trims with impossible ranges are refused, and the app only listens to its own window. Settings are checked when saved: the output folder and a custom ffmpeg location must be full paths (ffmpeg must be an .exe), and a value that isn't accepted now shows "Not saved" under the field instead of being quietly used.
+
+### Fixed
+
+- **"Default Audio Output" is now "Automatic", and it no longer misleads** — It never recorded your PC's default output; it picked whichever device Windows listed first, often a microphone. Automatic now picks a virtual cable or Stereo Mix if you have one, and its label shows exactly which device it chose (or says no virtual cable was found). Setup and Settings now explain that the device must carry your music, and the "WASAPI" label is gone. Your saved choice keeps working.
+- **Why a recording was "Skipped" or failed is now readable without a mouse** — The reason used to appear only when hovering the label. You can now Tab to it, and screen readers read the reason along with the label.
+- **Screen readers now announce each new recording** — When a track is saved, skipped or fails, you hear which track it was and what happened. The recording list is also now a proper numbered list, so a screen reader reports where you are in it ("3 of 120").
+- **The trim and open-folder buttons are easier to see** — They used to be nearly invisible until you hovered a row; they now stay clearly visible.
+- **Small text is easier to read** — The smallest text (10px) is now 11px, and the faintest grey text is a shade darker.
+- **Tabbing no longer stops on the app title** — It's a hidden easter egg that only reacts to the mouse, so it no longer shows up as a button.
+
+## [2.6.0] - 2026-10-01
+
+### Added
+
+- **Recordings can now be saved into folders** — A new "Save Into Folders" option in Settings sorts what you record into subfolders: by artist, by artist then album, by recording date, by year then month, by date then artist, or a pattern of your own (for example "{artist} ({year})"). File names stay the same, and folders are only created when a recording is actually saved. A song counts as a duplicate only if it's already in the folder it would be saved to, so the same song recorded on a different day isn't skipped when you sort by date. The default is still one folder.
+- **A new "Record Button" option in Settings lets you swap the spinning vinyl record for a cassette tape** — Its two reels turn and a small red light glows while you're recording; otherwise it holds still (reels also stay still if your system has "reduce motion" on). The cassette is the default; the vinyl record is still there if you prefer it.
+- **A new "Album Art Size" option in Settings lets you make the recording list's cover thumbnails Small, Medium or Big** — Big is the default; Small gives a more compact list.
+
+### Changed
+
+- **The app now uses far less processor power** — Sitting idle it costs almost nothing (before, a small animation ran non-stop and kept the processor busy), and while recording it uses roughly 60% less, with the record-button ring, the cassette and the tape counter looking the same as before. The tape's size now changes in tiny steps rather than a constant glide, which is too small to see.
+- **The app's interface files are about 60% smaller** — They're now compressed, so the window loads a little faster.
+- **Recording time on the cassette now looks like a tape counter** — Each digit sits in its own little drum and rolls over as the seconds tick by, and minutes are no longer padded ("0:22" instead of "00:22"). It holds still if your system has "reduce motion" on. The vinyl keeps its plain timer.
+- **The wording now has a mixtape feel** — With the cassette on, the button reads "Press play on tape" and "Side A ready" (and "Side A rolling" while recording); a track that's just finished saving shows "Rewinding…"; the empty list says "No tapes yet"; the trim editor's handles hint "Fast-forward" and "Rewind" on hover, and saving says "Splicing…". The vinyl keeps its record-shop wording.
+- **It's now much clearer that clicking the tape starts and stops recording** — The button on the cassette says "Start" or "Stop", gives a gentle pulse a few times after launch (unless your system has "reduce motion" on), shows a tooltip on hover, and the caption under it reads "Click to start".
+- **The recording list now looks like the track listing on the back of a CD case** — Each recording is a single numbered line ("01  Title — Artist ········ 3:45") with a dotted line leading to its time, with an album-art thumbnail beside the title, instead of a large card. Track numbers follow recording order (oldest is 01), so a track keeps its number when you search. The list fits noticeably more recordings on screen.
+
+### Fixed
+
+- **Settings no longer flashes "Loading settings…" each time you open it** — Your settings are now read once when the app starts and reused, so the tab opens fully filled in. If they ever can't be read, it says so and offers a "Try again" button instead of waiting forever.
+- **The app no longer freezes at launch while it checks for ffmpeg** — On the first start after a long idle (or when your antivirus is slow to open ffmpeg), the check used to hold up the whole window for several seconds. It now happens in the background.
+
 ## [2.5.5] - 2026-08-23
 
 ### Changed

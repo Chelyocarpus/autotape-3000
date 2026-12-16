@@ -1,4 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, net, screen, nativeTheme, Notification } from 'electron'
+import type { IpcMainInvokeEvent } from 'electron'
 import { join, extname, resolve, sep } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { readFile } from 'fs/promises'
@@ -11,14 +12,18 @@ import { AudioRecorder } from './services/AudioRecorder'
 import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
 import { listAudioDevices } from './services/AudioDevices'
 import { loadSettings, saveSettings } from './services/SettingsStore'
-import { setFfmpegOverride, detectFfmpegPath, getFfmpegPath } from './services/FfmpegResolver'
+import { setFfmpegOverride, redetectFfmpegPath, resolveFfmpegPath } from './services/FfmpegResolver'
 import { loadTheme, saveTheme, type Theme } from './services/ThemeStore'
+import { sanitizeSettings } from './services/settingsValidation'
+import { isKnownRecording, registerRecording } from './services/RecordingRegistry'
 import {
-  loadAllTrimPresets,
-  saveTrimPreset,
-  deleteTrimPreset,
-  getTrimPreset
-} from './services/TrimPresetsStore'
+  assertValidTrimRange,
+  isSafeExternalUrl,
+  isTrustedSender,
+  type TrustedFrames
+} from './services/security'
+import { isAbsoluteWindowsPath } from '../shared/paths'
+import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 
 // Must be called before app.whenReady() — marks the scheme as safe for fetch() in the renderer.
 protocol.registerSchemesAsPrivileged([
@@ -42,7 +47,7 @@ interface WindowState {
 
 const DEFAULT_WINDOW_STATE: WindowState = {
   width: 860,
-  height: 560,
+  height: MIN_WINDOW_HEIGHT,
   isMaximized: false
 }
 
@@ -58,6 +63,7 @@ function loadWindowState(): WindowState {
   try {
     const raw = readFileSync(p, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<WindowState>
+    // Sizes are fitted to the display in createWindow (fitWindowSize), not here.
     return { ...DEFAULT_WINDOW_STATE, ...parsed }
   } catch {
     return { ...DEFAULT_WINDOW_STATE }
@@ -211,18 +217,28 @@ function createWindow(): void {
   const savedState = loadWindowState()
   const initialTheme = resolveInitialTheme()
 
-  // Only restore position if the saved bounds are still visible on a display
+  // Only restore position if the saved x/y are real numbers and the bounds are still visible
+  // on a display. The size is first checked against the plain minimums, then fitted to the
+  // display the window will open on (its usable height may be below the 600px minimum).
+  const savedPos =
+    Number.isFinite(savedState.x) && Number.isFinite(savedState.y)
+      ? { x: savedState.x as number, y: savedState.y as number }
+      : null
+  const plainSize = fitWindowSize(savedState.width, savedState.height, DEFAULT_WINDOW_STATE, null)
   const hasValidPosition =
-    savedState.x !== undefined &&
-    savedState.y !== undefined &&
-    boundsAreVisible(savedState.x, savedState.y, savedState.width, savedState.height)
+    savedPos !== null && boundsAreVisible(savedPos.x, savedPos.y, plainSize.width, plainSize.height)
+  const display =
+    hasValidPosition && savedPos
+      ? screen.getDisplayMatching({ ...savedPos, width: plainSize.width, height: plainSize.height })
+      : screen.getPrimaryDisplay()
+  const size = fitWindowSize(savedState.width, savedState.height, DEFAULT_WINDOW_STATE, display.workArea)
 
   mainWindow = new BrowserWindow({
-    ...(hasValidPosition ? { x: savedState.x, y: savedState.y } : {}),
-    width: savedState.width,
-    height: savedState.height,
-    minWidth: 720,
-    minHeight: 480,
+    ...(hasValidPosition && savedPos ? savedPos : {}),
+    width: size.width,
+    height: size.height,
+    minWidth: size.minWidth,
+    minHeight: size.minHeight,
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
@@ -260,8 +276,14 @@ function createWindow(): void {
     mainWindow = null
   })
 
+  // Links open in the default browser, never in a new app window — and only plain web links:
+  // openExternal launches whatever handles a URL's scheme (file:, ms-msdt:, custom handlers).
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (isSafeExternalUrl(details.url)) {
+      void shell.openExternal(details.url)
+    } else {
+      console.error('[Window] Refused to open a non-web link:', details.url.slice(0, 200))
+    }
     return { action: 'deny' }
   })
 
@@ -304,6 +326,9 @@ function wireSplitter(): void {
   })
 
   trackSplitter.on('recordingFinished', (entry) => {
+    // Registered before the renderer hears about it, so the file is already trimmable by the time
+    // its row appears. Only files this app saved can later be trimmed or read over IPC.
+    if (entry.status === 'ok' && entry.filePath) registerRecording(entry.filePath)
     mainWindow?.webContents.send('recorder:finished', entry)
   })
 
@@ -340,21 +365,57 @@ function wireSplitter(): void {
 }
 
 // ─── IPC handlers ──────────────────────────────────────────────────────────
+
+/** What counts as "the app's own page" for an IPC sender: the dev server, or the bundled index.html. */
+function trustedFrames(): TrustedFrames {
+  return {
+    devOrigin: is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined,
+    indexFileUrl: pathToFileURL(join(__dirname, '../renderer/index.html')).href
+  }
+}
+
+/**
+ * ipcMain.handle, but the handler only runs for messages from the main window's own page.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A handler reachable from some other web contents or frame (a child window, a page the window
+ *   was navigated to): every channel is registered through here, so none can be forgotten.
+ * - Silent failure: a rejected call throws (the renderer's invoke() rejects) and is logged.
+ */
+function handleTrusted(
+  channel: string,
+  // Handlers declare their own argument types; they are validated at runtime below, since
+  // TypeScript types don't exist across the IPC boundary.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedSender(event, mainWindow, trustedFrames())) {
+      console.error(`[IPC] Rejected "${channel}" from an untrusted sender:`, event.senderFrame?.url)
+      throw new Error(`Rejected IPC call "${channel}" from an untrusted sender`)
+    }
+    return listener(event, ...args)
+  })
+}
+
 function registerIpcHandlers(): void {
   // App metadata
-  ipcMain.handle('app:get-version', () => app.getVersion())
+  handleTrusted('app:get-version', () => app.getVersion())
 
   // Theme — lets the renderer persist its choice so the next launch's
   // initial title bar overlay (set before any renderer JS runs) matches.
-  ipcMain.handle('theme:get', () => resolveInitialTheme())
-  ipcMain.handle('theme:save', (_event, theme: Theme) => saveTheme(theme))
+  handleTrusted('theme:get', () => resolveInitialTheme())
+  handleTrusted('theme:save', (_event, theme: Theme) => {
+    if (theme !== 'dark' && theme !== 'light') throw new Error('Invalid theme')
+    saveTheme(theme)
+  })
 
   // GSMTC
-  ipcMain.handle('gsmtc:get-current', () => gsmtcService.currentTrack)
-  ipcMain.handle('gsmtc:list-sessions', async () => gsmtcService.listSessions())
+  handleTrusted('gsmtc:get-current', () => gsmtcService.currentTrack)
+  handleTrusted('gsmtc:list-sessions', async () => gsmtcService.listSessions())
 
   // Recording
-  ipcMain.handle('recorder:start', async () => {
+  handleTrusted('recorder:start', async () => {
     // Ensure ffmpeg capability cache is warm before starting the recorder.
     // probe() returns the same singleton Promise on every call and resolves
     // instantly once the initial async detection has completed, so awaiting
@@ -368,21 +429,31 @@ function registerIpcHandlers(): void {
       deviceId: settings.deviceId,
       duplicateAction: settings.duplicateAction,
       sessionFilter: settings.sessionFilter,
-      minSaveSeconds: settings.minSaveSeconds
+      minSaveSeconds: settings.minSaveSeconds,
+      folderTemplate: settings.folderTemplate
     })
   })
 
-  ipcMain.handle('recorder:stop', async () => {
+  handleTrusted('recorder:stop', async () => {
     await trackSplitter.stopListening()
   })
 
   // Settings
-  ipcMain.handle('settings:get', () => loadSettings())
-  ipcMain.handle('settings:save', (_event, settings) => {
+  handleTrusted('settings:get', () => loadSettings())
+  // Robustness / pitfalls guarded against (writes settings.json and re-points ffmpeg):
+  // - Untrusted values: the payload is re-validated field by field (sanitizeSettings) instead of
+  //   being written as-is; in particular ffmpegPath is executed, so only an .exe path gets through.
+  // - Losing good settings over one bad field: an invalid field keeps its stored value while the
+  //   rest of the save goes through (rejections are logged by sanitizeSettings). The Settings
+  //   screen applies the same rules (shared/paths.ts) to tell the user a value wasn't accepted.
+  // - Acting on what was saved, not what was sent: everything after the write uses the sanitized
+  //   object, so the recorder and ffmpeg override can never differ from what's on disk.
+  handleTrusted('settings:save', (_event, input: unknown): void => {
+    const { settings } = sanitizeSettings(input, loadSettings())
     saveSettings(settings)
     gsmtcService.setSourceFilter(settings.sessionFilter)
     // Apply user-configured ffmpeg path override; empty string = auto-detect
-    const ffmpegOverride = settings.ffmpegPath?.trim() || null
+    const ffmpegOverride = settings.ffmpegPath.trim() || null
     setFfmpegOverride(ffmpegOverride)
     // Reset probe cache so the next recording start re-detects capabilities
     AudioRecorder.resetProbe()
@@ -391,22 +462,22 @@ function registerIpcHandlers(): void {
   })
 
   // ffmpeg path detection — clears any override, re-runs detection, returns resolved path
-  ipcMain.handle('ffmpeg:detect', async () => {
+  handleTrusted('ffmpeg:detect', async () => {
     setFfmpegOverride(null)
     AudioRecorder.resetProbe()
-    const resolved = detectFfmpegPath()
+    const resolved = await redetectFfmpegPath()
     void AudioRecorder.probe()
     return resolved
   })
 
   // Current resolved ffmpeg path (override or auto-detected)
-  ipcMain.handle('ffmpeg:get-path', () => getFfmpegPath())
+  handleTrusted('ffmpeg:get-path', () => resolveFfmpegPath())
 
   // Audio devices
-  ipcMain.handle('audio:devices', () => listAudioDevices())
+  handleTrusted('audio:devices', () => listAudioDevices())
 
   // File dialog
-  ipcMain.handle('dialog:pick-output-dir', async () => {
+  handleTrusted('dialog:pick-output-dir', async () => {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory', 'createDirectory'],
@@ -416,20 +487,24 @@ function registerIpcHandlers(): void {
   })
 
   // Shell
-  ipcMain.handle('shell:open-path', (_event, filePath: string) => {
+  handleTrusted('shell:open-path', (_event, filePath: string) => {
+    // Only reveals the item in Explorer (never opens or runs it); still refuse non-paths.
+    if (!isAbsoluteWindowsPath(filePath)) throw new Error('Invalid path')
     shell.showItemInFolder(filePath)
   })
 
   // Title bar overlay (min/max/close buttons are drawn natively by Windows so
   // Snap Layouts works; keep their color in sync with the app's light/dark theme)
-  ipcMain.handle(
+  handleTrusted(
     'window:set-titlebar-overlay',
     (_event, overlay: { color: string; symbolColor: string }) => {
-      mainWindow?.setTitleBarOverlay({ ...overlay, height: 32 })
+      const isHex = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)
+      if (!isHex(overlay?.color) || !isHex(overlay?.symbolColor)) throw new Error('Invalid title bar colors')
+      mainWindow?.setTitleBarOverlay({ color: overlay.color, symbolColor: overlay.symbolColor, height: 32 })
     }
   )
 
-  // ─── Trim / preset handlers ─────────────────────────────────────────────
+  // ─── Trim handlers ──────────────────────────────────────────────────────
 
   // Read an audio file's raw bytes for the trim preview's waveform decode.
   // The renderer can't fetch() the autotape-audio:// protocol directly in a
@@ -438,9 +513,9 @@ function registerIpcHandlers(): void {
   // scheme, regardless of registerSchemesAsPrivileged — so this goes over the
   // same IPC channel every other main<->renderer data transfer already uses.
   const READABLE_AUDIO_EXTENSIONS = new Set(['.mp3', '.wav'])
-  ipcMain.handle('audio:read-file', async (_event, filePath: string) => {
-    if (!READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
-      throw new Error('Unsupported file type')
+  handleTrusted('audio:read-file', async (_event, filePath: string) => {
+    if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
+      throw new Error('Unsupported file')
     }
     return new Uint8Array(await readFile(filePath))
   })
@@ -448,45 +523,44 @@ function registerIpcHandlers(): void {
   // Apply a trim in-place to an already-saved file: re-encodes from startSec to endSec.
   // Passes the retained lossless source WAV (if any) so an MP3 retrim shortly after
   // recording avoids a second lossy generation.
-  ipcMain.handle('trim:apply', async (_event, filePath: string, startSec: number, endSec: number) => {
-    const losslessSource = LosslessSourceCache.get(filePath)
-    const { usedLosslessSource } = await AudioRecorder.retrimFile(filePath, startSec, endSec, losslessSource)
-    if (losslessSource && !usedLosslessSource) {
-      // A source was retained but retrimFile couldn't use it (e.g. evicted mid-race,
-      // or otherwise unreadable) — drop the now-known-bad entry so a later trim on
-      // this file doesn't keep retrying (and re-logging) the same failure.
-      LosslessSourceCache.evict(filePath)
+  //
+  // Robustness / pitfalls guarded against (rewrites an audio file in place):
+  // - Rewriting a file this app never recorded: the path must be one saved in this session
+  //   (RecordingRegistry) and an .mp3/.wav, so a bad or compromised caller can't point the
+  //   re-encode at an arbitrary file.
+  // - Nonsense ranges (NaN, negative, end before start, enormous): rejected before ffmpeg runs.
+  // - Two trims of the same file at once: the second is refused (trimsInFlight) rather than racing
+  //   the first's in-place replacement.
+  // - Reporting success that didn't happen: the result is only returned after retrimFile resolves;
+  //   a failure propagates as a rejection, and the in-flight claim is always released.
+  const trimsInFlight = new Set<string>()
+  handleTrusted('trim:apply', async (_event, filePath: string, startSec: number, endSec: number) => {
+    if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
+      throw new Error('That file can’t be trimmed')
     }
-    return { durationSec: Math.round(endSec - startSec) }
+    assertValidTrimRange(startSec, endSec)
+    const claimKey = resolve(filePath).toLowerCase()
+    if (trimsInFlight.has(claimKey)) throw new Error('A trim of this file is already in progress')
+    trimsInFlight.add(claimKey)
+    try {
+      const losslessSource = LosslessSourceCache.get(filePath)
+      const { usedLosslessSource } = await AudioRecorder.retrimFile(filePath, startSec, endSec, losslessSource)
+      if (losslessSource && !usedLosslessSource) {
+        // A source was retained but retrimFile couldn't use it (e.g. evicted mid-race,
+        // or otherwise unreadable) — drop the now-known-bad entry so a later trim on
+        // this file doesn't keep retrying (and re-logging) the same failure.
+        LosslessSourceCache.evict(filePath)
+      }
+      return { durationSec: Math.round(endSec - startSec) }
+    } finally {
+      trimsInFlight.delete(claimKey)
+    }
   })
 
   // Whether a lossless source WAV is still retained for this output path — used by
   // SongTrimModal to warn the user before a trim falls back to a lossy re-encode.
-  ipcMain.handle('trim:has-lossless-source', (_event, filePath: string) => {
-    return LosslessSourceCache.get(filePath) !== null
-  })
-
-  // Retrieve the preset saved for a given artist+title (or global)
-  ipcMain.handle('trim:get-preset', (_event, artist: string, title: string) => {
-    return getTrimPreset(artist, title)
-  })
-
-  // Retrieve all saved presets
-  ipcMain.handle('trim:get-all-presets', () => {
-    return loadAllTrimPresets()
-  })
-
-  // Save a preset for a specific song (title=null saves as global default)
-  ipcMain.handle(
-    'trim:save-preset',
-    (_event, artist: string, title: string | null, startOffsetSec: number, endOffsetSec: number) => {
-      saveTrimPreset(artist, title, { startOffsetSec, endOffsetSec })
-    }
-  )
-
-  // Delete the preset for a specific song
-  ipcMain.handle('trim:delete-preset', (_event, artist: string, title: string) => {
-    deleteTrimPreset(artist, title)
+  handleTrusted('trim:has-lossless-source', (_event, filePath: string) => {
+    return isKnownRecording(filePath) && LosslessSourceCache.get(filePath) !== null
   })
 }
 

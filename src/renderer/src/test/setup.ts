@@ -56,6 +56,7 @@ function makeElectronApiMock(): Window['electronAPI'] {
       duplicateAction: 'increment',
       sessionFilter: 'auto',
       minSaveSeconds: 0,
+      folderTemplate: '',
       ffmpegPath: ''
     }),
     saveSettings: () => Promise.resolve(),
@@ -72,10 +73,6 @@ function makeElectronApiMock(): Window['electronAPI'] {
     setTitleBarOverlay: () => Promise.resolve(),
 
     trimApply: () => Promise.resolve({ durationSec: 0 }),
-    trimGetPreset: () => Promise.resolve(null),
-    trimGetAllPresets: () => Promise.resolve({}),
-    trimSavePreset: () => Promise.resolve(),
-    trimDeletePreset: () => Promise.resolve(),
     trimHasLosslessSource: () => Promise.resolve(true),
     readAudioFile: () => Promise.resolve(new Uint8Array(8))
   }

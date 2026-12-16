@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AudioDevice, GsmtcTrack, RecordingEntry, SourceSessionOption, TrimPreset, UserSettings } from '../shared/types'
+import type { AudioDevice, GsmtcTrack, RecordingEntry, SourceSessionOption, UserSettings } from '../shared/types'
 
 // The renderer imports `ElectronAPI` (inferred from `api` below) to type
 // `window.electronAPI` — see useIpc.ts — so this object's shape is the one
@@ -91,21 +91,9 @@ const api = {
   setTitleBarOverlay: (overlay: { color: string; symbolColor: string }) =>
     ipcRenderer.invoke('window:set-titlebar-overlay', overlay) as Promise<void>,
 
-  // ─── Trim / preset ─────────────────────────────────────────────────────
+  // ─── Trim ──────────────────────────────────────────────────────────────
   trimApply: (filePath: string, startSec: number, endSec: number) =>
     ipcRenderer.invoke('trim:apply', filePath, startSec, endSec) as Promise<{ durationSec: number }>,
-
-  trimGetPreset: (artist: string, title: string) =>
-    ipcRenderer.invoke('trim:get-preset', artist, title) as Promise<TrimPreset | null>,
-
-  trimGetAllPresets: () =>
-    ipcRenderer.invoke('trim:get-all-presets') as Promise<Record<string, TrimPreset>>,
-
-  trimSavePreset: (artist: string, title: string | null, startOffsetSec: number, endOffsetSec: number) =>
-    ipcRenderer.invoke('trim:save-preset', artist, title, startOffsetSec, endOffsetSec) as Promise<void>,
-
-  trimDeletePreset: (artist: string, title: string) =>
-    ipcRenderer.invoke('trim:delete-preset', artist, title) as Promise<void>,
 
   trimHasLosslessSource: (filePath: string) =>
     ipcRenderer.invoke('trim:has-lossless-source', filePath) as Promise<boolean>,
