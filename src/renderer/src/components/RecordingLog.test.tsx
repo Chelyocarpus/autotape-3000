@@ -439,6 +439,20 @@ describe('RecordingLog track details card', () => {
     }
   })
 
+  it('can be reached and opened with the keyboard, without waiting for the hover delay', () => {
+    renderWithTooltip(<RecordingLog entries={[full]} onTrimEntry={vi.fn()} />)
+    const trigger = screen.getByText('One More Time').closest('[tabindex="0"]') as HTMLElement
+    expect(trigger).not.toBeNull()
+    // The thumbnail and the name sit inside the one focusable trigger.
+    expect(trigger).toContainElement(screen.getByText('Daft Punk'))
+
+    fireEvent.focus(trigger)
+
+    const card = document.querySelector('.tooltip-content') as HTMLElement
+    expect(card).toHaveTextContent('Discovery')
+    expect(card).toHaveTextContent('One More Time.mp3')
+  })
+
   it('does not open if the pointer leaves before the delay', () => {
     vi.useFakeTimers()
     try {

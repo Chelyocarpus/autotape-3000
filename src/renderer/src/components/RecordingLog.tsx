@@ -210,13 +210,23 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
  *   are the trigger, not the whole row, so those controls keep their own tooltips.
  * - Stale card on a row that scrolls away or re-sorts: Radix closes on scroll and unmounts with
  *   the row; the card reads the live `entry`, never a copy.
+ * - No mouse: the trigger takes keyboard focus, and Radix opens the card on focus at once (the
+ *   delay is for a pointer passing over, not for someone who tabbed here on purpose).
  */
 function TrackIdentity({ entry, children }: { entry: RecordingEntry; children: React.ReactNode }) {
   return (
     <TooltipProvider delayDuration={DETAILS_HOVER_DELAY_MS} skipDelayDuration={0}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <div className="flex items-center gap-2 min-w-0 cursor-default">{children}</div>
+          <div
+            tabIndex={0}
+            className={cn(
+              'flex items-center gap-2 min-w-0 cursor-default rounded-sm',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500'
+            )}
+          >
+            {children}
+          </div>
         </TooltipTrigger>
         <TrackDetailsCard entry={entry} />
       </Tooltip>

@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import type { GsmtcTrack, UserSettings, RecordingEntry, AudioDevice, SourceSessionOption } from '../types'
 import type { ElectronAPI } from '../../../preload'
+import { describeError } from '../../../shared/errors'
 
 // The electronAPI is injected by the preload script via contextBridge — its
 // shape is defined once in preload/index.ts and imported here so the two
@@ -78,7 +79,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
         filePath: '',
         durationSec: 0,
         status: 'error',
-        error: err instanceof Error ? err.message : String(err),
+        error: describeError(err),
         startedAt: Date.now()
       })
     },

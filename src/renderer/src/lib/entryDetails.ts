@@ -2,7 +2,11 @@
 export interface EntryFileInfo {
   /** "Song.mp3" */
   fileName: string
-  /** Everything before the file name, without the trailing separator. Empty for a bare name. */
+  /**
+   * Everything before the file name, without the trailing separator, except for a root such as
+   * `C:\` or `/`, which keeps it ("C:" alone means "the current folder on drive C" on Windows).
+   * Empty for a bare name.
+   */
   folder: string
   /** Upper-case extension ("MP3"), or '' when the name has none. */
   format: string
@@ -19,7 +23,10 @@ export function describeFile(filePath: string): EntryFileInfo | null {
   const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
   const fileName = path.slice(cut + 1)
   if (!fileName) return null
-  const folder = cut > 0 ? path.slice(0, cut) : ''
+  const parent = path.slice(0, cut)
+  // "/Song.mp3" (cut at 0) and "C:\Song.mp3" are directly under a root: keep its separator.
+  const isRoot = cut === 0 || /^[A-Za-z]:$/.test(parent)
+  const folder = cut < 0 ? '' : isRoot ? path.slice(0, cut + 1) : parent
   const dot = fileName.lastIndexOf('.')
   const ext = dot > 0 ? fileName.slice(dot + 1) : ''
   // A "." inside a long name with no real extension shouldn't print half the title as a format.

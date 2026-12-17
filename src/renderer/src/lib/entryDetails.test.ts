@@ -14,6 +14,15 @@ describe('describeFile', () => {
     expect(describeFile('/music/a.wav')).toEqual({ fileName: 'a.wav', folder: '/music', format: 'WAV' })
   })
 
+  it('keeps the separator of a root folder, so a drive root is not shown as a drive-relative "C:"', () => {
+    expect(describeFile('C:\\Song.mp3')).toEqual({ fileName: 'Song.mp3', folder: 'C:\\', format: 'MP3' })
+    expect(describeFile('c:/Song.mp3')?.folder).toBe('c:/')
+    expect(describeFile('/Song.mp3')?.folder).toBe('/')
+    // A folder below the root has no trailing separator, as before.
+    expect(describeFile('C:\\Music\\Song.mp3')?.folder).toBe('C:\\Music')
+    expect(describeFile('\\\\server\\share\\Song.mp3')?.folder).toBe('\\\\server\\share')
+  })
+
   it('returns null when there is no file', () => {
     expect(describeFile('')).toBeNull()
     expect(describeFile('   ')).toBeNull()
