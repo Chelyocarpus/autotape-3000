@@ -535,24 +535,41 @@ export class TrackSplitter extends EventEmitter {
    * Whether the file for `track` still exists, as it would be looked up right now. A song's album
    * can arrive late and, with an {album} folder template, point at a different folder: matching by
    * name alone would then swallow a song that is not a duplicate. A file deleted while the song
-   * plays also makes it recordable again. Read-only: resolveOutputPath() only looks.
+   * plays also makes it recordable again.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A check that changes what it checks: with duplicateAction 'overwrite', resolveOutputPath()
+   *   deletes the existing file. This only asks while the action is 'skip' (the one action that
+   *   can answer "duplicate"), so for any other action it returns false without touching disk. The
+   *   action can change while a song plays (settings can be updated while listening).
+   * - An output folder that cannot be reached (drive unplugged, no permission): resolveOutputPath()
+   *   creates the folder first and throws. That must not escape the track-changed handler, so
+   *   "cannot check" counts as "not a duplicate" and the normal path decides, reporting any real
+   *   failure through its usual error row.
+   * - Remaining side effect: with 'skip', resolveOutputPath() still creates the output folder
+   *   itself (never a subfolder), which the recording would do anyway.
    */
   private _isStillDuplicate(track: GsmtcTrack): boolean {
     const settings = this._settings
-    if (!settings) return false
-    return (
-      resolveOutputPath({
-        outputDir: settings.outputDir,
-        artist: track.artist,
-        title: track.title,
-        album: track.album,
-        recordedAt: Date.now(),
-        folderTemplate: settings.folderTemplate,
-        format: settings.format,
-        duplicateAction: settings.duplicateAction,
-        reservedPaths: this._reservedOutputPaths
-      }) === null
-    )
+    if (!settings || settings.duplicateAction !== 'skip') return false
+    try {
+      return (
+        resolveOutputPath({
+          outputDir: settings.outputDir,
+          artist: track.artist,
+          title: track.title,
+          album: track.album,
+          recordedAt: Date.now(),
+          folderTemplate: settings.folderTemplate,
+          format: settings.format,
+          duplicateAction: settings.duplicateAction,
+          reservedPaths: this._reservedOutputPaths
+        }) === null
+      )
+    } catch (err) {
+      log(`[Splitter] _isStillDuplicate: could not check "${track.title}": ${describeError(err)} — treating it as not a duplicate`)
+      return false
+    }
   }
 
   private _startRecording(track: GsmtcTrack): void {
@@ -814,7 +831,7 @@ export class TrackSplitter extends EventEmitter {
         maxDurationSec: preciseDurationSec
       })
     } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err))
+      const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
       this.emit('error', e)
       this.emit('recordingFinished', {
         id: nextEntryId(),
