@@ -15,6 +15,7 @@ import { ScrollArea } from './ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
+import { orderByStart } from '@/lib/entryOrder'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
@@ -416,18 +417,23 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
     []
   )
 
-  // Track numbers follow recording order (oldest = 01) even though the list
+  // `entries` is in the order the finished events arrived, which is not the order the songs
+  // started (an MP3 can still be encoding when a later song is reported as skipped). Sort by
+  // song start before numbering, filtering and displaying.
+  const byStart = useMemo(() => orderByStart(entries), [entries])
+
+  // Track numbers follow song-start order (oldest = 01) even though the list
   // shows newest first, so a number keeps identifying its track through searches.
-  const trackNumbers = useMemo(() => new Map(entries.map((e, i) => [e.id, i + 1])), [entries])
+  const trackNumbers = useMemo(() => new Map(byStart.map((e, i) => [e.id, i + 1])), [byStart])
 
   const visibleEntries = useMemo(() => {
-    const reversed = [...entries].reverse()
+    const newestFirst = [...byStart].reverse()
     const q = query.trim().toLowerCase()
-    if (!q) return reversed
-    return reversed.filter(
+    if (!q) return newestFirst
+    return newestFirst.filter(
       (entry) => entry.title.toLowerCase().includes(q) || entry.artist.toLowerCase().includes(q)
     )
-  }, [entries, query])
+  }, [byStart, query])
 
   // Robustness / pitfalls guarded against:
   // - Only animates on an actual query change (`queryChanged`), not on every

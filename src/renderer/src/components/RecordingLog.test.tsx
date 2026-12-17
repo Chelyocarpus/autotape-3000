@@ -70,6 +70,54 @@ describe('RecordingLog', () => {
     expect(titles).toEqual(['Second recorded', 'First recorded'])
   })
 
+  it('orders by song start, not by the order entries were reported', () => {
+    // Song A is still encoding when the later song B is reported as skipped, so B arrives first.
+    const entries: RecordingEntry[] = [
+      entry({ id: 'b', title: 'Song B later', status: 'skipped', startedAt: 2000 }),
+      entry({ id: 'a', title: 'Song A earlier', startedAt: 1000 })
+    ]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    const titles = screen.getAllByText(/Song [AB]/).map((el) => el.textContent)
+    expect(titles).toEqual(['Song B later', 'Song A earlier'])
+  })
+
+  it('numbers tracks by song start so the numbers still run in order down the list', () => {
+    const entries: RecordingEntry[] = [
+      entry({ id: 'b', title: 'Song B later', startedAt: 2000 }),
+      entry({ id: 'a', title: 'Song A earlier', startedAt: 1000 })
+    ]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    const rows = screen.getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('Song B later')
+    expect(rows[0]).toHaveTextContent('02')
+    expect(rows[1]).toHaveTextContent('Song A earlier')
+    expect(rows[1]).toHaveTextContent('01')
+  })
+
+  it('keeps an entry with no start time at its arrival position', () => {
+    const entries: RecordingEntry[] = [
+      entry({ id: '1', title: 'Song one', startedAt: 1000 }),
+      entry({ id: '2', title: 'Song two', startedAt: 0 }),
+      entry({ id: '3', title: 'Song three', startedAt: 3000 })
+    ]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    const titles = screen.getAllByText(/^Song (one|two|three)$/).map((el) => el.textContent)
+    expect(titles).toEqual(['Song three', 'Song two', 'Song one'])
+  })
+
+  it('filters the start-ordered list and keeps its order', () => {
+    const entries: RecordingEntry[] = [
+      entry({ id: 'b', title: 'Match late', startedAt: 3000 }),
+      entry({ id: 'x', title: 'Other', startedAt: 2000 }),
+      entry({ id: 'a', title: 'Match early', startedAt: 1000 })
+    ]
+    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText(/search recordings/i), { target: { value: 'match' } })
+    const titles = screen.getAllByText(/^Match/).map((el) => el.textContent)
+    expect(titles).toEqual(['Match late', 'Match early'])
+    expect(screen.queryByText('Other')).not.toBeInTheDocument()
+  })
+
   it('filters rows by title or artist as the user types', () => {
     const entries: RecordingEntry[] = [
       entry({ id: '1', title: 'Midnight City', artist: 'M83' }),
