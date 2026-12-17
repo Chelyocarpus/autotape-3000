@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Stop now waits for the song to end** — Clicking the stop button once lets the song that is recording finish and saves it in full, then recording stops by itself. The button and the text below it say "Stops after song". Click it a second time to stop right away. If nothing is recording yet, one click stops at once. If the music stops or pauses while the app is waiting, recording stops too.
 
+### Fixed
+
+- **A crashed recording is now reported** — If the recording helper (ffmpeg) quits by itself while a song is recording, the recordings list now shows an error saying that song was not saved. Before, nothing was said. The app keeps listening and records again from the next song change. The computer is also no longer kept awake after such a crash.
+
 ## [2.6.2] - 2026-12-16
 
 ### Added

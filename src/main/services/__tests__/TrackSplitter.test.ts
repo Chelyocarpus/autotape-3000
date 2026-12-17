@@ -92,6 +92,7 @@ vi.mock('fs', () => {
 })
 
 import { unlinkSync } from 'fs'
+import { powerSaveBlocker } from 'electron'
 import { AudioRecorder } from '../AudioRecorder'
 import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
@@ -834,6 +835,173 @@ describe('TrackSplitter', () => {
       await flush()
       expect(ended).toHaveBeenCalledTimes(1)
       expect(gsmtc.listenerCount('trackChanged')).toBe(1)
+    })
+  })
+
+  describe('recorder dies on its own (ffmpeg crash)', () => {
+    type Died = { isRunning: boolean; emit: (event: string, ...args: unknown[]) => boolean }
+    const activeRecorder = (splitter: TrackSplitter) => (splitter as unknown as { _recorder: Died })._recorder
+
+    async function recordingSongA(T0: number) {
+      vi.setSystemTime(T0)
+      vi.mocked(powerSaveBlocker.stop).mockClear()
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const started: GsmtcTrack[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('recordingStarted', (t) => started.push(t))
+      splitter.on('error', () => {}) // an unhandled 'error' event would throw
+      splitter.startListening(makeSettings())
+      const songA = track({ artist: 'Artist A', title: 'Song A', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+      return { gsmtc, splitter, finished, started, songA }
+    }
+
+    it('tells the user the song was lost, cleans up, and keeps listening for the next song', async () => {
+      const T0 = 9_000_000
+      const { gsmtc, splitter, finished, started, songA } = await recordingSongA(T0)
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      // ffmpeg exits by itself: the app didn't ask for it.
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error', durationSec: 0 })
+      expect(finished[0].error).toMatch(/stopped unexpectedly.*not saved/i)
+      expect(unlinkSync).toHaveBeenCalledWith('C:\\tmp\\crashed.wav')
+      expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(1)
+      expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+
+      // Still listening: the next song records normally.
+      vi.setSystemTime(T0 + 3_000)
+      const songB = track({ artist: 'Artist B', title: 'Song B', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', songA, songB)
+      await flush()
+      expect(started.map((t) => t.title)).toEqual(['Song A', 'Song B'])
+      expect(finished).toHaveLength(1) // nothing more was saved or reported for the lost song
+    })
+
+    it('gives one error row, not two, when ffmpeg reports an error and then exits', async () => {
+      const { splitter, finished } = await recordingSongA(9_050_000)
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      rec.emit('error', new Error('spawn ffmpeg ENOENT'))
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
+    })
+
+    it('names a song without a real title "Current song", not the app that was playing it', async () => {
+      vi.setSystemTime(9_060_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('error', () => {})
+      splitter.startListening(makeSettings())
+      // The source's own name stands in for the title until the real one arrives.
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: 'Spotify.exe', sourceAppId: 'Spotify.exe', isPlaying: true }))
+      await flush()
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Current song', status: 'error' })
+    })
+
+    it('still clears the song when a listener of the splitter\'s error event throws', async () => {
+      const { splitter, finished } = await recordingSongA(9_070_000)
+      splitter.removeAllListeners('error')
+      splitter.on('error', () => { throw new Error('listener bug') })
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      expect(() => rec.emit('error', new Error('spawn ffmpeg ENOENT'))).toThrow('listener bug')
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ status: 'error' })
+    })
+
+    it('waits for ffmpeg to really exit when an error arrives while it is still running, then deletes its temp file', async () => {
+      const { splitter, finished } = await recordingSongA(9_080_000)
+      const rec = activeRecorder(splitter)
+
+      // An error with the process still alive (isRunning stays true) is not yet the end.
+      rec.emit('error', new Error('could not signal ffmpeg'))
+      expect(finished).toHaveLength(0)
+
+      // When it does exit, the song is reported once and the half-written file is removed.
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\late.wav')
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
+      expect(unlinkSync).toHaveBeenCalledWith('C:\\tmp\\late.wav')
+    })
+
+    it('ends a pending stop even when a listener of the error row throws', async () => {
+      const { splitter } = await recordingSongA(9_090_000)
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      splitter.on('recordingFinished', () => { throw new Error('window already closed') })
+      await splitter.stopAfterTrack()
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      expect(() => rec.emit('stopped', 'C:\\tmp\\crashed.wav')).toThrow('window already closed')
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+    })
+
+    it('does not report a stop the app asked for as a crash', async () => {
+      const T0 = 9_100_000
+      const { splitter, finished } = await recordingSongA(T0)
+      const rec = activeRecorder(splitter)
+
+      FakeRecorder.manualStop = true
+      vi.setSystemTime(T0 + 4_000)
+      const stopping = splitter.stopListening()
+      await flush()
+      // ffmpeg's exit event arrives while the stop is still being handled.
+      rec.emit('stopped', 'C:\\tmp\\rec-1.wav')
+      FakeRecorder.releaseNextStop()
+      FakeRecorder.releaseNextStop()
+      await stopping
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+    })
+
+    it('releases the power-save blocker when stopping after the recorder died without a word', async () => {
+      const T0 = 9_200_000
+      const { splitter } = await recordingSongA(T0)
+      expect(powerSaveBlocker.start).toHaveBeenCalled()
+
+      activeRecorder(splitter).isRunning = false // gone, and no event was seen
+      await splitter.stopListening()
+
+      expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(1)
+    })
+
+    it('ends a pending "stop after this song" because there is no song left to wait for', async () => {
+      const T0 = 9_300_000
+      const { splitter, finished } = await recordingSongA(T0)
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      await splitter.stopAfterTrack()
+
+      const rec = activeRecorder(splitter)
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.isStopPending).toBe(false)
+      expect(finished).toHaveLength(1)
+      expect(finished[0].status).toBe('error')
     })
   })
 })
