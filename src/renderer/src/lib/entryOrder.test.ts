@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { orderByStart } from './entryOrder'
+import { capEntries, orderByStart } from './entryOrder'
 import type { RecordingEntry } from '../types'
 
 function e(id: string, startedAt: number): RecordingEntry {
@@ -45,5 +45,39 @@ describe('orderByStart', () => {
 
   it('handles an empty list', () => {
     expect(orderByStart([])).toEqual([])
+  })
+})
+
+describe('capEntries', () => {
+  it('returns the same list when it is within the limit', () => {
+    const list = [e('a', 1), e('b', 2)]
+    expect(capEntries(list, 2)).toBe(list)
+  })
+
+  it('drops the song that started longest ago, not the one reported first', () => {
+    // 'newer' was reported first but started after 'old'.
+    const out = capEntries([e('newer', 2000), e('newest', 3000), e('old', 1000)], 2)
+    expect(ids(out)).toEqual(['newer', 'newest'])
+  })
+
+  it('keeps the kept entries in arrival order', () => {
+    const out = capEntries([e('c', 3), e('a', 1), e('d', 4), e('b', 2)], 3)
+    expect(ids(out)).toEqual(['c', 'd', 'b'])
+  })
+
+  it('drops the earliest arrival among entries with equal or missing start times', () => {
+    expect(ids(capEntries([e('a', 0), e('b', 0), e('c', 0)], 2))).toEqual(['b', 'c'])
+  })
+
+  it('leaves the list alone for an unusable limit', () => {
+    const list = [e('a', 1), e('b', 2)]
+    expect(capEntries(list, NaN)).toBe(list)
+    expect(capEntries(list, -1)).toBe(list)
+    expect(capEntries(list, Infinity)).toBe(list)
+  })
+
+  it('rounds a fractional limit down and allows zero', () => {
+    expect(ids(capEntries([e('a', 1), e('b', 2), e('c', 3)], 1.9))).toEqual(['c'])
+    expect(capEntries([e('a', 1)], 0)).toEqual([])
   })
 })

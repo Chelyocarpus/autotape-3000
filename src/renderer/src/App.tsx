@@ -12,6 +12,7 @@ import { Separator } from './components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
 import { useFocusTrap } from './lib/focusTrap'
 import { useGsmtcTrack, useRecording } from './hooks/useIpc'
+import { capEntries } from './lib/entryOrder'
 import type { RecordingEntry } from './types'
 
 export function App() {
@@ -90,7 +91,7 @@ export function App() {
   const onEntry = useCallback((e: RecordingEntry) => {
     setEntries((prev) => {
       const next = [...prev, e]
-      return next.length > MAX_LOG_ENTRIES ? next.slice(next.length - MAX_LOG_ENTRIES) : next
+      return capEntries(next, MAX_LOG_ENTRIES)
     })
   }, [])
 

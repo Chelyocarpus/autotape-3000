@@ -33,3 +33,26 @@ export function orderByStart(entries: readonly RecordingEntry[]): RecordingEntry
   keyed.sort((a, b) => a.key - b.key || a.arrival - b.arrival)
   return keyed.map((k) => k.entry)
 }
+
+/**
+ * Keeps at most `max` entries, dropping the ones whose songs started longest ago. The kept
+ * entries stay in arrival order. Pure: returns `entries` itself when nothing needs dropping.
+ *
+ * A song that finishes late can be much older than the rest of a full list. Dropping by arrival
+ * would throw away a newer-started song to make room for it; dropping by start keeps the newest
+ * `max` songs whatever order they were reported in.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Bad limit: a NaN, infinite or negative `max` returns the list unchanged instead of
+ *   emptying it or throwing; a fractional `max` is rounded down.
+ * - Which entry goes: the first `entries.length - max` of `orderByStart`, so the choice follows
+ *   the same tie and missing-time rules as the display.
+ * - Bounded: one sort, one pass; the drop count is derived from the input length.
+ */
+export function capEntries(entries: RecordingEntry[], max: number): RecordingEntry[] {
+  if (!Number.isFinite(max) || max < 0) return entries
+  const limit = Math.floor(max)
+  if (entries.length <= limit) return entries
+  const dropped = new Set(orderByStart(entries).slice(0, entries.length - limit))
+  return entries.filter((entry) => !dropped.has(entry))
+}
