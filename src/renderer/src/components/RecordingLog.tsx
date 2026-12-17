@@ -12,10 +12,11 @@ import {
   Clock
 } from 'lucide-react'
 import { ScrollArea } from './ui/scroll-area'
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
 import { orderByStart } from '@/lib/entryOrder'
+import { describeFile } from '@/lib/entryDetails'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
@@ -134,7 +135,7 @@ function TrackNumber({ children, className }: { children: React.ReactNode; class
 
 function TrackTitle({ title, artist }: { title: string; artist: string }) {
   return (
-    <p className="min-w-0 truncate leading-snug" title={artist ? `${title} — ${artist}` : title}>
+    <p className="min-w-0 truncate leading-snug">
       <span className="text-[0.875rem] font-semibold text-zinc-200">{title}</span>
       {artist && (
         <>
@@ -143,6 +144,83 @@ function TrackTitle({ title, artist }: { title: string; artist: string }) {
         </>
       )}
     </p>
+  )
+}
+
+/** How long the pointer must stay on a track's thumbnail or name before its details card opens. */
+export const DETAILS_HOVER_DELAY_MS = 1000
+
+function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <dt className="text-[0.65625rem] font-semibold uppercase tracking-widest opacity-60 pt-px">{label}</dt>
+      <dd className="min-w-0 break-words">{children}</dd>
+    </>
+  )
+}
+
+/**
+ * The fuller picture of one track, shown after the pointer has been on its thumbnail or name for the delay:
+ * the untruncated title, artist and album, plus what only the file knows (format, name,
+ * folder) and, for a skipped or failed song, why. Reuses the app's tooltip chip so it sits in
+ * the same layer as the other hovers.
+ */
+function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
+  const file = describeFile(entry.filePath)
+  const album = entry.album?.trim()
+  return (
+    <TooltipContent
+      side="top"
+      align="start"
+      className="max-w-80 select-text space-y-2 py-2 font-normal leading-snug"
+    >
+      <div className="space-y-0.5">
+        <p className="text-[0.8125rem] font-semibold break-words">{entry.title || 'Unknown'}</p>
+        {entry.artist && <p className="opacity-80 break-words">{entry.artist}</p>}
+        {album && <p className="opacity-60 break-words">{album}</p>}
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-[var(--tooltip-border)] pt-2 text-[11px]">
+        {entry.status === 'ok' && entry.durationSec > 0 && (
+          <DetailRow label="Length">{formatDuration(entry.durationSec)}</DetailRow>
+        )}
+        {file?.format && <DetailRow label="Format">{file.format}</DetailRow>}
+        {entry.startedAt > 0 && (
+          <DetailRow label="Recorded">{new Date(entry.startedAt).toLocaleString()}</DetailRow>
+        )}
+        {file && <DetailRow label="File">{file.fileName}</DetailRow>}
+        {file?.folder && <DetailRow label="Folder">{file.folder}</DetailRow>}
+        {entry.status !== 'ok' && (
+          <DetailRow label={entry.status === 'error' ? 'Error' : 'Skipped'}>
+            {entry.error || 'No reason given'}
+          </DetailRow>
+        )}
+      </dl>
+    </TooltipContent>
+  )
+}
+
+/**
+ * Thumbnail + name of a track, wrapped so pointing at them opens the details card after the delay.
+ *
+ * Robustness / pitfalls guarded against (read-only UI, no external state is mutated):
+ * - A sweep down the list firing a card per row: the trigger gets its own provider with
+ *   skipDelayDuration 0, so Radix's "a tooltip just closed, open the next instantly" shortcut
+ *   never applies and every card waits the full delay.
+ * - The card fighting the row's other tooltips (clock, Trim, Open): only the thumbnail and name
+ *   are the trigger, not the whole row, so those controls keep their own tooltips.
+ * - Stale card on a row that scrolls away or re-sorts: Radix closes on scroll and unmounts with
+ *   the row; the card reads the live `entry`, never a copy.
+ */
+function TrackIdentity({ entry, children }: { entry: RecordingEntry; children: React.ReactNode }) {
+  return (
+    <TooltipProvider delayDuration={DETAILS_HOVER_DELAY_MS} skipDelayDuration={0}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div className="flex items-center gap-2 min-w-0 cursor-default">{children}</div>
+        </TooltipTrigger>
+        <TrackDetailsCard entry={entry} />
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
@@ -263,10 +341,12 @@ function RecordingRow({
       <div className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-transparent group-hover:bg-amber-500/50 transition-colors" />
 
       <TrackNumber className="group-hover:text-amber-400">{formatTrackNumber(trackNumber)}</TrackNumber>
-      <div className={cn(THUMB_SIZES[thumbSize].box, 'overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40 group-hover:ring-amber-500/40 transition-all')}>
-        <RecordingThumb entry={entry} iconClass={THUMB_SIZES[thumbSize].icon} />
-      </div>
-      <TrackTitle title={entry.title || 'Unknown'} artist={entry.artist} />
+      <TrackIdentity entry={entry}>
+        <div className={cn(THUMB_SIZES[thumbSize].box, 'overflow-hidden bg-zinc-800/80 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40 group-hover:ring-amber-500/40 transition-all')}>
+          <RecordingThumb entry={entry} iconClass={THUMB_SIZES[thumbSize].icon} />
+        </div>
+        <TrackTitle title={entry.title || 'Unknown'} artist={entry.artist} />
+      </TrackIdentity>
       <Leader />
 
       {/* Two groups, not one flat row: what happened (metadata) vs. what you can

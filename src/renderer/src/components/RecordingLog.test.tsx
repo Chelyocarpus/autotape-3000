@@ -1,7 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { RecordingLog, parseThumbSize } from './RecordingLog'
+import { DETAILS_HOVER_DELAY_MS, RecordingLog, parseThumbSize } from './RecordingLog'
 import { TooltipProvider } from './ui/tooltip'
 import type { RecordingEntry } from '../types'
 
@@ -369,5 +369,88 @@ describe('RecordingLog accessibility', () => {
   it('does not announce entries that were already there on mount', () => {
     renderWithTooltip(<RecordingLog entries={[entry({ id: '1' })]} onTrimEntry={vi.fn()} />)
     expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+})
+
+describe('RecordingLog track details card', () => {
+  const full = entry({
+    id: '1',
+    title: 'One More Time',
+    artist: 'Daft Punk',
+    album: 'Discovery',
+    filePath: 'D:\\Music\\Daft Punk\\Discovery\\One More Time.mp3',
+    durationSec: 320,
+    status: 'ok'
+  })
+
+  function hoverTitle(title: string) {
+    // Radix opens a tooltip on pointermove (never on a touch pointer).
+    fireEvent.pointerMove(screen.getByText(title), { pointerType: 'mouse' })
+  }
+
+  it('opens only after the pointer has been on the track for the full delay', () => {
+    vi.useFakeTimers()
+    try {
+      renderWithTooltip(<RecordingLog entries={[full]} onTrimEntry={vi.fn()} />)
+      hoverTitle('One More Time')
+
+      act(() => { vi.advanceTimersByTime(DETAILS_HOVER_DELAY_MS - 1) })
+      expect(screen.queryByText('Discovery')).not.toBeInTheDocument()
+
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getAllByText('Discovery').length).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the album, format, file name and folder of a saved track', () => {
+    vi.useFakeTimers()
+    try {
+      renderWithTooltip(<RecordingLog entries={[full]} onTrimEntry={vi.fn()} />)
+      hoverTitle('One More Time')
+      act(() => { vi.advanceTimersByTime(DETAILS_HOVER_DELAY_MS) })
+
+      const card = screen.getAllByText('Discovery')[0].closest('.tooltip-content') as HTMLElement
+      expect(card).toHaveTextContent('Daft Punk')
+      expect(card).toHaveTextContent('MP3')
+      expect(card).toHaveTextContent('5:20')
+      expect(card).toHaveTextContent('One More Time.mp3')
+      expect(card).toHaveTextContent('D:\\Music\\Daft Punk\\Discovery')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows why a song was skipped, and no file rows', () => {
+    vi.useFakeTimers()
+    try {
+      const skipped = entry({ id: '2', title: 'Ad Break', album: '', status: 'skipped', error: 'Shorter than the minimum length' })
+      renderWithTooltip(<RecordingLog entries={[skipped]} onTrimEntry={vi.fn()} />)
+      hoverTitle('Ad Break')
+      act(() => { vi.advanceTimersByTime(DETAILS_HOVER_DELAY_MS) })
+
+      const card = document.querySelector('.tooltip-content') as HTMLElement
+      expect(card).toHaveTextContent('Shorter than the minimum length')
+      expect(card).not.toHaveTextContent('Folder')
+      expect(card).not.toHaveTextContent('Format')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not open if the pointer leaves before the delay', () => {
+    vi.useFakeTimers()
+    try {
+      renderWithTooltip(<RecordingLog entries={[full]} onTrimEntry={vi.fn()} />)
+      const title = screen.getByText('One More Time')
+      fireEvent.pointerMove(title, { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(500) })
+      fireEvent.pointerLeave(title.closest('div') as HTMLElement, { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(screen.queryByText('Discovery')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

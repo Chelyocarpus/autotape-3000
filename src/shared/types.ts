@@ -53,6 +53,8 @@ export interface RecordingEntry {
   id: string
   artist: string
   title: string
+  /** Album as the source app reported it; absent on entries made before this was recorded. */
+  album?: string
   filePath: string
   albumArtFile?: string
   albumArtMime?: string
