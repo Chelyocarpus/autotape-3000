@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.7.0] - 2026-12-17
 
+### Added
+
+- **Track details on hover** — Point at a song's picture or name for one second (or tab to it) to see its full title, artist, album and recorded time. A saved song also shows its length, format, file name and folder. A skipped or failed song shows the reason.
+
 ### Changed
 
 - **Stop now waits for the song to end** — Clicking the stop button once lets the song that is recording finish and saves it in full, then recording stops by itself. The button and the text below it say "Stops after song". Click it a second time to stop right away. If nothing is recording yet, one click stops at once. If the music stops or pauses while the app is waiting, recording stops too.
 
 ### Fixed
 
+- **A song that already exists is listed once** — When "skip duplicates" was on, a song's album or artwork arriving late, or pausing and resuming it, could add a second "already exists" row and record the song again. It now shows once. A song that comes round again after a different song, or whose file is not there any more, is handled as new.
+- **A skipped song stays skipped past midnight** — With a date folder, a song that kept playing after midnight was recorded again. It is now still recognised as the one already skipped.
+- **Another release of a song is not skipped** — A song with the same title and artist but a different album was treated as the one already skipped. It now gets its own row and is recorded.
+- **A missing output folder is reported** — If the output folder could not be reached when a song started, the song was dropped without a word. It now shows an error row with the reason.
+- **Details for a song saved in the root of a drive** — The folder in the details card showed `C:` instead of `C:\`.
+- **Failed recordings give a reason** — A recording that failed in an unusual way could show an error row with no reason. It now shows what is known, or "Unknown error" when nothing more is.
+- **Two songs that finish together no longer get mixed up** — Two song rows added at the same instant could count as one, so trimming one song changed both. Each song's row now has its own identity.
 - **The recordings list is now in song order** — A song that took a few seconds to save could appear above a later song that was skipped or failed right away. The list now puts the song that started last at the top, whatever order they finished in.
 - **A crashed recording is now reported** — If the recording helper (ffmpeg) quits by itself while a song is recording, the recordings list now shows an error saying that song was not saved. Before, nothing was said. The app keeps listening and records again from the next song change. The computer is also no longer kept awake after such a crash.
 

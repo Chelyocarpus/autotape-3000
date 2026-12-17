@@ -242,6 +242,23 @@ describe('useRecording start and stop', () => {
     expect(onEntry).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['an Error with no message', new Error('')],
+    ['undefined', undefined]
+  ])('gives a failed start a reason when the request fails with %s', async (_label, reason) => {
+    window.electronAPI.startRecording = vi.fn().mockRejectedValueOnce(reason)
+    const onEntry = vi.fn()
+
+    const { result } = renderHook(() => useRecording(onEntry))
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(onEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', title: 'Couldn’t start recording', error: 'Unknown error' })
+    )
+  })
+
   it('shows a failed stop as an error entry and stays in the recording state', async () => {
     const onEntry = vi.fn()
     const { result } = renderHook(() => useRecording(onEntry))

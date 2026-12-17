@@ -242,7 +242,7 @@ describe('TrackSplitter', () => {
     expect(maxDurationSec).toBeCloseTo(5.07, 2)
 
     expect(finished).toHaveLength(1)
-    expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok', durationSec: 5 })
+    expect(finished[0]).toMatchObject({ title: 'Song A', album: 'Album', status: 'ok', durationSec: 5 })
   })
 
   it('drops a recording shorter than minSaveSeconds on track change and tags the reason accordingly', async () => {
@@ -268,7 +268,7 @@ describe('TrackSplitter', () => {
 
     expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
-    expect(finished[0]).toMatchObject({ title: 'Short Song', status: 'skipped' })
+    expect(finished[0]).toMatchObject({ title: 'Short Song', album: 'Album', status: 'skipped' })
     expect(finished[0].error).toMatch(/track change/i)
     expect(unlinkSync).toHaveBeenCalled()
   })
@@ -1007,4 +1007,425 @@ describe('TrackSplitter', () => {
       expect(finished[0].status).toBe('error')
     })
   })
+  describe("reported issues: duplicate rows, non-Error failures, entry ids", () => {
+    const skippedFor = (rows: RecordingEntry[], title: string) =>
+      rows.filter((r) => r.title === title && r.status === "skipped")
+
+    it("reports a song that already exists once, even when its album arrives late and the song then ends", async () => {
+      const T0 = 12_000_000
+      vi.setSystemTime(T0)
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format }) =>
+        title === "Existing Song" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song", album: "" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+
+      // Same song, now with its album: not a new song.
+      vi.setSystemTime(T0 + 2_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song", album: "Late Album" }))
+      await flush()
+
+      // The song ends and the next one starts.
+      vi.setSystemTime(T0 + 20_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Next Song", artist: "Other" }))
+      await flush()
+
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+    })
+
+    it("does not report a skipped song again when it is paused and resumed", async () => {
+      vi.setSystemTime(12_050_000)
+      vi.mocked(resolveOutputPath).mockImplementation(() => null)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      expect(finished).toHaveLength(1)
+
+      gsmtc.emit("playStateChanged", false)
+      gsmtc.emit("playStateChanged", true)
+      await flush()
+
+      expect(finished).toHaveLength(1)
+    })
+
+    it("reports a skipped song again when it comes round after a different song", async () => {
+      const T0 = 12_060_000
+      vi.setSystemTime(T0)
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format }) =>
+        title === "Existing Song" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+      vi.setSystemTime(T0 + 10_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Other Song", artist: "Other" }))
+      await flush()
+      vi.setSystemTime(T0 + 20_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song" }))
+      await flush()
+      vi.setSystemTime(T0 + 30_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Last Song", artist: "Last" }))
+      await flush()
+
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(2)
+    })
+
+    it("keeps ids increasing when the clock steps backwards", async () => {
+      vi.setSystemTime(12_300_000)
+      vi.mocked(resolveOutputPath).mockImplementation(() => null)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Dup One", artist: "A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      vi.setSystemTime(12_000_000) // the system clock was set back
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Dup Two", artist: "B" }))
+      await flush()
+      vi.setSystemTime(12_010_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Dup Three", artist: "C" }))
+      await flush()
+      vi.setSystemTime(12_020_000) // still earlier than the first row's time
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Dup Four", artist: "D" }))
+      await flush()
+
+      // Every row, not just the first two: bumping once and then reading the clock again would pass.
+      expect(finished.length).toBeGreaterThanOrEqual(3)
+      for (let i = 1; i < finished.length; i++) {
+        expect(Number(finished[i].id)).toBeGreaterThan(Number(finished[i - 1].id))
+      }
+    })
+
+    it("gives the error row a message when the recorder fails with something that is not an Error", async () => {
+      vi.setSystemTime(12_100_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Song A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.on("error", () => {})
+      splitter.startListening(makeSettings())
+      ;(FakeRecorder.instances[0] as unknown as { stop: () => Promise<string> }).stop = () => Promise.reject("disk full")
+
+      await splitter.stopListening()
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: "Song A", status: "error" })
+      expect(finished[0].error).toBe("disk full")
+    })
+
+    it("reports a song once when it was recorded before being found to exist, then paused and resumed", async () => {
+      const T0 = 12_070_000
+      vi.setSystemTime(T0)
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format }) =>
+        title === "Existing Song" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: "" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+      // A warm recorder is promoted, so the song is only found to exist when it is saved.
+      const playing = track({ isPlaying: true, title: "Existing Song" })
+      gsmtc.currentTrack = playing
+      gsmtc.emit("trackChanged", track({ isPlaying: false }), playing)
+      await flush()
+
+      vi.setSystemTime(T0 + 10_000)
+      gsmtc.currentTrack = { ...playing, isPlaying: false }
+      gsmtc.emit("playStateChanged", false)
+      await flush()
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+
+      gsmtc.currentTrack = playing
+      gsmtc.emit("playStateChanged", true)
+      await flush()
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+      expect(finished).toHaveLength(1)
+    })
+
+    it("still records the same title and artist when the album is different and so is the file", async () => {
+      vi.setSystemTime(12_080_000)
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, album, format }) =>
+        title === "Existing Song" && album === "Album A" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song", album: "Album A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const started: GsmtcTrack[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.on("recordingStarted", (t) => started.push(t))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song", album: "Album B" }))
+      await flush()
+
+      expect(started.map((t) => t.album)).toEqual(["Album B"])
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+    })
+
+    it("does not report a song twice when its album arrives while the duplicate's stop is still finishing", async () => {
+      const T0 = 12_090_000
+      vi.setSystemTime(T0)
+      FakeRecorder.manualStop = true
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: "" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+      // Capture starts before the title is known; the title then turns out to be a duplicate.
+      gsmtc.emit("trackChanged", track({ isPlaying: false }), track({ title: "", artist: "", isPlaying: true }))
+      await flush()
+      vi.setSystemTime(T0 + 3_000)
+      vi.mocked(resolveOutputPath).mockImplementation(() => null)
+      const real = track({ title: "Dup Song", artist: "Dup Artist", album: "", isPlaying: true })
+      gsmtc.emit("trackMetadataUpdated", real)
+      await flush()
+
+      // The fast stop has not finished (the recorder is still running) when the album arrives.
+      gsmtc.emit("trackChanged", real, track({ title: "Dup Song", artist: "Dup Artist", album: "Late Album", isPlaying: true }))
+      await flush()
+      FakeRecorder.releaseNextStop()
+      await flush()
+
+      // The song ends and the next one starts: had the repeat been taken for a new song, it would
+      // have been recorded and reported as a duplicate a second time here.
+      vi.setSystemTime(T0 + 30_000)
+      gsmtc.emit("trackChanged", real, track({ title: "Next Song", artist: "Other", isPlaying: true }))
+      await flush()
+      FakeRecorder.releaseNextStop()
+      await flush()
+
+      expect(skippedFor(finished, "Dup Song")).toHaveLength(1)
+      expect(finished).toHaveLength(1)
+      expect(finished[0].error).toMatch(/already exists/i)
+    })
+
+    it.each([
+      ["an Error with no message", new Error("")],
+      ["undefined", undefined],
+      ["a blank string", "   "]
+    ])("gives the error row a reason when the recorder fails with %s", async (_label, reason) => {
+      vi.setSystemTime(12_110_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Song A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.on("error", () => {})
+      splitter.startListening(makeSettings())
+      ;(FakeRecorder.instances[0] as unknown as { stop: () => Promise<string> }).stop = () => Promise.reject(reason)
+
+      await splitter.stopListening()
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: "Song A", status: "error", error: "Unknown error" })
+    })
+
+    it("never gives two rows the same id, even when they are created in the same millisecond", async () => {
+      vi.setSystemTime(12_200_000)
+      vi.mocked(resolveOutputPath).mockImplementation(() => null)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Dup One", artist: "A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      // No time passes: the clock is frozen, as it is for events that land in one millisecond.
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Dup Two", artist: "B" }))
+      await flush()
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Dup Three", artist: "C" }))
+      await flush()
+
+      expect(finished.length).toBeGreaterThanOrEqual(2)
+      expect(finished.every((r) => r.status === "skipped")).toBe(true)
+      expect(new Set(finished.map((r) => r.id)).size).toBe(finished.length)
+    })
+
+    it.each([
+      ["an Error with no message", new Error("")],
+      ["undefined", undefined],
+      ["a blank string", "   "]
+    ])("gives a song that was being saved at a track change a reason when its stop fails with %s", async (_label, reason) => {
+      vi.setSystemTime(12_400_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Song A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.on("error", () => {})
+      splitter.startListening(makeSettings())
+      ;(FakeRecorder.instances[0] as unknown as { stop: () => Promise<string> }).stop = () => Promise.reject(reason)
+
+      // The next song starts: Song A is stopped and saved in the background, and that stop fails.
+      vi.setSystemTime(12_420_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Song B", artist: "Other" }))
+      await flush()
+
+      expect(finished.filter((r) => r.title === "Song A")).toHaveLength(1)
+      expect(finished.find((r) => r.title === "Song A")).toMatchObject({ status: "error", error: "Unknown error" })
+    })
+
+    describe("checking whether a skipped song still exists", () => {
+      const isStillDuplicate = (splitter: TrackSplitter, t: GsmtcTrack): boolean =>
+        (splitter as unknown as { _isStillDuplicate(t: GsmtcTrack): boolean })._isStillDuplicate(t)
+
+      it.each(["overwrite", "increment"] as const)(
+        "does not look the file up when duplicates are set to %s (a lookup can delete it)",
+        (duplicateAction) => {
+          vi.setSystemTime(12_500_000)
+          const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+          const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+          splitter.startListening(makeSettings({ duplicateAction }))
+          vi.mocked(resolveOutputPath).mockClear()
+
+          expect(isStillDuplicate(splitter, track({ title: "Existing Song" }))).toBe(false)
+          expect(resolveOutputPath).not.toHaveBeenCalled()
+        }
+      )
+
+      it("still says a song exists when duplicates are skipped and its file is there", () => {
+        vi.setSystemTime(12_510_000)
+        vi.mocked(resolveOutputPath).mockImplementation(() => null)
+        const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+        const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+        splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+        expect(isStillDuplicate(splitter, track({ title: "Existing Song" }))).toBe(true)
+      })
+
+      it("says a song is not there when duplicates are skipped and no file exists", () => {
+        vi.setSystemTime(12_515_000)
+        // The default mock returns a free path: nothing by that name is on disk.
+        const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+        const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+        splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+        expect(isStillDuplicate(splitter, track({ title: "Existing Song" }))).toBe(false)
+      })
+
+      it("treats a folder that cannot be checked as not a duplicate instead of throwing", () => {
+        vi.setSystemTime(12_520_000)
+        const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song" }))
+        const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+        splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+        vi.mocked(resolveOutputPath).mockImplementationOnce(() => {
+          throw new Error("EACCES: output drive is not available")
+        })
+
+        expect(isStillDuplicate(splitter, track({ title: "Existing Song" }))).toBe(false)
+      })
+
+      it("keeps handling track changes when the output folder cannot be checked after a skip", async () => {
+        const T0 = 12_530_000
+        vi.setSystemTime(T0)
+        vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format }) =>
+          title === "Existing Song" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+        )
+        const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song", album: "" }))
+        const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+        const started: GsmtcTrack[] = []
+        splitter.on("recordingStarted", (t) => started.push(t))
+        splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+
+        // The song's album arrives late and the check for its file fails (the drive went away).
+        vi.mocked(resolveOutputPath).mockImplementationOnce(() => {
+          throw new Error("EACCES: output drive is not available")
+        })
+        vi.setSystemTime(T0 + 2_000)
+        expect(() =>
+          gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song", album: "Late Album" }))
+        ).not.toThrow()
+        await flush()
+
+        // The splitter is still alive: the next song is picked up and recorded.
+        vi.setSystemTime(T0 + 20_000)
+        gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Next Song", artist: "Other" }))
+        await flush()
+        expect(started.map((t) => t.title)).toContain("Next Song")
+      })
+    })
+
+    it("looks for a skipped song's file in the folder of the day it was skipped, not today's", async () => {
+      const DAY = 86_400_000
+      // One minute before midnight, with a date folder: the file is in day 0's folder only.
+      vi.setSystemTime(DAY - 60_000)
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format, recordedAt }) =>
+        title === "Existing Song" && Math.floor((recordedAt ?? 0) / DAY) === 0
+          ? null
+          : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song", album: "" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const started: GsmtcTrack[] = []
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingStarted", (t) => started.push(t))
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip", folderTemplate: "{date}" }))
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+
+      // The song plays on past midnight and its album arrives: still the same, already skipped song.
+      vi.setSystemTime(DAY + 60_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song", album: "Late Album" }))
+      await flush()
+
+      expect(started).toHaveLength(0)
+      expect(finished).toHaveLength(1)
+    })
+
+    it("tells the user when the output folder cannot be reached as a recording starts", () => {
+      vi.setSystemTime(12_540_000)
+      vi.mocked(resolveOutputPath).mockImplementation(() => {
+        throw new Error("EACCES: output drive is not available")
+      })
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Song A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.on("error", () => {})
+
+      expect(() => splitter.startListening(makeSettings())).not.toThrow()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: "Song A", status: "error", filePath: "" })
+      expect(finished[0].error).toContain("EACCES")
+      // Listening still started, so the next song is not lost too.
+      expect(gsmtc.listenerCount("trackChanged")).toBe(1)
+    })
+
+    it("reports a song again when the same title and artist comes back under a different album", async () => {
+      const T0 = 12_550_000
+      vi.setSystemTime(T0)
+      // Both albums resolve to the same file (a flat folder), and that file exists.
+      vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format }) =>
+        title === "Existing Song" ? null : `${outputDir}\\${artist} - ${title}.${format}`
+      )
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: "Existing Song", album: "Album A" }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on("recordingFinished", (e) => finished.push(e))
+      splitter.startListening(makeSettings({ duplicateAction: "skip" }))
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(1)
+
+      // A different release of the song starts: a new track, not the same one with its album filled in.
+      vi.setSystemTime(T0 + 10_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Existing Song", album: "Album B" }))
+      await flush()
+      vi.setSystemTime(T0 + 30_000)
+      gsmtc.emit("trackChanged", gsmtc.currentTrack, track({ isPlaying: true, title: "Next Song", artist: "Other" }))
+      await flush()
+
+      expect(skippedFor(finished, "Existing Song")).toHaveLength(2)
+    })
+  })
+
 })

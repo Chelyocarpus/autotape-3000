@@ -7,9 +7,30 @@ import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { writeId3Tags } from './MetadataTagger'
 import { log, logError } from './log'
+import { describeError } from '../../shared/errors'
 import type { RecordingEntry } from '../../shared/types'
 
 export type { RecordingEntry } from '../../shared/types'
+
+let lastEntryId = 0
+
+/**
+ * Id for a new recordings-list row. The list and the trim flow find a row by this id, so two rows
+ * must never share one.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Two rows created in the same millisecond (a skipped song and the next song's row, a crash row
+ *   and a finish row): a bare `Date.now()` gave both the same id, so the list drew them under one
+ *   key and a trim updated both. The id is the clock time, bumped past the last one handed out
+ *   whenever the clock has not moved on, so ids are unique and increasing within this process.
+ * - The clock stepping backwards (a system time change): the bump keeps ids increasing anyway.
+ * - Ids staying plain digit strings, as before, so nothing that stores or compares them changes.
+ */
+function nextEntryId(): string {
+  const now = Date.now()
+  lastEntryId = now > lastEntryId ? now : lastEntryId + 1
+  return String(lastEntryId)
+}
 
 export interface TrackSplitterSettings {
   outputDir: string
@@ -53,6 +74,12 @@ export class TrackSplitter extends EventEmitter {
   // "Stop after this song" was requested: the song being recorded is allowed to finish, and the
   // next track change (or the music stopping) ends recording instead of starting a new one.
   private _stopAfterTrack = false
+  // The song just reported as "already exists" and still playing. While it is, the same song coming
+  // round again (late album, artwork, pause/resume) is not a new song and gets no second row.
+  private _skippedDuplicate: GsmtcTrack | null = null
+  // The time the output path was looked up with when that song was skipped. A date folder is chosen
+  // from it, so asking again later (after midnight) has to use the same moment to find the same file.
+  private _skippedDuplicateAt = 0
 
   // Pre-warmed recorder: always-running ffmpeg that can be promoted instantly
   // on a track change, eliminating the process spawn delay.
@@ -99,6 +126,8 @@ export class TrackSplitter extends EventEmitter {
     if (this._active) return
     this._active = true
     this._stopAfterTrack = false
+    this._skippedDuplicate = null
+    this._skippedDuplicateAt = 0
 
     const currentTrack = this._gsmtc.currentTrack
     if (this._matchesSelectedSource(currentTrack) && currentTrack.isPlaying && currentTrack.title) {
@@ -128,6 +157,8 @@ export class TrackSplitter extends EventEmitter {
   private _detach(): void {
     this._active = false
     this._stopAfterTrack = false
+    this._skippedDuplicate = null
+    this._skippedDuplicateAt = 0
     this._gsmtc.off('trackChanged', this._onTrackChanged)
     this._gsmtc.off('trackMetadataUpdated', this._onTrackMetadataUpdated)
     this._gsmtc.off('playStateChanged', this._onPlayStateChanged)
@@ -224,6 +255,25 @@ export class TrackSplitter extends EventEmitter {
       this.emit('recordingTrackUpdated', newTrack)
       return
     }
+
+    // The song reported as "already exists" is still the one playing (its album or artwork arrived
+    // late, or it was paused and resumed). Nothing is recording and nothing is owed to the list, so
+    // leave things as they are: promoting the warm recorder here would capture the whole song again
+    // only to report the same duplicate a second time when it ends.
+    // A recorder still running with no current song is only the discarded duplicate's stop finishing.
+    if (
+      this._isSkippedDuplicate(newTrack) &&
+      !this._currentTrack &&
+      !this._stopAfterTrack &&
+      this._isStillDuplicate(newTrack)
+    ) {
+      log(`[Splitter] trackChanged: "${newTrack.title}" is the duplicate already skipped — ignoring`)
+      this._skippedDuplicate = newTrack
+      return
+    }
+    // Any other track change means the skipped song is no longer the one playing.
+    this._skippedDuplicate = null
+    this._skippedDuplicateAt = 0
 
     // Snapshot outgoing state before resetting.
     const outgoingRecorder = this._swapRecorder()
@@ -386,10 +436,11 @@ export class TrackSplitter extends EventEmitter {
   /** The error row for a song lost to a recorder crash. */
   private _emitCrashRow(track: GsmtcTrack, startedAt: number): void {
     this.emit('recordingFinished', {
-      id: `${Date.now()}`,
+      id: nextEntryId(),
       artist: track.artist,
       // A placeholder (no title yet, or the app's own name standing in) is not a song name.
       title: track.title && track.title !== track.sourceAppId ? track.title : 'Current song',
+      album: track.album,
       filePath: '',
       albumArtFile: track.albumArtFile,
       albumArtMime: track.albumArtMime,
@@ -454,6 +505,85 @@ export class TrackSplitter extends EventEmitter {
     this._startWarmRecorder()
   }
 
+  /**
+   * Same song: same app, artist and title. Artwork can arrive late, and so can the album, so an
+   * album that is missing on either side doesn't count. Two different albums do: the same title and
+   * artist on another release is another recording.
+   */
+  private _isSameSong(a: GsmtcTrack, b: GsmtcTrack): boolean {
+    return (
+      !!a.title &&
+      a.title === b.title &&
+      a.artist === b.artist &&
+      (a.sourceAppId ?? '') === (b.sourceAppId ?? '') &&
+      (!a.album || !b.album || a.album === b.album)
+    )
+  }
+
+  /** Remember `track` as the song just reported as "already exists", looked up at `recordedAt`. */
+  private _rememberSkipped(track: GsmtcTrack, recordedAt: number): void {
+    this._skippedDuplicate = track
+    this._skippedDuplicateAt = recordedAt
+  }
+
+  /**
+   * True when `track` is the song last reported as "already exists".
+   *
+   * Robustness / pitfalls guarded against:
+   * - A second "already exists" row for one song (late album, artwork, pause then resume): the
+   *   repeat is matched against the remembered song and dropped.
+   * - A different song: any track change to another song clears the memory, so a song that comes
+   *   round again later is reported afresh. A pause followed by play is NOT a new song, so the
+   *   memory survives it; listening being stopped or restarted clears it.
+   */
+  private _isSkippedDuplicate(track: GsmtcTrack): boolean {
+    return this._skippedDuplicate !== null && this._isSameSong(this._skippedDuplicate, track)
+  }
+
+  /**
+   * Whether the file for `track` still exists, as it would be looked up right now. A song's album
+   * can arrive late and, with an {album} folder template, point at a different folder: matching by
+   * name alone would then swallow a song that is not a duplicate. A file deleted while the song
+   * plays also makes it recordable again.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A check that changes what it checks: with duplicateAction 'overwrite', resolveOutputPath()
+   *   deletes the existing file. This only asks while the action is 'skip' (the one action that
+   *   can answer "duplicate"), so for any other action it returns false without touching disk. The
+   *   action can change while a song plays (settings can be updated while listening).
+   * - An output folder that cannot be reached (drive unplugged, no permission): resolveOutputPath()
+   *   creates the folder first and throws. That must not escape the track-changed handler, so
+   *   "cannot check" counts as "not a duplicate" and the normal path decides, reporting any real
+   *   failure through its usual error row.
+   * - Remaining side effect: with 'skip', resolveOutputPath() still creates the output folder
+   *   itself (never a subfolder), which the recording would do anyway.
+   * - A date folder after midnight: the file was found in the folder of the day the song was
+   *   skipped. The lookup uses that moment (`_skippedDuplicateAt`), not the clock now, so a song
+   *   playing across midnight isn't taken for a new one.
+   */
+  private _isStillDuplicate(track: GsmtcTrack): boolean {
+    const settings = this._settings
+    if (!settings || settings.duplicateAction !== 'skip') return false
+    try {
+      return (
+        resolveOutputPath({
+          outputDir: settings.outputDir,
+          artist: track.artist,
+          title: track.title,
+          album: track.album,
+          recordedAt: this._skippedDuplicateAt || Date.now(),
+          folderTemplate: settings.folderTemplate,
+          format: settings.format,
+          duplicateAction: settings.duplicateAction,
+          reservedPaths: this._reservedOutputPaths
+        }) === null
+      )
+    } catch (err) {
+      log(`[Splitter] _isStillDuplicate: could not check "${track.title}": ${describeError(err)} — treating it as not a duplicate`)
+      return false
+    }
+  }
+
   private _startRecording(track: GsmtcTrack): void {
     if (!this._settings) return
     if (this._recorder.isRunning) {
@@ -462,25 +592,56 @@ export class TrackSplitter extends EventEmitter {
     }
     this._pendingMetadataUpdate = false
 
-    // Check for duplicate BEFORE starting
-    const outputPath = resolveOutputPath({
-      outputDir: this._settings.outputDir,
-      artist: track.artist,
-      title: track.title,
-      album: track.album,
-      recordedAt: Date.now(),
-      folderTemplate: this._settings.folderTemplate,
-      format: this._settings.format,
-      duplicateAction: this._settings.duplicateAction,
-      reservedPaths: this._reservedOutputPaths
-    })
-
-    if (outputPath === null) {
-      log(`[Splitter] _startRecording: SKIPPED duplicate — "${track.title}"`)
-      this.emit('recordingFinished', {
-        id: `${Date.now()}`,
+    // Check for duplicate BEFORE starting. The folder cannot always be reached (drive unplugged, no
+    // permission): that is reported as a failed song here instead of escaping into the caller, which
+    // is the track-changed handler and would drop the event with nothing shown to the user.
+    const recordedAt = Date.now()
+    let outputPath: string | null
+    try {
+      outputPath = resolveOutputPath({
+        outputDir: this._settings.outputDir,
         artist: track.artist,
         title: track.title,
+        album: track.album,
+        recordedAt,
+        folderTemplate: this._settings.folderTemplate,
+        format: this._settings.format,
+        duplicateAction: this._settings.duplicateAction,
+        reservedPaths: this._reservedOutputPaths
+      })
+    } catch (err) {
+      const reason = describeError(err)
+      log(`[Splitter] _startRecording: could not check the output folder for "${track.title}": ${reason}`)
+      this.emit('recordingFinished', {
+        id: nextEntryId(),
+        artist: track.artist,
+        title: track.title || 'Current song',
+        album: track.album,
+        filePath: '',
+        albumArtFile: track.albumArtFile,
+        albumArtMime: track.albumArtMime,
+        durationSec: 0,
+        status: 'error',
+        error: `Couldn't use the output folder: ${reason}`,
+        startedAt: recordedAt
+      } satisfies RecordingEntry)
+      return
+    }
+
+    if (outputPath === null) {
+      if (this._isSkippedDuplicate(track)) {
+        log(`[Splitter] _startRecording: duplicate "${track.title}" already reported — no second row`)
+        // Same song as before: keep the moment it was first looked up, so its folder stays the same.
+        this._skippedDuplicate = track
+        return
+      }
+      log(`[Splitter] _startRecording: SKIPPED duplicate — "${track.title}"`)
+      this._rememberSkipped(track, recordedAt)
+      this.emit('recordingFinished', {
+        id: nextEntryId(),
+        artist: track.artist,
+        title: track.title,
+        album: track.album,
         filePath: '',
         albumArtFile: track.albumArtFile,
         albumArtMime: track.albumArtMime,
@@ -540,30 +701,40 @@ export class TrackSplitter extends EventEmitter {
       // Recorder is already capturing — update track info without restarting.
       // Check for duplicate now that we know the real title.
       const settings = this._settings!
-      const outputPath = resolveOutputPath({
-        outputDir: settings.outputDir,
-        artist: track.artist,
-        title: track.title,
-        album: track.album,
-        recordedAt: this._recordingStartedAt || Date.now(),
-        folderTemplate: settings.folderTemplate,
-        format: settings.format,
-        duplicateAction: settings.duplicateAction,
-        reservedPaths: this._reservedOutputPaths
-      })
-      if (outputPath === null) {
+      let isDuplicate = false
+      try {
+        isDuplicate =
+          resolveOutputPath({
+            outputDir: settings.outputDir,
+            artist: track.artist,
+            title: track.title,
+            album: track.album,
+            recordedAt: this._recordingStartedAt || Date.now(),
+            folderTemplate: settings.folderTemplate,
+            format: settings.format,
+            duplicateAction: settings.duplicateAction,
+            reservedPaths: this._reservedOutputPaths
+          }) === null
+      } catch (err) {
+        // "Cannot check" must not escape the event handler and leave the capture unannounced. Keep
+        // recording: saving the song checks the folder again and reports a real failure as a row.
+        log(`[Splitter] trackMetadataUpdated: could not check "${track.title}": ${describeError(err)} — recording on`)
+      }
+      if (isDuplicate) {
         log(`[Splitter] trackMetadataUpdated: DUPLICATE — discarding in-progress recording for "${track.title}"`)
         // Duplicate — discard the in-progress recording.
         this._pendingMetadataUpdate = false
+        this._rememberSkipped(track, this._recordingStartedAt || Date.now())
         // The skipped row stands for the song that began capturing back then, not for the moment the
         // stop finishes: the log orders rows by song start, so a later time would put it below songs
         // that started after it. Read before the stop, which may clear the field.
         const songStartedAt = this._recordingStartedAt || Date.now()
         void this._stopRecording({ fastStop: true }).then(() => {
           this.emit('recordingFinished', {
-            id: `${Date.now()}`,
+            id: nextEntryId(),
             artist: track.artist,
             title: track.title,
+            album: track.album,
             filePath: '',
             albumArtFile: track.albumArtFile,
             albumArtMime: track.albumArtMime,
@@ -704,12 +875,13 @@ export class TrackSplitter extends EventEmitter {
         maxDurationSec: preciseDurationSec
       })
     } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err))
+      const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
       this.emit('error', e)
       this.emit('recordingFinished', {
-        id: `${Date.now()}`,
+        id: nextEntryId(),
         artist: track.artist,
         title: track.title,
+        album: track.album,
         filePath: '',
         albumArtFile: track.albumArtFile,
         albumArtMime: track.albumArtMime,
@@ -795,12 +967,13 @@ export class TrackSplitter extends EventEmitter {
 
       if (options?.finalizeInBackground) {
         void finalizeTask.catch((err) => {
-          const e = err instanceof Error ? err : new Error(String(err))
+          const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
           this.emit('error', e)
           this.emit('recordingFinished', {
-            id: `${Date.now()}`,
+            id: nextEntryId(),
             artist: track.artist,
             title: track.title,
+            album: track.album,
             filePath: '',
             albumArtFile: track.albumArtFile,
             albumArtMime: track.albumArtMime,
@@ -816,12 +989,15 @@ export class TrackSplitter extends EventEmitter {
       await finalizeTask
     } catch (err) {
       this._releasePowerSaveBlocker()
-      const e = err as Error
+      // Whatever was thrown becomes an Error, so the row always carries a message (a string or
+      // other non-Error rejection used to leave `error` undefined, shown as "no reason given").
+      const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
       this.emit('error', e)
       this.emit('recordingFinished', {
-        id: `${Date.now()}`,
+        id: nextEntryId(),
         artist: track?.artist ?? '',
         title: track?.title ?? '',
+        album: track?.album ?? '',
         filePath: '',
         albumArtFile: track?.albumArtFile,
         albumArtMime: track?.albumArtMime,
@@ -885,9 +1061,10 @@ export class TrackSplitter extends EventEmitter {
           ? `Dropped short partial on track change (< ${minSaveSeconds}s)`
           : `Dropped recording below minimum duration (< ${minSaveSeconds}s)`
         this.emit('recordingFinished', {
-          id: `${Date.now()}`,
+          id: nextEntryId(),
           artist: track.artist,
           title: track.title,
+          album: track.album,
           filePath: '',
           albumArtFile: track.albumArtFile,
           albumArtMime: track.albumArtMime,
@@ -917,10 +1094,17 @@ export class TrackSplitter extends EventEmitter {
       if (!outputPath) {
         log(`[Splitter] _finalize: DISCARD — resolveOutputPath returned null (duplicate) for "${track.title}"`)
         try { unlinkSync(tmpWav) } catch { /* ignore */ }
+        // A pause stopped this song and it is still the one playing: remember it, so resuming does
+        // not report the same duplicate again. When a different song has already taken over (a
+        // track change), there is nothing to remember.
+        if (this._active && !this._currentTrack && !this._recorder.isRunning && this._isSameSong(this._gsmtc.currentTrack, track)) {
+          this._rememberSkipped(track, startedAt || Date.now())
+        }
         this.emit('recordingFinished', {
-          id: `${Date.now()}`,
+          id: nextEntryId(),
           artist: track.artist,
           title: track.title,
+          album: track.album,
           filePath: '',
           albumArtFile: track.albumArtFile,
           albumArtMime: track.albumArtMime,
@@ -954,9 +1138,10 @@ export class TrackSplitter extends EventEmitter {
           logError(`[Splitter] _finalize: could not create folder for "${track.title}"`, dirErr)
           try { unlinkSync(tmpWav) } catch { /* ignore */ }
           this.emit('recordingFinished', {
-            id: `${Date.now()}`,
+            id: nextEntryId(),
             artist: track.artist,
             title: track.title,
+            album: track.album,
             filePath: '',
             albumArtFile: track.albumArtFile,
             albumArtMime: track.albumArtMime,
@@ -979,9 +1164,10 @@ export class TrackSplitter extends EventEmitter {
             LosslessSourceCache.register(mp3Path, tmpWav)
             await writeId3Tags(mp3Path, track)
             this.emit('recordingFinished', {
-              id: `${Date.now()}`,
+              id: nextEntryId(),
               artist: track.artist,
               title: track.title,
+              album: track.album,
               filePath: mp3Path,
               albumArtFile: track.albumArtFile,
               albumArtMime: track.albumArtMime,
@@ -994,15 +1180,16 @@ export class TrackSplitter extends EventEmitter {
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
             try { unlinkSync(mp3Path) } catch { /* ignore */ }
             this.emit('recordingFinished', {
-              id: `${Date.now()}`,
+              id: nextEntryId(),
               artist: track.artist,
               title: track.title,
+              album: track.album,
               filePath: '',
               albumArtFile: track.albumArtFile,
               albumArtMime: track.albumArtMime,
               durationSec,
               status: 'error',
-              error: encErr instanceof Error ? encErr.message : String(encErr),
+              error: describeError(encErr),
               startedAt
             } satisfies RecordingEntry)
           }
@@ -1021,9 +1208,10 @@ export class TrackSplitter extends EventEmitter {
             renameSync(tmpWav, outputPath)
           }
           this.emit('recordingFinished', {
-            id: `${Date.now()}`,
+            id: nextEntryId(),
             artist: track.artist,
             title: track.title,
+            album: track.album,
             filePath: outputPath,
             albumArtFile: track.albumArtFile,
             albumArtMime: track.albumArtMime,

@@ -19,6 +19,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes
 - **ID3 metadata & album art**: tags each file with artist, title, album, and cover art; files stay untagged if the source doesn't expose that metadata
 - **MP3 and WAV output**: configurable format and bitrate (128–320 kbps)
+- **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Session filter**: lock recording to a specific source or follow whichever app is active
 - **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
