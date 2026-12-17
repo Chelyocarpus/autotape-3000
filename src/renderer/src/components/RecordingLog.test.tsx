@@ -352,6 +352,20 @@ describe('RecordingLog accessibility', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Track 2 skipped: Song by Band. Too short')
   })
 
+  it('announces the track number the row shows when an older song is reported late', () => {
+    const later = entry({ id: 'b', title: 'Later', artist: 'Band', status: 'ok', filePath: 'C:\\b.mp3', startedAt: 2000 })
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[later]} onTrimEntry={vi.fn()} />)
+
+    const earlier = entry({ id: 'a', title: 'Earlier', artist: 'Band', status: 'ok', filePath: 'C:\\a.mp3', startedAt: 1000 })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[later, earlier]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    // Earlier started first, so its row says 01, and the announcement must say the same.
+    expect(screen.getByRole('status')).toHaveTextContent('Track 1 saved: Earlier by Band')
+  })
+
   it('does not announce entries that were already there on mount', () => {
     renderWithTooltip(<RecordingLog entries={[entry({ id: '1' })]} onTrimEntry={vi.fn()} />)
     expect(screen.getByRole('status')).toHaveTextContent('')

@@ -29,6 +29,10 @@ describe('orderByStart', () => {
     expect(ids(out)).toEqual(['a', 'neg', 'nan', 'inf', 'b'])
   })
 
+  it('sorts a missing start time after everything that arrived before it, and lets an earlier-starting later arrival go ahead', () => {
+    expect(ids(orderByStart([e('a', 1000), e('none', 0), e('b', 500)]))).toEqual(['b', 'a', 'none'])
+  })
+
   it('places a missing start time first when nothing has arrived before it', () => {
     expect(ids(orderByStart([e('none', 0), e('a', 1000)]))).toEqual(['none', 'a'])
   })

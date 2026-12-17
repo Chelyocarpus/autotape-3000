@@ -11,8 +11,10 @@ import type { RecordingEntry } from '../types'
  * Robustness / pitfalls guarded against:
  * - Missing start time: an entry whose `startedAt` is 0, negative, NaN or
  *   absent has no usable key. It takes the largest start time of the entries
- *   that arrived before it, so it keeps its arrival position instead of
- *   jumping to the bottom of the list or the top.
+ *   that arrived before it, so it sorts after every entry that arrived before
+ *   it, instead of jumping to the very top or bottom of the list. A later
+ *   arrival with an earlier start time can still sort ahead of it, because
+ *   that is the point of sorting by start.
  * - Ties and stability: equal keys fall back to arrival index, so the result
  *   is deterministic and does not depend on the engine's sort stability.
  * - Non-finite values (Infinity, NaN) are treated as missing, so they cannot
