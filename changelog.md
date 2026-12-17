@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The recordings list is now in song order** — A song that took a few seconds to save could appear above a later song that was skipped or failed right away. The list now puts the song that started last at the top, whatever order they finished in.
 - **A crashed recording is now reported** — If the recording helper (ffmpeg) quits by itself while a song is recording, the recordings list now shows an error saying that song was not saved. Before, nothing was said. The app keeps listening and records again from the next song change. The computer is also no longer kept awake after such a crash.
 
 ## [2.6.2] - 2026-12-16

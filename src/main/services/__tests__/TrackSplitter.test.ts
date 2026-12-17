@@ -483,7 +483,8 @@ describe('TrackSplitter', () => {
     await flush()
     expect(warm.isRunning).toBe(true) // promoted, still capturing
 
-    // The real metadata arrives and turns out to collide with an existing file.
+    // The real metadata arrives a few seconds later and turns out to collide with an existing file.
+    vi.setSystemTime(3_004_000)
     vi.mocked(resolveOutputPath).mockReturnValueOnce(null)
     const real = track({ title: 'Dup Song', artist: 'Dup Artist', isPlaying: true })
     gsmtc.emit('trackMetadataUpdated', real)
@@ -493,6 +494,8 @@ describe('TrackSplitter', () => {
     expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ title: 'Dup Song', status: 'skipped', durationSec: 0 })
+    // The row is dated by when the song began capturing, so the log sorts it before later songs.
+    expect(finished[0].startedAt).toBe(3_000_000)
     expect(finished[0].error).toMatch(/already exists/i)
   })
 

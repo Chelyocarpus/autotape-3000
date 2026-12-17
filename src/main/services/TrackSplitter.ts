@@ -555,6 +555,10 @@ export class TrackSplitter extends EventEmitter {
         log(`[Splitter] trackMetadataUpdated: DUPLICATE — discarding in-progress recording for "${track.title}"`)
         // Duplicate — discard the in-progress recording.
         this._pendingMetadataUpdate = false
+        // The skipped row stands for the song that began capturing back then, not for the moment the
+        // stop finishes: the log orders rows by song start, so a later time would put it below songs
+        // that started after it. Read before the stop, which may clear the field.
+        const songStartedAt = this._recordingStartedAt || Date.now()
         void this._stopRecording({ fastStop: true }).then(() => {
           this.emit('recordingFinished', {
             id: `${Date.now()}`,
@@ -566,7 +570,7 @@ export class TrackSplitter extends EventEmitter {
             durationSec: 0,
             status: 'skipped',
             error: TrackSplitter.DUPLICATE_SKIP_REASON,
-            startedAt: Date.now()
+            startedAt: songStartedAt
           } satisfies RecordingEntry)
           // The recording being waited on was just discarded, so there is no song left to wait for.
           if (this._active && this._stopAfterTrack) this._endSession()

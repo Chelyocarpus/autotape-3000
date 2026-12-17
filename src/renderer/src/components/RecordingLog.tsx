@@ -15,6 +15,7 @@ import { ScrollArea } from './ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
+import { orderByStart } from '@/lib/entryOrder'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
@@ -373,8 +374,18 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
   const [query, setQuery] = useState('')
   const viewportRef = useRef<HTMLDivElement>(null)
 
-  // The one focal moment this list earns: a track that just landed (always
-  // appended, so always the array's last id) gets a brief glow-and-settle
+  // `entries` is in the order the finished events arrived, which is not the order the songs
+  // started (an MP3 can still be encoding when a later song is reported as skipped). Sort by
+  // song start before numbering, filtering and displaying.
+  const byStart = useMemo(() => orderByStart(entries), [entries])
+
+  // Track numbers follow song-start order (oldest = 01) even though the list shows newest
+  // first, so a number identifies its track through searches. A song that finishes late and
+  // started earlier than songs already listed takes its place and shifts the later numbers up.
+  const trackNumbers = useMemo(() => new Map(byStart.map((e, i) => [e.id, i + 1])), [byStart])
+
+  // The one focal moment this list earns: a track that just landed (the array's last id, since
+  // `entries` keeps arrival order) gets a brief glow-and-settle
   // instead of appearing exactly like every other row. Tracked by id and
   // cleared after the animation window so it never replays on re-renders
   // (search, virtualizer re-measure, etc.) or on the initial data load.
@@ -391,11 +402,12 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
     lastEntryIdRef.current = lastId
     if (!isNewArrival || !last) return
 
-    setAnnouncement(describeArrival(last, entries.length))
+    // Announce the number the row shows (its place in song-start order), not the arrival count.
+    setAnnouncement(describeArrival(last, trackNumbers.get(last.id) ?? entries.length))
     setJustAddedId(lastId)
     const t = setTimeout(() => setJustAddedId(null), 600)
     return () => clearTimeout(t)
-  }, [entries])
+  }, [entries, trackNumbers])
 
   // "Physical List" reflow: when a search changes which rows are visible,
   // the virtualizer's remaining rows slide to their new position instead of
@@ -416,18 +428,14 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
     []
   )
 
-  // Track numbers follow recording order (oldest = 01) even though the list
-  // shows newest first, so a number keeps identifying its track through searches.
-  const trackNumbers = useMemo(() => new Map(entries.map((e, i) => [e.id, i + 1])), [entries])
-
   const visibleEntries = useMemo(() => {
-    const reversed = [...entries].reverse()
+    const newestFirst = [...byStart].reverse()
     const q = query.trim().toLowerCase()
-    if (!q) return reversed
-    return reversed.filter(
+    if (!q) return newestFirst
+    return newestFirst.filter(
       (entry) => entry.title.toLowerCase().includes(q) || entry.artist.toLowerCase().includes(q)
     )
-  }, [entries, query])
+  }, [byStart, query])
 
   // Robustness / pitfalls guarded against:
   // - Only animates on an actual query change (`queryChanged`), not on every
