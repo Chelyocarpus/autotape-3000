@@ -1,7 +1,7 @@
 import { execFile, spawnSync } from 'child_process'
 import { existsSync, realpathSync } from 'fs'
 import { app } from 'electron'
-import ffmpegInstaller from '@ffmpeg-installer/ffmpeg'
+import ffmpegStatic from 'ffmpeg-static'
 import { log, logError, logWarn } from './log'
 
 // In a packaged Electron app the binary lives inside app.asar which cannot be
@@ -18,7 +18,9 @@ function _resolveBundledPath(raw: string): string {
   }
 }
 
-const _bundledFfmpegPath: string = _resolveBundledPath(ffmpegInstaller.path)
+// ffmpeg-static exports null on a platform it ships no binary for. An empty path never exists,
+// so detection then falls through to the system PATH instead of throwing at import time.
+const _bundledFfmpegPath: string = ffmpegStatic ? _resolveBundledPath(ffmpegStatic) : ''
 
 /** Explicitly configured path from user settings. null means auto-detect. */
 let _overridePath: string | null = null

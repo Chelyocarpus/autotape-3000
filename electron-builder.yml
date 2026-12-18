@@ -15,7 +15,7 @@ files:
   # GsmtcHelper.exe ships via extraResources below; keep it out of the asar.
   - '!resources/gsmtc-helper/**'
 asarUnpack:
-  - node_modules/@ffmpeg-installer/**
+  - node_modules/ffmpeg-static/**
 extraResources:
   - from: scripts/
     to: scripts/

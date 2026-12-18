@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.1] - 2026-12-18
+
+### Changed
+
+- **The built-in ffmpeg is up to date** The app shipped an ffmpeg from 2018. It now ships version 6.1.1, which has eight years of audio and bug fixes. Recording works the same. If you set your own ffmpeg path in Settings, nothing changes for you.
+
+### Fixed
+
+- **Cameras no longer show up as audio devices** Newer ffmpeg versions list devices in a different layout. The device list now reads both layouts and shows only audio devices, so a webcam never appears as a recording source.
+
 ## [2.7.0] - 2026-12-17
 
 ### Added
