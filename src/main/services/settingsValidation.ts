@@ -1,10 +1,11 @@
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
-import type { DuplicateAction, MediaFormat, UserSettings } from '../../shared/types'
+import type { DuplicateAction, MediaFormat, MidSongStart, UserSettings } from '../../shared/types'
 import { logWarn } from './log'
 
 const FORMATS: readonly MediaFormat[] = ['mp3', 'wav']
 const DUPLICATE_ACTIONS: readonly DuplicateAction[] = ['skip', 'overwrite', 'increment']
+const MID_SONG_STARTS: readonly MidSongStart[] = ['ask', 'restart', 'wait', 'here']
 const MIN_BITRATE = 64
 const MAX_BITRATE = 320
 const MAX_MIN_SAVE_SECONDS = 3600
@@ -68,6 +69,7 @@ export function sanitizeSettings(
       ? Math.min(MAX_MIN_SAVE_SECONDS, Math.max(0, Math.floor(v)))
       : undefined
   )
+  field('midSongStart', (v) => MID_SONG_STARTS.find((m) => m === v))
   field('folderTemplate', (v) => (typeof v === 'string' && v.length <= MAX_TEMPLATE_LENGTH ? v : undefined))
   field('ffmpegPath', (v) => {
     const s = typeof v === 'string' ? v.trim() : undefined

@@ -42,6 +42,8 @@ function makeElectronApiMock(): Window['electronAPI'] {
 
     startRecording: () => Promise.resolve(),
     stopRecording: () => Promise.resolve('stopped' as const),
+    resolveMidSong: () => Promise.resolve('ok' as const),
+    onRecorderPhase: () => () => {},
     onRecordingEnded: () => () => {},
     onRecordingStarted: () => () => {},
     onRecordingFinished: () => () => {},
@@ -58,7 +60,8 @@ function makeElectronApiMock(): Window['electronAPI'] {
       sessionFilter: 'auto',
       minSaveSeconds: 0,
       folderTemplate: '',
-      ffmpegPath: ''
+      ffmpegPath: '',
+      midSongStart: 'ask'
     }),
     saveSettings: () => Promise.resolve(),
 

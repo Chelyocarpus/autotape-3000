@@ -388,3 +388,109 @@ describe('idle caption', () => {
     expect(hint?.className).toMatch(/min-h-\[3em\]/)
   })
 })
+
+
+describe('RecordButton: recording started mid-song', () => {
+  const prompt = { title: 'Long Song', artist: 'Band', positionMs: 90_000, canRestart: true }
+  const choosing = { phase: 'choosing' as const, prompt }
+
+  function renderChoosing(over: Partial<React.ComponentProps<typeof RecordButton>> = {}) {
+    const onChooseMidSong = vi.fn()
+    const onStop = vi.fn()
+    render(
+      <RecordButton
+        isRecording
+        phase={choosing}
+        elapsed={0}
+        trackCount={0}
+        onStart={vi.fn()}
+        onStop={onStop}
+        onChooseMidSong={onChooseMidSong}
+        {...over}
+      />
+    )
+    return { onChooseMidSong, onStop }
+  }
+
+  it('says how far into the song it is and offers the three choices', () => {
+    renderChoosing()
+    expect(screen.getByText('1:30 into this song')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Restart this song' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Wait for the next song' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record from here' })).toBeInTheDocument()
+  })
+
+  it('sends the matching answer for each button', () => {
+    const { onChooseMidSong } = renderChoosing()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart this song' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Wait for the next song' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Record from here' }))
+    expect(onChooseMidSong.mock.calls.map((c) => c[0])).toEqual(['restart', 'wait', 'here'])
+  })
+
+  it('leaves out "Restart this song" when the player cannot go back, and focuses the first choice left', () => {
+    renderChoosing({ phase: { phase: 'choosing', prompt: { ...prompt, canRestart: false } } })
+    expect(screen.queryByRole('button', { name: 'Restart this song' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Wait for the next song' })).toHaveFocus()
+  })
+
+  it('moves focus to the first choice when the prompt opens', () => {
+    renderChoosing()
+    expect(screen.getByRole('button', { name: 'Restart this song' })).toHaveFocus()
+  })
+
+  it('does not look like tape is rolling while nothing is being saved', () => {
+    const { container } = render(
+      <RecordButton isRecording phase={choosing} elapsed={7} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+    // No running counter, no "Recording" status, no halo, and the LED glow is off.
+    expect(screen.queryByText('Recording')).not.toBeInTheDocument()
+    expect(screen.queryByText('0:07')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-led="glow"]')).toHaveAttribute('opacity', '0')
+  })
+
+  it('still stops with one click while the prompt is up', () => {
+    const { onStop } = renderChoosing()
+    fireEvent.click(screen.getAllByRole('button', { name: /stop recording/i })[0])
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the restart in progress', () => {
+    render(
+      <RecordButton isRecording phase={{ phase: 'restarting' }} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Restarting song')
+    expect(screen.queryByRole('button', { name: 'Record from here' })).not.toBeInTheDocument()
+  })
+
+  it('shows the wait, with the reason a restart fell back to it', () => {
+    render(
+      <RecordButton
+        isRecording
+        phase={{ phase: 'waiting', note: "The player didn't go back to the start, so Autotape is waiting for the next song." }}
+        elapsed={0}
+        trackCount={0}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for next song')
+    expect(screen.getByText(/didn't go back to the start/)).toBeInTheDocument()
+  })
+
+  it('while no song is being saved, the button says it stops now, not "after this song"', () => {
+    render(
+      <RecordButton isRecording phase={choosing} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+    expect(screen.getByRole('button', { name: 'Stop recording now' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop recording after this song' })).not.toBeInTheDocument()
+  })
+
+  it('a phase left over from before cannot relabel an idle button', () => {
+    render(
+      <RecordButton isRecording={false} phase={choosing} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+    )
+    expect(screen.queryByText(/into this song/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /start recording/i })).toBeInTheDocument()
+  })
+})

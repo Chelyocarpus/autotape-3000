@@ -12,7 +12,8 @@ const baseSettings: UserSettings = {
   sessionFilter: 'auto',
   minSaveSeconds: 0,
   folderTemplate: '',
-  ffmpegPath: ''
+  ffmpegPath: '',
+  midSongStart: 'ask'
 }
 
 describe('useSettings', () => {
@@ -384,5 +385,73 @@ describe('useRecording start and stop', () => {
     })
     expect(result.current.isRecording).toBe(true)
     expect(result.current.stopPending).toBe(false)
+  })
+})
+
+
+describe('useRecording: recording started mid-song', () => {
+  const prompt = { title: 'Long Song', artist: 'Band', positionMs: 90_000, canRestart: true }
+
+  function capturePhase(): { push: (p: import('../types').RecorderPhase) => void } {
+    let cb: (p: import('../types').RecorderPhase) => void = () => {}
+    window.electronAPI.onRecorderPhase = (c) => { cb = c; return () => {} }
+    return { push: (p) => cb(p) }
+  }
+
+  it('follows the phase the main process pushes, and shows it only while recording', async () => {
+    const events = capturePhase()
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    act(() => events.push({ phase: 'choosing', prompt }))
+    // Not recording from this window's point of view yet: nothing to show.
+    expect(result.current.phase.phase).toBe('normal')
+
+    await act(async () => { await result.current.start() })
+    expect(result.current.phase).toEqual({ phase: 'choosing', prompt })
+  })
+
+  it('goes back to normal when recording is stopped', async () => {
+    const events = capturePhase()
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => { await result.current.start() })
+    act(() => events.push({ phase: 'waiting' }))
+    expect(result.current.phase.phase).toBe('waiting')
+    await act(async () => { await result.current.stop() })
+    expect(result.current.phase.phase).toBe('normal')
+    // A new recording does not inherit the old phase.
+    await act(async () => { await result.current.start() })
+    expect(result.current.phase.phase).toBe('normal')
+  })
+
+  it('goes back to normal when the main process ends the session by itself', async () => {
+    const events = capturePhase()
+    let ended = () => {}
+    window.electronAPI.onRecordingEnded = (cb) => { ended = cb; return () => {} }
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => { await result.current.start() })
+    act(() => events.push({ phase: 'choosing', prompt }))
+    act(() => ended())
+    expect(result.current.isRecording).toBe(false)
+    expect(result.current.phase.phase).toBe('normal')
+  })
+
+  it('sends one answer for a double click, and a rejected answer is reported and can be repeated', async () => {
+    let finish: (v: 'ok') => void = () => {}
+    window.electronAPI.resolveMidSong = vi.fn(() => new Promise<'ok' | 'stale'>((r) => { finish = r as (v: 'ok') => void }))
+    const onEntry = vi.fn()
+    const { result } = renderHook(() => useRecording(onEntry))
+    let first: Promise<void> = Promise.resolve()
+    await act(async () => {
+      first = result.current.chooseMidSong('restart')
+      await result.current.chooseMidSong('restart')
+    })
+    expect(window.electronAPI.resolveMidSong).toHaveBeenCalledTimes(1)
+    expect(window.electronAPI.resolveMidSong).toHaveBeenCalledWith('restart')
+    await act(async () => { finish('ok'); await first })
+
+    window.electronAPI.resolveMidSong = vi.fn().mockRejectedValueOnce(new Error('ipc down')).mockResolvedValueOnce('ok')
+    await act(async () => { await result.current.chooseMidSong('here') })
+    expect(onEntry).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', error: expect.stringContaining('ipc down') }))
+    await act(async () => { await result.current.chooseMidSong('here') })
+    expect(window.electronAPI.resolveMidSong).toHaveBeenCalledTimes(2)
   })
 })

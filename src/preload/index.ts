@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AudioDevice, GsmtcTrack, RecordingEntry, SourceSessionOption, UserSettings } from '../shared/types'
+import type {
+  AudioDevice,
+  GsmtcTrack,
+  MidSongChoice,
+  RecorderPhase,
+  RecordingEntry,
+  SourceSessionOption,
+  UserSettings
+} from '../shared/types'
 
 // The renderer imports `ElectronAPI` (inferred from `api` below) to type
 // `window.electronAPI` — see useIpc.ts — so this object's shape is the one
@@ -42,6 +50,17 @@ const api = {
   // or 'stopped' once recording is off.
   stopRecording: (options?: { afterTrack?: boolean }) =>
     ipcRenderer.invoke('recorder:stop', options) as Promise<'pending' | 'stopped'>,
+
+  // Answer the "recording started mid-song" prompt. 'stale' = the prompt was already gone.
+  resolveMidSong: (choice: MidSongChoice) =>
+    ipcRenderer.invoke('recorder:resolve-mid-song', choice) as Promise<'ok' | 'stale'>,
+
+  // The prompt / restart / wait state of the recorder.
+  onRecorderPhase: (cb: (phase: RecorderPhase) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, phase: RecorderPhase) => cb(phase)
+    ipcRenderer.on('recorder:phase', handler)
+    return (): void => void ipcRenderer.off('recorder:phase', handler)
+  },
 
   // Recording ended on its own (a "stop after this song" request finished).
   onRecordingEnded: (cb: () => void) => {

@@ -468,3 +468,45 @@ describe('RecordingLog track details card', () => {
     }
   })
 })
+
+
+describe('RecordingLog: songs that started late', () => {
+  it('marks a saved song that is missing its start, and says how much', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[entry({ id: '1', title: 'Late One', filePath: 'C:\\a.mp3', durationSec: 150, startedLateSec: 90 })]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    const mark = screen.getByTestId('started-late')
+    expect(mark).toHaveTextContent('Started late: the first 1:30 of this song is missing')
+    // The length is still shown next to it.
+    expect(screen.getByText('2:30')).toBeInTheDocument()
+  })
+
+  it('does not mark a song that has its whole start, or a row that was not saved', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[
+          entry({ id: '1', title: 'Whole', filePath: 'C:\\a.mp3', durationSec: 150 }),
+          entry({ id: '2', title: 'Skipped', status: 'skipped', startedLateSec: 90 })
+        ]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    expect(screen.queryByTestId('started-late')).not.toBeInTheDocument()
+  })
+
+  it('announces a late song as late when it lands in the list', () => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    const late = entry({ id: '1', title: 'Late One', artist: 'Band', filePath: 'C:\\a.mp3', durationSec: 150, startedLateSec: 65 })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[late]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Track 1 saved: Late One by Band. Started late: the first 1:05 is missing'
+    )
+  })
+})

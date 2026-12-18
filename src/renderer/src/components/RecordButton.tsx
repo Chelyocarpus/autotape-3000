@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Square, Play, Circle } from 'lucide-react'
 import { cn } from '../lib/utils'
+import { Button } from './ui/button'
+import type { MidSongChoice, RecorderPhase } from '../types'
 
 export type RecordStyle = 'vinyl' | 'cassette'
 
@@ -50,6 +52,10 @@ interface RecordButtonProps {
   isRecording: boolean
   /** A first click on Stop is waiting for the current song to end; the next click stops now. */
   stopPending?: boolean
+  /** The mid-song prompt, a restart or a wait. While one is up nothing is being saved yet. */
+  phase?: RecorderPhase
+  /** The user's answer to the mid-song prompt. */
+  onChooseMidSong?: (choice: MidSongChoice) => void
   elapsed: number
   trackCount: number
   /** What's playing now; the idle caption and the cassette's ready light follow it. */
@@ -436,10 +442,102 @@ function TapeCassette({
   )
 }
 
+/**
+ * What sits under the button while recording is armed but nothing is being saved: the question
+ * "this song is already X in — what now?", the restart in progress, or the wait for the next song.
+ *
+ * Robustness / pitfalls guarded against (read-only UI; the answer goes to the main process):
+ * - Offering a restart the player can't do: the button is left out when `canRestart` is false.
+ * - A double click sending two answers: the buttons are one-shot in effect (the main process
+ *   answers 'stale' to the second), and the hook ignores a click while one is in flight.
+ * - A keyboard user never reaching the question: it appears right after the record button in
+ *   reading order and the first choice takes focus when it opens.
+ * - A change that is not announced: the heading is a live region.
+ */
+function PhasePanel({
+  phase,
+  onChoose
+}: {
+  phase: RecorderPhase
+  onChoose?: (choice: MidSongChoice) => void
+}) {
+  const firstChoice = useRef<HTMLButtonElement>(null)
+  const choosing = phase.phase === 'choosing'
+  useEffect(() => {
+    if (choosing) firstChoice.current?.focus()
+  }, [choosing])
+
+  if (phase.phase === 'choosing' && phase.prompt) {
+    const { prompt } = phase
+    const canRestart = prompt.canRestart
+    return (
+      // -mt-3 takes back part of the stack's gap above, and the buttons are compact: the three choices
+      // plus their heading must fit under the button at the window's minimum height (600px), where
+      // this column clips (overflow-hidden) rather than scrolls.
+      <div className="-mt-3 flex flex-col items-stretch gap-1 w-full" role="group" aria-labelledby="mid-song-heading">
+        <p
+          id="mid-song-heading"
+          role="status"
+          className="text-xs font-semibold uppercase tracking-widest text-[var(--color-amber-400)]"
+        >
+          {formatCounter(prompt.positionMs / 1000)} into this song
+        </p>
+        {canRestart && (
+          <Button
+            ref={firstChoice}
+            size="sm"
+            className="w-full h-7"
+            onClick={() => onChoose?.('restart')}
+            title="Jump the player back to 0:00 and record the whole song"
+          >
+            Restart this song
+          </Button>
+        )}
+        <Button
+          ref={canRestart ? undefined : firstChoice}
+          size="sm"
+          variant="outline"
+          className="w-full h-7"
+          onClick={() => onChoose?.('wait')}
+          title="Don't save this song. Recording starts at the next one"
+        >
+          Wait for the next song
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="w-full h-7"
+          onClick={() => onChoose?.('here')}
+          title="Record the rest of this song. The file and its row are marked as started late"
+        >
+          Record from here
+        </Button>
+      </div>
+    )
+  }
+
+  const text = phase.phase === 'restarting' ? 'Restarting song' : 'Waiting for next song'
+  return (
+    <>
+      <p role="status" className="text-xs font-semibold uppercase tracking-widest text-[var(--color-amber-400)]">
+        {text}
+      </p>
+      <p className="mt-0.5 min-h-[3em] text-[11px] text-zinc-500 tracking-wide">
+        {phase.note ??
+          (phase.phase === 'restarting'
+            ? 'Checking that the player went back to the start'
+            : 'This song is not being saved. Recording starts at the next song')}
+      </p>
+    </>
+  )
+}
+
 export function RecordButton({
   recordStyle = 'cassette',
   isRecording,
   stopPending = false,
+  phase = { phase: 'normal' },
+  onChooseMidSong,
   elapsed,
   trackCount,
   track,
@@ -447,6 +545,10 @@ export function RecordButton({
   onStop,
 }: RecordButtonProps) {
   const isCassette = recordStyle === 'cassette'
+  // Armed: recording was started but this song is not being saved (a prompt, a restart or a wait is
+  // up). The button then stops it like any recording, but must not look like tape is rolling.
+  const armed = isRecording && phase.phase !== 'normal'
+  const live = isRecording && !armed
   // Only meaningful while recording; a stale flag can't relabel the idle button.
   const waiting = isRecording && stopPending
   // Pointer over the button, or keyboard focus on it: the caption then says what pressing does.
@@ -468,7 +570,7 @@ export function RecordButton({
               ? 'record-button-cassette w-40 min-w-40 aspect-112/72 rounded-xl'
               : 'record-button-disc w-28 h-28 rounded-full',
             'transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900',
-            isRecording
+            live
               ? 'focus-visible:ring-[var(--rec-500)] motion-reduce:shadow-[0_0_0_4px_color-mix(in_srgb,var(--rec-500)_35%,transparent)]'
               : cn(
                   'focus-visible:ring-[var(--color-amber-500)]',
@@ -486,11 +588,15 @@ export function RecordButton({
           onMouseLeave={() => setPointerOver(false)}
           onFocus={(e) => setKeyboardFocus(e.currentTarget.matches(':focus-visible'))}
           onBlur={() => setKeyboardFocus(false)}
-          aria-label={waiting ? 'Stop recording now' : isRecording ? 'Stop recording after this song' : 'Start recording'}
+          aria-label={
+            waiting || armed ? 'Stop recording now' : isRecording ? 'Stop recording after this song' : 'Start recording'
+          }
           title={
             waiting
               ? 'Click again to stop right away'
-              : isRecording
+              : armed
+                ? 'Click to stop. No song is being recorded yet'
+                : isRecording
                 ? 'Click to stop after this song. Click twice to stop right away'
                 : 'Click to start recording'
           }
@@ -498,7 +604,7 @@ export function RecordButton({
           {/* Recording pulse. Its own layer, animated with transform/opacity only (see
               record-halo in index.css); under reduced motion it's hidden and the button
               itself shows a static ring instead. */}
-          {isRecording && (
+          {live && (
             <span
               aria-hidden="true"
               className={cn(
@@ -509,7 +615,7 @@ export function RecordButton({
               )}
             />
           )}
-          {isCassette ? <TapeCassette isRecording={isRecording} elapsed={elapsed} ready={musicReady} /> : <VinylDisc isRecording={isRecording} />}
+          {isCassette ? <TapeCassette isRecording={live} elapsed={elapsed} ready={musicReady || armed} /> : <VinylDisc isRecording={live} />}
           {/* Icon floats over the center — stop when recording, start when idle.
               On the cassette it becomes a deck key set into the bottom trapezoid,
               clear of the reels; on the vinyl it sits on the center label (a play
@@ -557,7 +663,9 @@ export function RecordButton({
       {/* Elapsed / status. One height for both states (the cassette's counter block is the
           tallest, 58.5px), so starting or stopping a recording doesn't nudge what's below. */}
       <div className="min-h-[3.75rem] text-center">
-        {isRecording ? (
+        {armed ? (
+          <PhasePanel phase={phase} onChoose={onChooseMidSong} />
+        ) : isRecording ? (
           <>
             {isCassette ? (
               <TapeCounter seconds={elapsed} />
