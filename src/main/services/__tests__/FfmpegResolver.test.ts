@@ -167,26 +167,50 @@ describe('FfmpegResolver', () => {
     expect(spawnSyncMock).not.toHaveBeenCalled()
   })
 
-  it('with no bundled binary, returns an absolute stand-in path and never probes or runs it', async () => {
-    ffmpegStaticState.path = null
-    existsSyncMock.mockReturnValue(false)
-    spawnSyncMock.mockReturnValue({ error: new Error('where.exe: not found'), status: 1 })
-    stubExec(() => ({ err: 'not found' }))
-    const r = await load()
+  describe('with no bundled binary (ffmpeg-static exports null)', () => {
+    beforeEach(() => {
+      ffmpegStaticState.path = null
+      existsSyncMock.mockReturnValue(false)
+      spawnSyncMock.mockReturnValue({ error: new Error('where.exe: not found'), status: 1 })
+      stubExec(() => ({ err: 'not found' }))
+    })
 
-    const path = r.getFfmpegPath()
-    // spawn('') throws synchronously (ERR_INVALID_ARG_VALUE) and would skip every caller's async
-    // error handling, so the stand-in must be a real absolute path.
-    expect(path).not.toBe('')
-    expect(isAbsolute(path)).toBe(true)
-    expect(await r.resolveFfmpegPath()).toBe(path)
+    /** Every path any mocked check or process was handed, so a test can prove one was never touched. */
+    function touchedPaths(): unknown[] {
+      return [
+        ...existsSyncMock.mock.calls.map((c) => c[0]),
+        ...spawnSyncMock.mock.calls.map((c) => c[0]),
+        ...execFileMock.mock.calls.map((c) => c[0])
+      ]
+    }
 
-    // The stand-in is never checked or executed: a file planted at it must not be picked up.
-    const touched = [
-      ...existsSyncMock.mock.calls.map((c) => c[0]),
-      ...spawnSyncMock.mock.calls.map((c) => c[0]),
-      ...execFileMock.mock.calls.map((c) => c[0])
-    ]
-    expect(touched).not.toContain(path)
+    it('getFfmpegPath returns an absolute stand-in that cannot exist and is never probed or run', async () => {
+      const r = await load()
+
+      const path = r.getFfmpegPath()
+      // spawn('') throws synchronously (ERR_INVALID_ARG_VALUE) and would skip every caller's async
+      // error handling, so the stand-in must be a real absolute path.
+      expect(path).not.toBe('')
+      expect(isAbsolute(path)).toBe(true)
+      // Windows forbids these characters in a file name, so no executable can be planted there.
+      expect(path).toMatch(/[<>]/)
+      expect(touchedPaths()).not.toContain(path)
+    })
+
+    it('resolveFfmpegPath (async, run first so nothing is cached) never probes or runs the stand-in', async () => {
+      const r = await load()
+
+      // Called before getFfmpegPath on a fresh module: getFfmpegPath would otherwise run the
+      // synchronous detection and fill the cache, and this async path would never execute.
+      const path = await r.resolveFfmpegPath()
+
+      expect(path).not.toBe('')
+      expect(isAbsolute(path)).toBe(true)
+      expect(path).toMatch(/[<>]/)
+      expect(touchedPaths()).not.toContain(path)
+      // It did search the system PATH asynchronously, so the async branch really ran.
+      expect(execFileMock.mock.calls.some((c) => String(c[0]).includes('where'))).toBe(true)
+      expect(spawnSyncMock).not.toHaveBeenCalled()
+    })
   })
 })

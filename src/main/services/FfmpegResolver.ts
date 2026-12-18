@@ -31,14 +31,15 @@ const _bundledFfmpegPath: string | null = ffmpegStatic ? _resolveBundledPath(ffm
  * Robustness / pitfalls guarded against:
  * - An empty string: spawn('') and execFile('') throw synchronously (ERR_INVALID_ARG_VALUE), which
  *   would bypass the async 'error' handling every caller has for a missing binary.
- * - A planted executable: with no bundled binary the stand-in must not be somewhere a user or
- *   another program can drop a file (a temp folder). It sits inside the app's own install
- *   directory (process.resourcesPath), which is as trusted as the real binary would be, in a
- *   folder that is never created, so a spawn gives an async ENOENT. Detection never probes it
- *   (see _bundledFfmpegPath), so it is only ever returned, never checked or run on purpose.
+ * - A planted executable: with no bundled binary, the path returned here must never be one a
+ *   user or another program can put a file at. It contains `<` and `>`, characters Windows does not
+ *   allow in a file or folder name, so nothing can exist there (creating a folder with that name
+ *   fails with EINVAL) and a spawn gives the same async ENOENT as a deleted binary. This holds
+ *   wherever the app is installed, so it does not depend on who may write to that folder.
+ *   Detection also never probes it (see _bundledFfmpegPath); it is only ever returned.
  */
 const _fallbackFfmpegPath: string =
-  _bundledFfmpegPath ?? join(process.resourcesPath ?? dirname(process.execPath), '__ffmpeg-not-bundled__', 'ffmpeg.exe')
+  _bundledFfmpegPath ?? join(process.resourcesPath ?? dirname(process.execPath), '<ffmpeg-not-bundled>', 'ffmpeg.exe')
 
 /** Explicitly configured path from user settings. null means auto-detect. */
 let _overridePath: string | null = null
