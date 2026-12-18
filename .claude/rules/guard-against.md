@@ -1,0 +1,5 @@
+# Guard Against
+- Before writing any function that mutates external state, identify the concrete failure modes it's exposed to - boundary/edge-case wraparound, insufficient resources, stale or unverified preconditions, ownership/permission conflicts, state changing between a check and the act it justified - and guard against each one explicitly rather than relying on a single precondition check.
+- Where a dry-run or simulation mode exists, use it to validate feasibility and measure cost before committing the real action, then independently re-verify the actual result afterward instead of assuming it still matches the dry run - execution can be interrupted or state can change in between.
+- Document the pitfalls a function guards against directly above its definition (a "Robustness / pitfalls guarded against" list), so the reasoning survives future edits instead of living only in the conversation that produced it.
+- Bound any search or loop with an explicit, clamped maximum so a bad input can't cause runaway cost.
