@@ -464,7 +464,11 @@ function PhasePanel({
   const firstChoice = useRef<HTMLButtonElement>(null)
   const choosing = phase.phase === 'choosing'
   useEffect(() => {
-    if (choosing) firstChoice.current?.focus()
+    if (!choosing) return
+    // Take focus for the choices only when it is not somewhere else the user is working (a field,
+    // Settings): a prompt that arrives while they type must not redirect the typing.
+    const active = document.activeElement
+    if (!active || active === document.body || active.closest('.record-button-stack')) firstChoice.current?.focus()
   }, [choosing])
 
   if (phase.phase === 'choosing' && phase.prompt) {
@@ -545,6 +549,18 @@ export function RecordButton({
   onStop,
 }: RecordButtonProps) {
   const isCassette = recordStyle === 'cassette'
+  const mainButton = useRef<HTMLButtonElement>(null)
+  // Choosing removes the button that had focus (restart, wait and "from here" all replace the
+  // choices): put focus back on the record button instead of letting it fall to the page.
+  const wasChoosing = useRef(false)
+  useEffect(() => {
+    const choosing = phase.phase === 'choosing'
+    if (wasChoosing.current && !choosing) {
+      const active = document.activeElement
+      if (!active || active === document.body) mainButton.current?.focus()
+    }
+    wasChoosing.current = choosing
+  }, [phase.phase])
   // Armed: recording was started but this song is not being saved (a prompt, a restart or a wait is
   // up). The button then stops it like any recording, but must not look like tape is rolling.
   const armed = isRecording && phase.phase !== 'normal'
@@ -563,6 +579,7 @@ export function RecordButton({
       {/* Record button — vinyl disc or cassette, per the Settings choice */}
       <div className="flex items-center justify-center">
         <button
+          ref={mainButton}
           className={cn(
             'group relative cursor-pointer',
             isCassette

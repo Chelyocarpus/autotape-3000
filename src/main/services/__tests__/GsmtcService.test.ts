@@ -482,12 +482,21 @@ describe('GsmtcService commands to the helper', () => {
     await expect(pending).resolves.toBeNull()
   })
 
-  it('a reply after the timeout is ignored', async () => {
-    const pending = svc.snapshot(500)
-    const id = sent()[0].id
+  it('a reply after the timeout is ignored, and does not settle a later command', async () => {
+    const first = svc.snapshot(500)
+    const staleId = sent()[0].id
     await vi.advanceTimersByTimeAsync(600)
-    await pending
-    expect(() => latestLineHandler!(JSON.stringify({ reply: id, ok: true, reason: null, track: track() }))).not.toThrow()
+    await expect(first).resolves.toBeNull()
+
+    const second = svc.snapshot(5_000)
+    const secondId = sent()[1].id
+    let settled = false
+    void second.then(() => { settled = true })
+    latestLineHandler!(JSON.stringify({ reply: staleId, ok: true, reason: null, track: track({ positionMs: 111 }) }))
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    latestLineHandler!(JSON.stringify({ reply: secondId, ok: true, reason: null, track: track({ positionMs: 222 }) }))
+    await expect(second).resolves.toMatchObject({ positionMs: 222 })
   })
 
   it('seekToStart names the song it is meant for and asks for position 0', async () => {
@@ -503,7 +512,7 @@ describe('GsmtcService commands to the helper', () => {
     await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' })
   })
 
-  it('settles what is waiting when the helper exits, and does not touch a newer helper\'s commands', async () => {
+  it('settles what is waiting when the helper exits', async () => {
     const pending = svc.snapshot(5_000)
     proc.emit('exit')
     await expect(pending).resolves.toBeNull()
@@ -524,6 +533,7 @@ describe('GsmtcService commands to the helper', () => {
 
   it('does not let an error on the helper\'s stdin become an uncaught exception', () => {
     expect(proc.stdin.listenerCount('error')).toBeGreaterThan(0)
+    expect(() => proc.stdin.emit('error', new Error('EPIPE'))).not.toThrow()
   })
 
   it('refuses to queue more than eight commands', async () => {
@@ -567,6 +577,23 @@ describe('GsmtcService helper replaced by a source change', () => {
     svc.stop()
   })
 
+  it('ignores what a replaced helper still had buffered', () => {
+    const svc = new GsmtcService()
+    const changed = vi.fn()
+    svc.on('trackChanged', changed)
+    svc.start()
+    const oldLineHandler = latestLineHandler!
+    svc.setSourceFilter('Other.exe')
+    oldLineHandler(JSON.stringify(track({ title: 'From the old source', positionMs: 5_000 })))
+    expect(changed).not.toHaveBeenCalled()
+    expect(svc.currentTrack.title).not.toBe('From the old source')
+    expect(svc.estimatePositionMs()).toBeNull()
+    // The new helper's lines still count.
+    latestLineHandler!(JSON.stringify(track({ title: 'From the new source' })))
+    expect(svc.currentTrack.title).toBe('From the new source')
+    svc.stop()
+  })
+
   it('still restarts the current helper when it is the one that exits', async () => {
     const svc = new GsmtcService()
     svc.start()
@@ -574,7 +601,7 @@ describe('GsmtcService helper replaced by a source change', () => {
     const current = spawnMock.mock.results[1].value as FakeChildProcess
     current.emit('exit')
     await vi.advanceTimersByTimeAsync(120_000)
-    expect(spawnMock.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(spawnMock).toHaveBeenCalledTimes(3)
     svc.stop()
   })
 

@@ -382,7 +382,6 @@ export class TrackSplitter extends EventEmitter {
     this._setPhase({ phase: 'restarting' })
     const restartWindow = this._gsmtc.expectRestart(TrackSplitter.RESTART_VERIFY_MS + 3_000)
     try {
-      const seekAt = Date.now()
       const reply = await this._gsmtc.seekToStart(track)
       if (!alive()) return
       const refused = !reply.ok && reply.reason !== 'timeout'
@@ -391,7 +390,9 @@ export class TrackSplitter extends EventEmitter {
       let verified: GsmtcTrack | null = null
       let verifiedAt = 0
       let lastSeen: GsmtcTrack | null = null
-      const deadline = seekAt + TrackSplitter.RESTART_VERIFY_MS
+      // The window to see the player go back starts when the request has been answered (or given up
+      // on), not when it was sent: a slow answer must not use up the time meant for checking.
+      const deadline = Date.now() + TrackSplitter.RESTART_VERIFY_MS
       while (!refused && alive()) {
         const snap = await this._gsmtc.snapshot(500)
         if (!alive()) return
@@ -433,6 +434,11 @@ export class TrackSplitter extends EventEmitter {
       const songTrack = this._isSameSong(track, live) ? live : track
       this._startRecording(songTrack, { songStartedAt: verifiedAt - (verified.positionMs ?? 0) })
       this._gsmtc.fetchArtworkForCurrentTrack()
+    } catch (err) {
+      // Nothing here is expected to throw. If something does, the phase must not stay on
+      // "restarting" for good (which also makes a pause look like nothing): fall back to waiting.
+      logError('[Splitter] restart failed unexpectedly', err)
+      if (alive()) this._waitForNextSong(track, COULDNT_RESTART_NOTE)
     } finally {
       this._gsmtc.clearExpectedRestart(restartWindow)
     }

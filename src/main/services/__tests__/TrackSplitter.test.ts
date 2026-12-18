@@ -1514,8 +1514,8 @@ describe('TrackSplitter: recording started mid-song', () => {
     await begin()
     expect(splitter.phase).toMatchObject({ phase: 'choosing', prompt: { positionMs: 90_000, canRestart: true } })
     expect(started).toHaveLength(0)
-    // Armed and listening, but nothing is saving this song yet.
-    expect(FakeRecorder.instances.every((r) => !r.isRunning || r.startCalls.length > 0)).toBe(true)
+    // Armed and listening, but nothing is saving this song yet: only the warm recorder is capturing.
+    expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(1)
     expect(splitter.isStopPending).toBe(false)
   })
 
@@ -1833,6 +1833,48 @@ describe('TrackSplitter: recording started mid-song', () => {
       await flush()
       // The finishing flow clears only the window it opened.
       expect(gsmtc.clearExpectedRestart).toHaveBeenCalledWith(1)
+    })
+  })
+
+  describe('restart: timing and unexpected errors', () => {
+    it('a slow answer to the jump does not use up the time for checking that it happened', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      // The helper takes 2.5 s to answer. The first reading after that still shows the old position;
+      // the player is back at the start by the second.
+      gsmtc.seekToStart.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 2_500))
+        return { ok: true, reason: null, track: null }
+      })
+      gsmtc.snapshot
+        .mockResolvedValueOnce(track({ ...SONG, positionMs: 95_000, canSeek: true }))
+        .mockResolvedValue(track({ ...SONG, positionMs: 300, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      await vi.advanceTimersByTimeAsync(3_500)
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+    })
+
+    it('does not stay on "restarting" when something unexpected throws', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.seekToStart.mockRejectedValue(new Error('boom'))
+      splitter.resolveMidSong('restart')
+      await flush()
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("couldn't restart") })
+      expect(started).toHaveLength(0)
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
+    })
+  })
+
+  describe('stopping while a choice is open', () => {
+    it('the stop button ends the session at once, with nothing to wait for', async () => {
+      const { splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      expect(await splitter.stopAfterTrack()).toBe('stopped')
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(0)
+      expect(splitter.resolveMidSong('here')).toBe('stale')
     })
   })
 

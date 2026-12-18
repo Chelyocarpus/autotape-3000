@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Extra background helpers after changing the audio source** Switching the source in Settings could leave a second media helper running. Only one runs now.
 - **The record button said "after this song" while it was only waiting for you** It now says it stops right away.
+- **Keyboard focus is kept when you answer the question** The question no longer takes focus while you type elsewhere, and focus goes back to the record button once you answer.
 
 ## [2.7.1] - 2026-12-18
 

@@ -365,6 +365,9 @@ export class GsmtcService extends EventEmitter {
     const rl = createInterface({ input: proc.stdout!, crlfDelay: Infinity })
     this._readline = rl
     rl.on('line', (raw) => {
+      // A helper that was replaced (source filter change) can still have output buffered: that is
+      // not about the player the app is following now.
+      if (this._process !== proc) return
       const line = raw.trim()
       if (!line) return
       try {

@@ -439,6 +439,33 @@ describe('RecordButton: recording started mid-song', () => {
     expect(screen.getByRole('button', { name: 'Restart this song' })).toHaveFocus()
   })
 
+  it('does not take focus from a field the user is typing in when the prompt arrives', () => {
+    const props = { isRecording: true, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { rerender } = render(
+      <div>
+        <input aria-label="search" />
+        <RecordButton {...props} phase={{ phase: 'normal' }} />
+      </div>
+    )
+    const field = screen.getByLabelText('search')
+    field.focus()
+    rerender(
+      <div>
+        <input aria-label="search" />
+        <RecordButton {...props} phase={choosing} />
+      </div>
+    )
+    expect(field).toHaveFocus()
+  })
+
+  it('puts focus back on the record button when a choice removes the button that had it', () => {
+    const props = { isRecording: true, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { rerender } = render(<RecordButton {...props} phase={choosing} />)
+    expect(screen.getByRole('button', { name: 'Restart this song' })).toHaveFocus()
+    rerender(<RecordButton {...props} phase={{ phase: 'restarting' }} />)
+    expect(screen.getByRole('button', { name: 'Stop recording now' })).toHaveFocus()
+  })
+
   it('does not look like tape is rolling while nothing is being saved', () => {
     const { container } = render(
       <RecordButton isRecording phase={choosing} elapsed={7} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />

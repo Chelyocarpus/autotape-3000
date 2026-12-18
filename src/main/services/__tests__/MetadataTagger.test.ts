@@ -65,4 +65,31 @@ describe('writeId3Tags', () => {
     const [tags] = nodeId3WriteMock.mock.calls[0]
     expect(tags.image).toBeUndefined()
   })
+  describe('"started late" comment', () => {
+    it('says how much of the song is missing', async () => {
+      await writeId3Tags('C:\\Music\\song.mp3', track(), { startedLateSec: 90 })
+      const [tags] = nodeId3WriteMock.mock.calls[0]
+      expect(tags.comment).toEqual({ language: 'eng', text: 'Started late: the first 1:30 of this song is missing.' })
+    })
+
+    it('pads the seconds', async () => {
+      await writeId3Tags('C:\\Music\\song.mp3', track(), { startedLateSec: 65 })
+      expect(nodeId3WriteMock.mock.calls[0][0].comment.text).toContain('the first 1:05 ')
+    })
+
+    it.each([[0], [-5], [NaN], [Infinity], [undefined]])('writes no comment for %s', async (value) => {
+      await writeId3Tags('C:\\Music\\song.mp3', track(), { startedLateSec: value as number | undefined })
+      expect(nodeId3WriteMock.mock.calls[0][0].comment).toBeUndefined()
+    })
+
+    it('writes no comment when no options are given', async () => {
+      await writeId3Tags('C:\\Music\\song.mp3', track())
+      expect(nodeId3WriteMock.mock.calls[0][0].comment).toBeUndefined()
+    })
+
+    it('does not put the song title or artist in the comment', async () => {
+      await writeId3Tags('C:\\Music\\song.mp3', track({ title: 'EVIL<title>', artist: 'EVIL artist' }), { startedLateSec: 30 })
+      expect(nodeId3WriteMock.mock.calls[0][0].comment.text).not.toMatch(/EVIL/)
+    })
+  })
 })
