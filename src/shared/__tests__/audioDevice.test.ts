@@ -56,6 +56,41 @@ describe('parseDshowAudioNames', () => {
     ])
   })
 
+  // ffmpeg 5+ (the bundled 6.1.1) prints no headings; each device is tagged with its type instead.
+  it('keeps only audio devices when ffmpeg tags each line instead of printing headings', () => {
+    const tagged = [
+      '[dshow @ 0000] "OBS Virtual Camera" (video)',
+      '[dshow @ 0000]   Alternative name "@device_sw_{860BB310}\\{A3FCE0F5}"',
+      '[dshow @ 0000] "Mikrofon (Superlux E205U)" (audio)',
+      '[dshow @ 0000]   Alternative name "@device_cm_{33D9A762}\\wave_{DC7193C0}"',
+      '[dshow @ 0000] "Capture Card" (audio, video)',
+      '[dshow @ 0000] "Mystery" (none)',
+      '[dshow @ 0000] "CABLE Output (VB-Audio Virtual Cable)" (audio)',
+      '[dshow @ 0000] "CABLE Output (VB-Audio Virtual Cable)" (audio)',
+      'dummy: Immediate exit requested'
+    ].join('\n')
+    expect(parseDshowAudioNames(tagged)).toEqual([
+      'Mikrofon (Superlux E205U)',
+      'Capture Card',
+      'CABLE Output (VB-Audio Virtual Cable)'
+    ])
+  })
+
+  it('lets a (video) tag win over the audio heading when both appear', () => {
+    const both = [
+      '[dshow @ 0000] DirectShow audio devices',
+      '[dshow @ 0000]  "Mic" (audio)',
+      '[dshow @ 0000]  "Cam" (video)',
+      '[dshow @ 0000]  "Plain Mic"'
+    ].join('\n')
+    expect(parseDshowAudioNames(both)).toEqual(['Mic', 'Plain Mic'])
+  })
+
+  it('handles Windows line endings on the tagged layout', () => {
+    const tagged = '[dshow @ 0] "Cam" (video)\r\n[dshow @ 0] "Mic" (audio)\r\n'
+    expect(parseDshowAudioNames(tagged)).toEqual(['Mic'])
+  })
+
   it('returns an empty list for output with no devices', () => {
     expect(parseDshowAudioNames('ffmpeg version x\nI/O error')).toEqual([])
   })

@@ -9,7 +9,7 @@ out/
 electron.vite.config.*.mjs
 !electron.vite.config.mjs
 
-# Bundled ffmpeg binary (large binary; fetched by @ffmpeg-installer at install time)
+# Bundled ffmpeg binary (large binary; downloaded by ffmpeg-static at install time)
 resources/ffmpeg/
 
 # Compiled GSMTC helper (built by `pnpm run build:gsmtc-helper`)
@@ -38,8 +38,15 @@ Thumbs.db
 
 # electron-builder update config (generated)
 dev-app-update.yml
-/.github
-/.claude
+/.github/*
+!/.github/workflows/
+!/.github/dependabot.yml
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/
+!/.claude/rules/
+!/.claude/agents/
+!/.claude/skills/
 /.impeccable
 DESIGN.md
 PRODUCT.md

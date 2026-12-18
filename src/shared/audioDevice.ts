@@ -37,9 +37,13 @@ export function pickAutoDevice<T extends { name: string }>(devices: readonly T[]
  * `ffmpeg -f dshow -list_devices true -i dummy`, in listed order, without duplicates.
  *
  * Robustness / pitfalls guarded against:
- * - Video devices: only text from the "DirectShow audio devices" heading onward is scanned, so a
- *   camera is never offered as an audio source. (Older ffmpeg builds that print no heading are
- *   scanned whole.)
+ * - Video devices: ffmpeg prints devices in one of two layouts and both are handled, so a camera
+ *   is never offered as an audio source. Older builds (≤ 4.x) group them under a "DirectShow
+ *   audio devices" heading, so only text from that heading onward is scanned. Newer builds (5.x+,
+ *   including the bundled one) print no headings and instead tag every line with its type, e.g.
+ *   `"Name" (audio)` or `"Name" (video)`; only lines whose tag includes `audio` are kept.
+ *   Without the tag handling, a camera would be listed as a capture device on the newer layout.
+ * - Output with neither a heading nor a tag is scanned whole, as before.
  * - Alternative-name lines (`Alternative name "@device_cm_…"`) and the `dummy` placeholder are
  *   skipped, as are blank names.
  */
@@ -47,14 +51,18 @@ export function parseDshowAudioNames(output: string): string[] {
   const headingIdx = output.indexOf('DirectShow audio devices')
   const section = headingIdx >= 0 ? output.slice(headingIdx) : output
 
-  // [dshow @ addr]  "Device Name" — alternative-name lines have text before the first quote, so
-  // the whitespace-then-quote anchor doesn't match them.
-  const lineRe = /\[dshow[^\]]*\]\s+"([^"]+)"/g
+  // [dshow @ addr]  "Device Name" (audio) — alternative-name lines have text before the first
+  // quote, so the whitespace-then-quote anchor doesn't match them. The trailing (type) is optional.
+  const lineRe = /\[dshow[^\]]*\]\s+"([^"]+)"(?:[ \t]+\(([^)\r\n]*)\))?/g
   const names: string[] = []
   let m: RegExpExecArray | null
   while ((m = lineRe.exec(section)) !== null) {
     const name = m[1].trim()
     if (!name || name === 'dummy' || name.startsWith('@device_')) continue
+    // A type tag always wins over the heading: a line tagged "(video)" is never an audio device,
+    // even if it appears after the audio heading. Untagged lines (the old layout) are kept.
+    const type = m[2]
+    if (type !== undefined && !/\baudio\b/i.test(type)) continue
     if (!names.includes(name)) names.push(name)
   }
   return names

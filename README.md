@@ -158,6 +158,6 @@ pnpm build:win    # build + package Windows installer → dist/
 - [React](https://react.dev/) 19 + [TypeScript](https://www.typescriptlang.org/)
 - [Radix UI](https://www.radix-ui.com/) + [Tailwind CSS](https://tailwindcss.com/) v4
 - [node-id3](https://github.com/Zazama/node-id3): ID3 metadata tagging
-- [@ffmpeg-installer/ffmpeg](https://www.npmjs.com/package/@ffmpeg-installer/ffmpeg): bundled ffmpeg binary
+- [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static): bundled ffmpeg binary (ffmpeg 6.1.1, GPL build)
 - .NET 9 + WinRT: event-driven GSMTC integration
 - PowerShell: one-shot GSMTC metadata and album art extraction
