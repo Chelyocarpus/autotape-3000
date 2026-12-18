@@ -1,7 +1,6 @@
 import { execFile, spawnSync } from 'child_process'
 import { existsSync, realpathSync } from 'fs'
-import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { app } from 'electron'
 import ffmpegStatic from 'ffmpeg-static'
 import { log, logError, logWarn } from './log'
@@ -21,17 +20,25 @@ function _resolveBundledPath(raw: string): string {
 }
 
 // ffmpeg-static exports null on a platform it ships no binary for (it covers Windows x64 and ia32
-// only, so an arm64 build gets null).
-//
-// Robustness / pitfalls guarded against:
-// - Throwing at import time: detection falls through to the system PATH instead.
-// - An empty-string stand-in: spawn('') and execFile('') throw synchronously
-//   (ERR_INVALID_ARG_VALUE), which would bypass the async 'error' handling every caller has for a
-//   missing binary. A well-formed absolute path that does not exist fails the same way a deleted
-//   binary does (existsSync is false, a spawn gives an async ENOENT).
-const _bundledFfmpegPath: string = ffmpegStatic
-  ? _resolveBundledPath(ffmpegStatic)
-  : join(tmpdir(), 'autotape-ffmpeg-not-bundled', 'ffmpeg.exe')
+// only, so an arm64 build gets null). null is kept as null: it means "there is no bundled binary",
+// and detection skips the bundled candidate instead of probing or running anything for it.
+const _bundledFfmpegPath: string | null = ffmpegStatic ? _resolveBundledPath(ffmpegStatic) : null
+
+/**
+ * What to hand back when no working ffmpeg exists at all (callers need a string to spawn).
+ * The bundled path when there is one, so a deleted or broken bundled binary fails exactly as before.
+ *
+ * Robustness / pitfalls guarded against:
+ * - An empty string: spawn('') and execFile('') throw synchronously (ERR_INVALID_ARG_VALUE), which
+ *   would bypass the async 'error' handling every caller has for a missing binary.
+ * - A planted executable: with no bundled binary the stand-in must not be somewhere a user or
+ *   another program can drop a file (a temp folder). It sits inside the app's own install
+ *   directory (process.resourcesPath), which is as trusted as the real binary would be, in a
+ *   folder that is never created, so a spawn gives an async ENOENT. Detection never probes it
+ *   (see _bundledFfmpegPath), so it is only ever returned, never checked or run on purpose.
+ */
+const _fallbackFfmpegPath: string =
+  _bundledFfmpegPath ?? join(process.resourcesPath ?? dirname(process.execPath), '__ffmpeg-not-bundled__', 'ffmpeg.exe')
 
 /** Explicitly configured path from user settings. null means auto-detect. */
 let _overridePath: string | null = null
@@ -79,7 +86,7 @@ export function setFfmpegOverride(path: string | null): void {
 export function getFfmpegPath(): string {
   if (_overridePath) return _overridePath
   if (_detectedPath !== null) return _detectedPath
-  if (existsSync(_bundledFfmpegPath)) {
+  if (_bundledFfmpegPath && existsSync(_bundledFfmpegPath)) {
     void resolveFfmpegPath()
     return _bundledFfmpegPath
   }
@@ -109,7 +116,7 @@ export function resolveFfmpegPath(): Promise<string> {
   const run: Promise<string> = _runDetectionAsync()
     .catch((err: unknown) => {
       logError('[FfmpegResolver] detection failed unexpectedly', err)
-      return _bundledFfmpegPath
+      return _fallbackFfmpegPath
     })
     .then((found) => {
       if (generation !== _generation) return _overridePath ?? found // stale: don't cache
@@ -187,7 +194,7 @@ async function _probeExecutableAsync(exePath: string): Promise<boolean> {
 }
 
 async function _runDetectionAsync(): Promise<string> {
-  if (await _probeExecutableAsync(_bundledFfmpegPath)) {
+  if (_bundledFfmpegPath && (await _probeExecutableAsync(_bundledFfmpegPath))) {
     log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
     return _bundledFfmpegPath
   }
@@ -204,12 +211,12 @@ async function _runDetectionAsync(): Promise<string> {
   }
 
   logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
-  return _bundledFfmpegPath
+  return _fallbackFfmpegPath
 }
 
 /** Synchronous detection — only used when the bundled file does not exist (see getFfmpegPath). */
 function _runDetection(): string {
-  if (_probeExecutable(_bundledFfmpegPath)) {
+  if (_bundledFfmpegPath && _probeExecutable(_bundledFfmpegPath)) {
     log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
     return _bundledFfmpegPath
   }
@@ -232,5 +239,5 @@ function _runDetection(): string {
   }
 
   logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
-  return _bundledFfmpegPath
+  return _fallbackFfmpegPath
 }

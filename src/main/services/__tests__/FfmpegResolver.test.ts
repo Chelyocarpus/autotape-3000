@@ -167,17 +167,26 @@ describe('FfmpegResolver', () => {
     expect(spawnSyncMock).not.toHaveBeenCalled()
   })
 
-  it('never returns an empty path when ffmpeg-static has no binary for this platform', async () => {
+  it('with no bundled binary, returns an absolute stand-in path and never probes or runs it', async () => {
     ffmpegStaticState.path = null
     existsSyncMock.mockReturnValue(false)
     spawnSyncMock.mockReturnValue({ error: new Error('where.exe: not found'), status: 1 })
+    stubExec(() => ({ err: 'not found' }))
     const r = await load()
 
     const path = r.getFfmpegPath()
     // spawn('') throws synchronously (ERR_INVALID_ARG_VALUE) and would skip every caller's async
-    // error handling; an absolute path that does not exist fails the way a deleted binary does.
+    // error handling, so the stand-in must be a real absolute path.
     expect(path).not.toBe('')
     expect(isAbsolute(path)).toBe(true)
-    expect(existsSyncMock(path)).toBe(false)
+    expect(await r.resolveFfmpegPath()).toBe(path)
+
+    // The stand-in is never checked or executed: a file planted at it must not be picked up.
+    const touched = [
+      ...existsSyncMock.mock.calls.map((c) => c[0]),
+      ...spawnSyncMock.mock.calls.map((c) => c[0]),
+      ...execFileMock.mock.calls.map((c) => c[0])
+    ]
+    expect(touched).not.toContain(path)
   })
 })
