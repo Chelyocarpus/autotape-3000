@@ -1,5 +1,7 @@
 import { execFile, spawnSync } from 'child_process'
 import { existsSync, realpathSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { app } from 'electron'
 import ffmpegStatic from 'ffmpeg-static'
 import { log, logError, logWarn } from './log'
@@ -18,9 +20,18 @@ function _resolveBundledPath(raw: string): string {
   }
 }
 
-// ffmpeg-static exports null on a platform it ships no binary for. An empty path never exists,
-// so detection then falls through to the system PATH instead of throwing at import time.
-const _bundledFfmpegPath: string = ffmpegStatic ? _resolveBundledPath(ffmpegStatic) : ''
+// ffmpeg-static exports null on a platform it ships no binary for (it covers Windows x64 and ia32
+// only, so an arm64 build gets null).
+//
+// Robustness / pitfalls guarded against:
+// - Throwing at import time: detection falls through to the system PATH instead.
+// - An empty-string stand-in: spawn('') and execFile('') throw synchronously
+//   (ERR_INVALID_ARG_VALUE), which would bypass the async 'error' handling every caller has for a
+//   missing binary. A well-formed absolute path that does not exist fails the same way a deleted
+//   binary does (existsSync is false, a spawn gives an async ENOENT).
+const _bundledFfmpegPath: string = ffmpegStatic
+  ? _resolveBundledPath(ffmpegStatic)
+  : join(tmpdir(), 'autotape-ffmpeg-not-bundled', 'ffmpeg.exe')
 
 /** Explicitly configured path from user settings. null means auto-detect. */
 let _overridePath: string | null = null

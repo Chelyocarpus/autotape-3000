@@ -59,10 +59,10 @@ export function parseDshowAudioNames(output: string): string[] {
   while ((m = lineRe.exec(section)) !== null) {
     const name = m[1].trim()
     if (!name || name === 'dummy' || name.startsWith('@device_')) continue
-    // A type tag is only trusted to filter on the layout without headings; under the heading the
-    // section already says "audio", and "(audio)" there would be redundant but harmless.
+    // A type tag always wins over the heading: a line tagged "(video)" is never an audio device,
+    // even if it appears after the audio heading. Untagged lines (the old layout) are kept.
     const type = m[2]
-    if (type !== undefined && headingIdx < 0 && !/\baudio\b/i.test(type)) continue
+    if (type !== undefined && !/\baudio\b/i.test(type)) continue
     if (!names.includes(name)) names.push(name)
   }
   return names

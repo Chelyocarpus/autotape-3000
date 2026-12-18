@@ -76,6 +76,16 @@ describe('parseDshowAudioNames', () => {
     ])
   })
 
+  it('lets a (video) tag win over the audio heading when both appear', () => {
+    const both = [
+      '[dshow @ 0000] DirectShow audio devices',
+      '[dshow @ 0000]  "Mic" (audio)',
+      '[dshow @ 0000]  "Cam" (video)',
+      '[dshow @ 0000]  "Plain Mic"'
+    ].join('\n')
+    expect(parseDshowAudioNames(both)).toEqual(['Mic', 'Plain Mic'])
+  })
+
   it('handles Windows line endings on the tagged layout', () => {
     const tagged = '[dshow @ 0] "Cam" (video)\r\n[dshow @ 0] "Mic" (audio)\r\n'
     expect(parseDshowAudioNames(tagged)).toEqual(['Mic'])

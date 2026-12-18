@@ -1,3 +1,4 @@
+import { isAbsolute } from 'path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const BUNDLED = 'C:\\bundled\\ffmpeg.exe'
@@ -20,7 +21,13 @@ vi.mock('fs', () => {
   return { ...api, default: api }
 })
 vi.mock('electron', () => ({ app: { isPackaged: false } }))
-vi.mock('ffmpeg-static', () => ({ default: 'C:\\bundled\\ffmpeg.exe' }))
+// The export is mutable so a test can simulate ffmpeg-static returning null (no binary for this platform).
+const ffmpegStaticState = vi.hoisted(() => ({ path: 'C:\\bundled\\ffmpeg.exe' as string | null }))
+vi.mock('ffmpeg-static', () => ({
+  get default() {
+    return ffmpegStaticState.path
+  }
+}))
 vi.mock('../log', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn(), logDebug: vi.fn() }))
 
 type ExecCb = (err: Error | null, stdout: string, stderr: string) => void
@@ -44,6 +51,7 @@ describe('FfmpegResolver', () => {
     execFileMock.mockReset()
     existsSyncMock.mockReset()
     existsSyncMock.mockReturnValue(true)
+    ffmpegStaticState.path = BUNDLED
   })
 
   it('getFfmpegPath never blocks on a process when the bundled binary exists', async () => {
@@ -157,5 +165,19 @@ describe('FfmpegResolver', () => {
     spawnSyncMock.mockClear()
     expect(r.getFfmpegPath()).toBe(SYSTEM)
     expect(spawnSyncMock).not.toHaveBeenCalled()
+  })
+
+  it('never returns an empty path when ffmpeg-static has no binary for this platform', async () => {
+    ffmpegStaticState.path = null
+    existsSyncMock.mockReturnValue(false)
+    spawnSyncMock.mockReturnValue({ error: new Error('where.exe: not found'), status: 1 })
+    const r = await load()
+
+    const path = r.getFfmpegPath()
+    // spawn('') throws synchronously (ERR_INVALID_ARG_VALUE) and would skip every caller's async
+    // error handling; an absolute path that does not exist fails the way a deleted binary does.
+    expect(path).not.toBe('')
+    expect(isAbsolute(path)).toBe(true)
+    expect(existsSyncMock(path)).toBe(false)
   })
 })
