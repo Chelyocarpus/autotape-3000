@@ -179,13 +179,40 @@ function Get-TrackFromSession {
             $meta = Get-ImageMeta -Bytes $bytes
 
             # ContentType is also inaccessible on the raw COM object; detect from bytes only.
-            # Use GUID for unique filename (GetRandomFileName() includes its own extension, causing doubles)
-            $guid = [guid]::NewGuid().ToString().Substring(0, 8)
+            # Name the file after its content, so the same picture is one file however often it is
+            # read (every track change and every Settings -List reads every session). A random name
+            # wrote a new file per read and nothing deleted them. The app sweeps stale ones
+            # (src/main/services/ArtworkTempCleanup.ts); keep the name pattern in step with it.
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $hash = ([System.BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').Substring(0, 16).ToLowerInvariant()
+            } finally {
+                $sha.Dispose()
+            }
             $tempFile = [System.IO.Path]::Combine(
                 [System.IO.Path]::GetTempPath(),
-                "autotape_art_$guid.$($meta.ext)"
+                "autotape_art_$hash.$($meta.ext)"
             )
-            [System.IO.File]::WriteAllBytes($tempFile, $bytes)
+
+            $existing = Get-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
+            if ($null -ne $existing -and $existing.Length -eq $bytes.Length) {
+                # Already there: reuse it and mark it fresh so the sweep keeps it while it is in use.
+                try { $existing.LastWriteTime = [DateTime]::Now } catch { }
+            } else {
+                # Write beside it, then move into place, so a second run never reads a half-written image.
+                $partial = "$tempFile.$([guid]::NewGuid().ToString('N').Substring(0, 8)).part"
+                try {
+                    [System.IO.File]::WriteAllBytes($partial, $bytes)
+                    Move-Item -LiteralPath $partial -Destination $tempFile -Force -ErrorAction Stop
+                } catch {
+                    # Lost a race with another run writing the same picture: its file is just as good.
+                    try { [System.IO.File]::Delete($partial) } catch { }
+                    $landed = Get-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
+                    if ($null -eq $landed -or $landed.Length -ne $bytes.Length) {
+                        return @{ file = ""; mime = "" }
+                    }
+                }
+            }
 
             return @{ file = $tempFile; mime = $meta.mime }
         } catch {

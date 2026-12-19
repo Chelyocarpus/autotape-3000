@@ -14,6 +14,7 @@ import { AudioRecorder } from './services/AudioRecorder'
 import { retrimFile } from './services/AudioEncoder'
 import { AUDIO_FORMATS } from '../shared/audioFormats'
 import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
+import { startArtworkTempCleanup } from './services/ArtworkTempCleanup'
 import { listAudioDevices } from './services/AudioDevices'
 import { loadSettings, saveSettings } from './services/SettingsStore'
 import { setFfmpegOverride, redetectFfmpegPath, resolveFfmpegPath } from './services/FfmpegResolver'
@@ -777,6 +778,7 @@ function registerIpcHandlers(): void {
 // ─── App lifecycle ─────────────────────────────────────────────────────────
 app.whenReady().then(() => {
   sweepOrphanedLosslessSources()
+  startArtworkTempCleanup()
   electronApp.setAppUserModelId('com.autotape3000.app')
   registerArtProtocol()
 
