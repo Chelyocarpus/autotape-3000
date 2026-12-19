@@ -90,6 +90,7 @@ export function sanitizeSettings(
   )
   field('midSongStart', (v) => MID_SONG_STARTS.find((m) => m === v))
   field('partialSongs', (v) => PARTIAL_SONGS.find((p) => p === v))
+  field('autoCheckUpdates', (v) => (typeof v === 'boolean' ? v : undefined))
   field('folderTemplate', (v) => (typeof v === 'string' && v.length <= MAX_TEMPLATE_LENGTH ? v : undefined))
   field('ffmpegPath', (v) => {
     const s = typeof v === 'string' ? v.trim() : undefined

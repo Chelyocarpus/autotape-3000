@@ -11,6 +11,15 @@
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>true</PublishSingleFile>
+    <!-- Trimming takes the self-contained helper from 96 MB to 14 MB (the installer carries it). Only the
+         .NET framework is trimmed (partial mode); our own types stay whole. PublishTrimmed switches
+         reflection-based JSON off by default, so it is switched back on here, which is safe because the types
+         we serialise are not trimmed. Checked against a live
+         media session and against session events: same replies, no crash. After a .NET or CsWinRT upgrade,
+         run the helper and send it { "id": 1, "cmd": "snapshot" } before shipping. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
 </Project>

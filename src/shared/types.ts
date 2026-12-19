@@ -63,7 +63,37 @@ export interface UserSettings {
   midSongStart: MidSongStart
   /** What to do with a song that is missing its start or its end. */
   partialSongs: PartialSongs
+  /** Look for a newer version in the background (on start, then every few hours). */
+  autoCheckUpdates: boolean
 }
+
+/**
+ * Where the app's self-update stands, pushed to the window so it always shows the real state.
+ * - 'unsupported': this copy was not installed by the updater (a dev run, or an older installer),
+ *   so it can't update itself
+ * - 'installing': the updater was told to take over and the app is quitting; the result is only
+ *   known after the next start
+ * - 'error': `during` says which step failed, so a failed background check can stay quiet while a
+ *   failed download or install is shown
+ */
+export type UpdateState =
+  | { kind: 'unsupported'; reason: string }
+  | { kind: 'idle'; lastCheckedAt: number | null }
+  | { kind: 'checking' }
+  | { kind: 'up-to-date'; checkedAt: number }
+  | { kind: 'available'; version: string; sizeBytes: number; notes?: string }
+  | { kind: 'downloading'; version: string; percent: number }
+  | { kind: 'ready'; version: string; notes?: string }
+  | { kind: 'installing'; version: string }
+  | { kind: 'error'; during: 'check' | 'download' | 'install'; message: string }
+
+/** What asking to install an update did: started, or why not (busy with a song, nothing downloaded, the updater failed to start). */
+export type UpdateInstallResult = 'started' | 'busy' | 'not-ready' | 'failed'
+
+/** The outcome of the last install attempt, read on the next start (see UpdateService). */
+export type UpdateOutcome =
+  | { kind: 'updated'; from: string; to: string }
+  | { kind: 'failed'; from: string; to: string }
 
 export interface SourceSessionOption {
   sourceAppId: string

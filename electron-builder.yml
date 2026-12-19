@@ -14,8 +14,11 @@ files:
   - '!{*.log,*.tsbuildinfo,*.md,vitest.config.ts,pnpm-workspace.yaml}'
   # GsmtcHelper.exe ships via extraResources below; keep it out of the asar.
   - '!resources/gsmtc-helper/**'
+  # velopack carries a native module for every OS (about 21 MB); this app is Windows x64 only.
+  - '!node_modules/velopack/lib/native/velopack_nodeffi_{linux,osx,win_arm64,win_x86}*'
 asarUnpack:
   - node_modules/ffmpeg-static/**
+  - node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node
 extraResources:
   - from: scripts/
     to: scripts/
@@ -25,16 +28,13 @@ extraResources:
     to: gsmtc-helper/
     filter:
       - 'GsmtcHelper.exe'
+# electron-builder only produces the unpacked app (dist/win-unpacked). Velopack, run by
+# scripts/pack-win.mjs, turns that folder into the installer, the portable zip and the update packages.
 win:
   executableName: Autotape3000
-  target:
-    - nsis
-    - portable
-nsis:
-  artifactName: ${name}-setup.${ext}
-portable:
-  artifactName: ${name}-portable.${ext}
+  target: dir
+# Chromium ships a menu/tooltip translation file per language (55 of them, 13 MB packed). The app is
+# English only, so keep en-US. Windows needs at least one: electron-builder skips the cleanup if none match.
+electronLanguages:
+  - en-US
 npmRebuild: false
-publish:
-  provider: generic
-  url: https://example.com/auto-updates

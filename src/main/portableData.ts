@@ -1,7 +1,7 @@
 import { join } from 'path'
 import { isAbsoluteWindowsPath } from '../shared/paths'
 
-/** Folder created next to the portable exe. Holds settings, window state, theme, logs and browser data. */
+/** Folder created in the portable folder. Holds settings, window state, theme, logs and browser data. */
 export const PORTABLE_DATA_DIR_NAME = 'Autotape3000-data'
 
 /** The three filesystem calls the check needs, so tests can make any of them fail. */
@@ -20,9 +20,10 @@ export type PortableDataResult =
   | { kind: 'fallback'; reason: string }
 
 /**
- * Decide where the portable build keeps its data. electron-builder's portable launcher sets
- * PORTABLE_EXECUTABLE_DIR to the folder holding the exe; the app itself runs from a temp copy, so
- * anything written beside the running code would be lost on exit.
+ * Decide where the portable build keeps its data. `PORTABLE_EXECUTABLE_DIR` is the folder of the
+ * portable download (the one with Update.exe; main/index.ts takes it from Velopack). The app itself
+ * runs from its `current` subfolder, which an update replaces, so anything written beside the
+ * running code would be lost.
  *
  * Robustness / pitfalls guarded against:
  * - Unusable launcher value (empty, relative, control characters, not a drive or UNC path): the

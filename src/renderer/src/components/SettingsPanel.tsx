@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Separator } from './ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { DeviceSelectItems } from './DeviceSelectItems'
+import { UpdateSection } from './UpdateSection'
 import { useSettings, useAudioDevices, useSourceSessions, useFfmpegPath, useAppVersion } from '../hooks/useIpc'
 import type { RecordStyle } from './RecordButton'
 import type { ThumbSize } from './RecordingLog'
@@ -530,6 +531,13 @@ export function SettingsPanel({
           <p className="text-xs text-zinc-500">Re-run the first-time setup to change your audio device or save location.</p>
         </div>
       </div>
+
+      <Separator />
+
+      <UpdateSection
+        autoCheck={local.autoCheckUpdates ?? true}
+        onAutoCheckChange={(value) => update({ autoCheckUpdates: value })}
+      />
 
       <Separator />
 

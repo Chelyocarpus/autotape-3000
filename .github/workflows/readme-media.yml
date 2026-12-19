@@ -1,0 +1,73 @@
+# Retakes the README's pictures and animation from the real window whenever the interface changes,
+# and commits them to main if they differ. `pnpm media` does the work (see scripts/media/capture.mjs).
+name: README pictures
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/renderer/**'
+      - 'src/shared/**'
+      - 'scripts/media/**'
+      - 'electron.vite.config.mjs'
+      - 'pnpm-lock.yaml'
+      # The update window's picture shows the newest changelog entry.
+      - 'changelog.md'
+  workflow_dispatch:
+
+# One run at a time: two runs would race to push the same files.
+concurrency:
+  group: readme-pictures
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  pictures:
+    # Not on forks: they have no right to push here.
+    if: github.repository == 'Chelyocarpus/autotape-3000'
+    # The app is Windows-only and its window is drawn with Windows fonts.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The newest main, not the commit that triggered this run: a re-run of an old run, or a run that
+          # started late, must not put old pictures over newer ones.
+          ref: main
+          # The token is passed to the push command only. Nothing else in the job (installs, the build)
+          # gets to read it from the checkout.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Corepack ships with Node and installs the pnpm version pinned by "packageManager" in package.json.
+      # (This avoids a third-party action in a job that can push to main.)
+      - run: corepack enable
+
+      - run: pnpm install --frozen-lockfile
+
+      # pnpm-workspace.yaml does not let Electron run its install script, so fetch its binary here.
+      - run: node node_modules/electron/install.js
+
+      - run: pnpm media
+
+      - name: Commit changed pictures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add README.md docs/media
+          if git diff --cached --quiet; then
+            echo "The pictures did not change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Refresh README pictures"
+          # main may have moved while this ran; the commit only touches the pictures, so replaying it is safe.
+          git pull --rebase origin main
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main

@@ -6,6 +6,9 @@ import type {
   RecorderPhase,
   RecordingEntry,
   SourceSessionOption,
+  UpdateInstallResult,
+  UpdateOutcome,
+  UpdateState,
   UserSettings
 } from '../shared/types'
 
@@ -15,6 +18,19 @@ import type {
 const api = {
   // App metadata
   getAppVersion: () => ipcRenderer.invoke('app:get-version') as Promise<string>,
+
+  // Updates. The calls start a step and return the state at that moment; the window follows
+  // onUpdateState for what happens next.
+  getUpdateState: () => ipcRenderer.invoke('update:get-state') as Promise<UpdateState>,
+  getUpdateOutcome: () => ipcRenderer.invoke('update:get-outcome') as Promise<UpdateOutcome | null>,
+  checkForUpdates: () => ipcRenderer.invoke('update:check') as Promise<UpdateState>,
+  downloadUpdate: () => ipcRenderer.invoke('update:download') as Promise<UpdateState>,
+  installUpdate: () => ipcRenderer.invoke('update:install') as Promise<UpdateInstallResult>,
+  onUpdateState: (cb: (state: UpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
+    ipcRenderer.on('update:state', handler)
+    return (): void => void ipcRenderer.off('update:state', handler)
+  },
 
   // Theme — main resolves persisted-choice-or-OS-preference before the
   // window is even created, so its initial title bar overlay never flashes
