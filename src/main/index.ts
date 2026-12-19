@@ -523,7 +523,8 @@ function registerIpcHandlers(): void {
       sessionFilter: settings.sessionFilter,
       minSaveSeconds: settings.minSaveSeconds,
       folderTemplate: settings.folderTemplate,
-      midSongStart: settings.midSongStart
+      midSongStart: settings.midSongStart,
+      partialSongs: settings.partialSongs
     })
   })
 

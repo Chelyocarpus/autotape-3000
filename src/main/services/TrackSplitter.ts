@@ -8,7 +8,8 @@ import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction
 import { writeId3Tags } from './MetadataTagger'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
-import type { MidSongChoice, MidSongPrompt, MidSongStart, RecorderPhase, RecordingEntry } from '../../shared/types'
+import { assessEnd, type EndedBy } from '../../shared/completeness'
+import type { MidSongChoice, MidSongPrompt, MidSongStart, PartialSongs, RecorderPhase, RecordingEntry } from '../../shared/types'
 
 export type { RecordingEntry } from '../../shared/types'
 
@@ -50,6 +51,11 @@ export interface TrackSplitterSettings {
   folderTemplate?: string
   /** What to do when recording is started well into a song. Anything unknown counts as 'ask'. */
   midSongStart?: MidSongStart
+  /**
+   * What to do with a song that is missing its start or end. Anything but exactly 'folder' or
+   * 'skip' counts as 'keep': an unknown value never moves or drops a recording.
+   */
+  partialSongs?: PartialSongs
 }
 
 /** The ways a song can be flagged for the user while recording is armed but not yet saving it. */
@@ -81,6 +87,13 @@ export class TrackSplitter extends EventEmitter {
   private static readonly RESTART_POLL_MS = 250
   /** "Near 0:00": the position the player must be at (or under) for the restart to count as done. */
   private static readonly RESTART_NEAR_START_MS = 3_000
+  /**
+   * How far into a recording the song's length is read. Right after a song change the player can
+   * still report the previous song's timeline, so the length is not taken from the change itself.
+   */
+  private static readonly SONG_LENGTH_READ_DELAY_MS = 3_000
+  /** How far ahead of the recording the player's position may be before its length is not trusted. */
+  private static readonly POSITION_SLACK_MS = 3_000
   /** resolveOutputPath() only returns null when duplicateAction is 'skip' and the file already exists. */
   private static readonly DUPLICATE_SKIP_REASON = 'A file with this name already exists (duplicate action: skip)'
 
@@ -115,6 +128,12 @@ export class TrackSplitter extends EventEmitter {
   private _reservedOutputPaths = new Set<string>()
   // Ms of the song's beginning that the current recording is missing (0 = none worth a mark).
   private _startedLateMs = 0
+  // Ms of the song's beginning the current recording is missing, however small (0 = none known).
+  // Unlike _startedLateMs this has no threshold: it is what the end-of-song check counts as covered.
+  private _missingStartMs = 0
+  // The current song's length in ms as read a few seconds into the recording; 0 = not confirmed.
+  private _songMs = 0
+  private _lengthTimer: ReturnType<typeof setTimeout> | null = null
   // What the recorder is doing besides recording (see RecorderPhase), and the song it concerns.
   private _phase: RecorderPhase = { phase: 'normal' }
   private _flowTrack: GsmtcTrack | null = null
@@ -229,7 +248,7 @@ export class TrackSplitter extends EventEmitter {
 
       const positionMs = snap?.positionMs ?? this._gsmtc.estimatePositionMs() ?? current.positionMs ?? 0
       if (positionMs <= TrackSplitter.MID_SONG_THRESHOLD_MS || this._isStillDuplicate(current)) {
-        this._startRecording(current)
+        this._startRecording(current, { startPositionMs: positionMs })
         this._gsmtc.fetchArtworkForCurrentTrack()
         return
       }
@@ -463,6 +482,7 @@ export class TrackSplitter extends EventEmitter {
     this._gsmtc.off('trackMetadataUpdated', this._onTrackMetadataUpdated)
     this._gsmtc.off('playStateChanged', this._onPlayStateChanged)
     this._gsmtc.off('artworkUpdated', this._onArtworkUpdated)
+    this._clearLengthTimer()
     this._killWarmRecorder()
   }
 
@@ -597,11 +617,18 @@ export class TrackSplitter extends EventEmitter {
     const outgoingStartedAt = this._recordingStartedAt
     const outgoingTrimSec = this._trimSec
     const outgoingLateMs = this._startedLateMs
+    const outgoingMissingStartMs = this._missingStartMs
+    const outgoingSongMs = this._songMs
     this._currentTrack = null
     this._recordingStartedAt = 0
     this._trimSec = 0
     this._startedLateMs = 0
+    this._missingStartMs = 0
+    this._songMs = 0
+    this._clearLengthTimer()
     this._pendingMetadataUpdate = false
+    // The outgoing recorder is finalized on its own below, so nothing new should wait for a stop
+    // that was open on it. That stop clears only its own marker when it ends (see _stopRecording).
     this._stopInFlight = null
 
     // "Stop after this song" was requested and the song has now changed: save the finished song
@@ -615,6 +642,9 @@ export class TrackSplitter extends EventEmitter {
         fastStop: false,
         trimSec: outgoingTrimSec,
         startedLateMs: outgoingLateMs,
+        missingStartMs: outgoingMissingStartMs,
+        songMs: outgoingSongMs,
+        endedBy: 'next-song',
         // Back-date by the new song's position only when it is actually playing: a paused song's
         // position is where it was left, not time that has passed since the switch, and
         // subtracting it would cut the end off the song being saved.
@@ -644,6 +674,7 @@ export class TrackSplitter extends EventEmitter {
         this._wireRecorderToSplitter(this._recorder)
         this._recordingStartedAt = warmStartedAt
         this._trimSec = Math.max(0, (Date.now() - warmStartedAt) / 1000 - positionSec - TrackSplitter.WARM_PAD_SEC)
+        this._noteMissingStart(newTrack.positionMs, Date.now() - warmStartedAt)
         this._pendingMetadataUpdate = true
         this._currentTrack = newTrack
         log(`[Splitter] warm recorder promoted as sentinel (pre-roll=${(this._trimSec * 1000).toFixed(0)}ms, position=${(positionSec * 1000).toFixed(0)}ms)`)
@@ -663,13 +694,16 @@ export class TrackSplitter extends EventEmitter {
         this._wireRecorderToSplitter(this._recorder)
         this._recordingStartedAt = warmStartedAt
         this._trimSec = trimSec
+        this._noteMissingStart(newTrack.positionMs, Date.now() - warmStartedAt)
         this._currentTrack = newTrack
         this.emit('recordingStarted', newTrack)
+        this._scheduleSongLengthRead()
         this._acquirePowerSaveBlocker()
         this._startWarmRecorder()
       } else {
         log(`[Splitter] starting recording for "${newTrack.title}" (no warm recorder)`)
-        this._startRecording(newTrack)
+        // Capture begins now, so whatever the player reports as already played is not on the file.
+        this._startRecording(newTrack, { startPositionMs: newTrack.positionMs })
       }
     } else {
       log(`[Splitter] not starting: isPlaying=${newTrack.isPlaying} title="${newTrack.title}"`)
@@ -685,12 +719,17 @@ export class TrackSplitter extends EventEmitter {
     // the new song's audio was already playing for 200ms before we received the event.
     // Subtract that offset so the outgoing recording is cut at the real crossover point,
     // preventing any of the next song's audio from bleeding into the previous song's file.
-    const actualSwitchAt = trackChangedAt - (newTrack.positionMs ?? 0)
+    // Only when the new song is playing: a paused song's position is where it was left, not time
+    // that has passed since the switch, and subtracting it would cut the end off the song being saved.
+    const actualSwitchAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
     void this._stopAndFinalizeDetached(outgoingRecorder, outgoingTrack, outgoingStartedAt, {
       dropIfShortOnTrackChange: true,
       fastStop: false,
       trimSec: outgoingTrimSec,
       startedLateMs: outgoingLateMs,
+      missingStartMs: outgoingMissingStartMs,
+      songMs: outgoingSongMs,
+      endedBy: 'next-song',
       stopAt: actualSwitchAt
     })
   }
@@ -742,6 +781,9 @@ export class TrackSplitter extends EventEmitter {
     this._recordingStartedAt = 0
     this._trimSec = 0
     this._startedLateMs = 0
+    this._missingStartMs = 0
+    this._songMs = 0
+    this._clearLengthTimer()
     this._pendingMetadataUpdate = false
     this._releasePowerSaveBlocker()
     if (tmpWav) {
@@ -830,7 +872,9 @@ export class TrackSplitter extends EventEmitter {
     const live = this._gsmtc.currentTrack
     if (this._active && live.isPlaying && this._matchesSelectedSource(live) && live.title && !this._recorder.isRunning) {
       log(`[Splitter] playStateChanged: resuming recording for "${live.title}"`)
-      this._startRecording(live)
+      // Recording picks up from now, which can be well into the song (a pause, or music started
+      // part-way): say how much of the start this file is missing, so it is not judged as a whole song.
+      this._startRecording(live, { startPositionMs: this._gsmtc.estimatePositionMs() ?? live.positionMs ?? 0 })
     } else {
       log(`[Splitter] playStateChanged: not starting — title="${live.title}" isPlaying=${live.isPlaying} recorderRunning=${this._recorder.isRunning}`)
     }
@@ -900,6 +944,7 @@ export class TrackSplitter extends EventEmitter {
     try {
       return (
         resolveOutputPath({
+          probe: true,
           outputDir: settings.outputDir,
           artist: track.artist,
           title: track.title,
@@ -936,8 +981,13 @@ export class TrackSplitter extends EventEmitter {
    *   mark then reports.
    * - A false "started late": the mark needs a missing part over the threshold, measured from the
    *   audio that was really captured, not from the position that was reported.
+   * - A start that is missing and not known to be: `startPositionMs` is the position the song was at
+   *   when capture begins from now (a resume after a pause, a start a few seconds in). It is kept as
+   *   the missing start, so the end-of-song check does not blame the end for it.
+   * - A stale or leftover length from the previous recording: reset here, and read afresh a few
+   *   seconds in (see _scheduleSongLengthRead).
    */
-  private _startRecording(track: GsmtcTrack, opts?: { songStartedAt?: number }): void {
+  private _startRecording(track: GsmtcTrack, opts?: { songStartedAt?: number; startPositionMs?: number }): void {
     if (!this._settings) return
     if (this._recorder.isRunning) {
       log(`[Splitter] _startRecording: SKIPPED — recorder already running (title="${track.title}")`)
@@ -957,7 +1007,10 @@ export class TrackSplitter extends EventEmitter {
     const recordedAt = Date.now()
     let outputPath: string | null
     try {
+      // A probe: the recording may still turn out partial or too short, and then an existing file
+      // that "overwrite" would have deleted must still be there. The final save resolves for real.
       outputPath = resolveOutputPath({
+        probe: true,
         outputDir: this._settings.outputDir,
         artist: track.artist,
         title: track.title,
@@ -1035,10 +1088,83 @@ export class TrackSplitter extends EventEmitter {
       capturedFromAt = this._recordingStartedAt
       this._recorder.start(this._settings.deviceId)
     }
-    const missingMs = opts?.songStartedAt === undefined ? 0 : Math.max(0, capturedFromAt - opts.songStartedAt)
+    // The start that is missing: measured from the song's start when that is known, else the
+    // position the song was at when capture began (a resume after a pause starts well into the song).
+    const startPositionMs = opts?.startPositionMs
+    const missingMs =
+      opts?.songStartedAt !== undefined
+        ? Math.max(0, capturedFromAt - opts.songStartedAt)
+        : typeof startPositionMs === 'number' && Number.isFinite(startPositionMs)
+          ? Math.max(0, startPositionMs)
+          : 0
+    this._missingStartMs = missingMs
+    this._songMs = 0
     this._startedLateMs = missingMs > TrackSplitter.MID_SONG_THRESHOLD_MS ? missingMs : 0
     if (this._startedLateMs > 0) log(`[Splitter] _startRecording: the first ${Math.round(missingMs / 1000)}s of the song are missing`)
     this.emit('recordingStarted', track)
+    this._scheduleSongLengthRead()
+  }
+
+  private _clearLengthTimer(): void {
+    if (this._lengthTimer !== null) {
+      clearTimeout(this._lengthTimer)
+      this._lengthTimer = null
+    }
+  }
+
+  /**
+   * Read the song's length a few seconds into the recording, so the end can be checked against it.
+   *
+   * Robustness / pitfalls guarded against (read-only towards the player; it only sets `_songMs`):
+   * - A stale length: right after a song change the player can still report the previous song's
+   *   timeline, so the change's own reading is never used. This asks again after
+   *   SONG_LENGTH_READ_DELAY_MS, and only accepts the answer when it is about the same song.
+   * - Applying to the wrong recording: the answer is dropped if recording has ended, been replaced,
+   *   or the splitter stopped listening while the helper was answering.
+   * - A helper that is down, slow or silent: snapshot() is bounded and never rejects; with no answer
+   *   the length stays unknown and the row says "not checked" instead of guessing.
+   * - Timers piling up or outliving the recording: at most one is pending, and every path that ends
+   *   or replaces a recording clears it.
+   */
+  private _scheduleSongLengthRead(): void {
+    this._clearLengthTimer()
+    const startedAt = this._recordingStartedAt
+    this._lengthTimer = setTimeout(() => {
+      this._lengthTimer = null
+      void this._readSongLength(startedAt)
+    }, TrackSplitter.SONG_LENGTH_READ_DELAY_MS)
+  }
+
+  private async _readSongLength(startedAt: number): Promise<void> {
+    if (!this._active || !this._currentTrack || this._recordingStartedAt !== startedAt) return
+    let snap: GsmtcTrack | null = null
+    try {
+      snap = await this._gsmtc.snapshot(1_000)
+    } catch {
+      return
+    }
+    const current = this._currentTrack
+    if (!snap || !this._active || !current || this._recordingStartedAt !== startedAt) return
+    if (!this._isSameSong(current, snap)) return
+    if (!this._positionIsPlausible(snap.positionMs, startedAt)) {
+      log(`[Splitter] song length not used: the player's position (${snap.positionMs}ms) is further in than this recording can account for`)
+      return
+    }
+    const ms = snap.durationMs
+    if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) this._songMs = ms
+  }
+
+  /**
+   * Can the song really be at `positionMs` yet, given what this recording has captured? A position
+   * further in than the missing start plus the audio captured since the song began means the player's
+   * timeline belongs to something else (a stale timeline from before the song changed, or a jump
+   * inside the song), so its length can't be trusted either. Only a too-high position is rejected:
+   * a player that reports 0 or a low position says nothing wrong about the length.
+   */
+  private _positionIsPlausible(positionMs: number | undefined, startedAt: number): boolean {
+    if (typeof positionMs !== 'number' || !Number.isFinite(positionMs) || positionMs < 0) return true
+    const capturedMs = Math.max(0, Date.now() - startedAt - this._trimSec * 1000)
+    return positionMs <= this._missingStartMs + capturedMs + TrackSplitter.POSITION_SLACK_MS
   }
 
   /**
@@ -1069,8 +1195,28 @@ export class TrackSplitter extends EventEmitter {
     this._pendingMetadataUpdate = true
     this._currentTrack = placeholder
     this._recordingStartedAt = Date.now()
+    this._noteMissingStart(placeholder.positionMs)
     this._acquirePowerSaveBlocker()
     this._recorder.start(this._settings.deviceId)
+  }
+
+  /**
+   * Record how much of the song's start a recording cannot have, for a recording that begins at a
+   * song change: the player said the song was `positionMs` in, and capture has been running for
+   * `capturedForMs` of that. Counted whatever its size, so the end-of-song check does not blame the
+   * end for it; marked "started late" only past MID_SONG_THRESHOLD_MS, as everywhere else.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A position that is missing, negative or NaN: counts as 0, so a bad reading can never invent a
+   *   missing start (and so a false "started late").
+   * - Capture that already covers the reported position (a warm recorder running long enough): the
+   *   result is 0, not a negative number.
+   */
+  private _noteMissingStart(positionMs: number | undefined, capturedForMs = 0): void {
+    const pos = typeof positionMs === 'number' && Number.isFinite(positionMs) ? Math.max(0, positionMs) : 0
+    const missingMs = Math.max(0, pos - Math.max(0, capturedForMs))
+    this._missingStartMs = missingMs
+    this._startedLateMs = missingMs > TrackSplitter.MID_SONG_THRESHOLD_MS ? missingMs : 0
   }
 
   private _onTrackMetadataUpdated = (track: GsmtcTrack): void => {
@@ -1085,6 +1231,7 @@ export class TrackSplitter extends EventEmitter {
       try {
         isDuplicate =
           resolveOutputPath({
+            probe: true,
             outputDir: settings.outputDir,
             artist: track.artist,
             title: track.title,
@@ -1133,6 +1280,7 @@ export class TrackSplitter extends EventEmitter {
       this._currentTrack = track
       this.emit('recordingStarted', track)
       this.emit('recordingTrackUpdated', track)
+      this._scheduleSongLengthRead()
     } else if (this._phase.phase === 'choosing' || this._phase.phase === 'restarting') {
       log(`[Splitter] trackMetadataUpdated: IGNORED — ${this._phase.phase}`)
     } else if (!this._recorder.isRunning && !this._pendingMetadataUpdate) {
@@ -1234,7 +1382,16 @@ export class TrackSplitter extends EventEmitter {
     recorder: AudioRecorder,
     track: GsmtcTrack | null,
     startedAt: number,
-    options: { dropIfShortOnTrackChange?: boolean; fastStop?: boolean; trimSec?: number; stopAt?: number; startedLateMs?: number }
+    options: {
+      dropIfShortOnTrackChange?: boolean
+      fastStop?: boolean
+      trimSec?: number
+      stopAt?: number
+      startedLateMs?: number
+      missingStartMs?: number
+      songMs?: number
+      endedBy?: EndedBy
+    }
   ): Promise<void> {
     if (!recorder.isRunning) return
     if (!track) return
@@ -1255,7 +1412,10 @@ export class TrackSplitter extends EventEmitter {
         dropIfShortOnTrackChange: options.dropIfShortOnTrackChange === true,
         trimSec,
         maxDurationSec: preciseDurationSec,
-        startedLateMs: options.startedLateMs
+        startedLateMs: options.startedLateMs,
+        missingStartMs: options.missingStartMs,
+        songMs: options.songMs,
+        endedBy: options.endedBy
       })
     } catch (err) {
       const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
@@ -1276,6 +1436,21 @@ export class TrackSplitter extends EventEmitter {
     }
   }
 
+  /**
+   * Stop the current recording and wait until it is saved. Other callers that arrive while a stop is
+   * open wait for that stop instead of starting a second one.
+   *
+   * Robustness / pitfalls guarded against:
+   * - An older stop wiping a newer one's marker: a song change forgets the open stop (the outgoing
+   *   recorder is finalized on its own), so a later pause can begin a second stop while the first is
+   *   still closing ffmpeg. The first one's `finally` used to clear the marker unconditionally, which
+   *   erased the second stop's. A resume then saw no stop in flight, found the recorder still running
+   *   and did not record. A stop now clears the marker only while the marker is still its own.
+   * - A marker that never clears: every stop clears its own on every exit (including a throw), so
+   *   once the latest stop ends the marker is empty again.
+   * - A waiter that never wakes: `_stopRecordingCore` handles its own failures, and the marker is
+   *   cleared in `finally`, so waiting on it always ends.
+   */
   private async _stopRecording(options?: {
     dropIfShortOnTrackChange?: boolean
     finalizeInBackground?: boolean
@@ -1294,6 +1469,9 @@ export class TrackSplitter extends EventEmitter {
         this._recordingStartedAt = 0
         this._trimSec = 0
         this._startedLateMs = 0
+        this._missingStartMs = 0
+        this._songMs = 0
+        this._clearLengthTimer()
         this._pendingMetadataUpdate = false
       }
       // Nothing is capturing, so nothing needs the machine kept awake — even when the blocker
@@ -1307,7 +1485,8 @@ export class TrackSplitter extends EventEmitter {
     try {
       await stopTask
     } finally {
-      this._stopInFlight = null
+      // A song change may have cleared this stop's marker, and a later stop may have set its own.
+      if (this._stopInFlight === stopTask) this._stopInFlight = null
     }
   }
 
@@ -1325,6 +1504,8 @@ export class TrackSplitter extends EventEmitter {
     const startedAt = this._recordingStartedAt
     const trimSec = this._trimSec
     const startedLateMs = this._startedLateMs
+    const missingStartMs = this._missingStartMs
+    const songMs = this._songMs
     log(`[Splitter] _stopRecordingCore: stopping "${track.title}" fast=${options?.fastStop} finalizeBg=${options?.finalizeInBackground}`)
 
     // Clear current state immediately so a new track can start right after stop().
@@ -1332,6 +1513,9 @@ export class TrackSplitter extends EventEmitter {
     this._recordingStartedAt = 0
     this._trimSec = 0
     this._startedLateMs = 0
+    this._missingStartMs = 0
+    this._songMs = 0
+    this._clearLengthTimer()
 
     try {
       const stopRequestedAt = Date.now()
@@ -1349,7 +1533,11 @@ export class TrackSplitter extends EventEmitter {
         dropIfShortOnTrackChange: options?.dropIfShortOnTrackChange === true,
         trimSec,
         maxDurationSec: preciseDurationSec,
-        startedLateMs
+        startedLateMs,
+        missingStartMs,
+        songMs,
+        // Stopped by the stop button, a pause or a problem: the player did not move to another song.
+        endedBy: 'stopped'
       })
 
       if (options?.finalizeInBackground) {
@@ -1403,6 +1591,20 @@ export class TrackSplitter extends EventEmitter {
    *   `durationSec`. Rounding before comparing lets a recording that's
    *   actually shorter than the minimum (e.g. 4.501s against a 5s minimum)
    *   round up and slip past the check.
+   * - Throwing away or moving a recording on a guess: only a song that is KNOWN to be incomplete (a
+   *   start missing for more than the mid-song threshold, or an end missing by more than the
+   *   tolerance of a confirmed length) is touched by `partialSongs`. Without a confirmed length the
+   *   end can't be judged, so such a song counts only through its start, and any value other than
+   *   exactly 'folder' or 'skip' counts as 'keep'.
+   * - What 'skip' removes: only this recording's own temporary file, never a file already saved. The
+   *   row says "Not saved" and why, so nothing disappears silently.
+   * - Losing music to a normal action: a recording the user ended with stop or pause is moved to
+   *   _partial under 'skip' instead of deleted, so pausing 60 s into a song never destroys the first half.
+   * - Duplicate checks at the start of a recording look at the normal folder only (they cannot know
+   *   yet whether the song will end up partial), so with duplicateAction 'skip' a whole copy that
+   *   already exists also stops a partial recording of the same song from starting.
+   * - A partial copy hiding a whole one, or the reverse: duplicates are judged separately inside
+   *   "_partial" (see resolveOutputPath), so replaying a song can still produce the whole version.
    */
   private async _finalizeStoppedRecording(args: {
     settings: TrackSplitterSettings
@@ -1415,11 +1617,30 @@ export class TrackSplitter extends EventEmitter {
     maxDurationSec?: number
     /** Ms of the song's start that this recording is missing; 0 or absent when it has all of it. */
     startedLateMs?: number
+    /** Ms of the song's start this recording is missing, however small; counted as covered by the end check. */
+    missingStartMs?: number
+    /** The song's length in ms as confirmed while recording; 0 or absent when unknown. */
+    songMs?: number
+    /** Why recording ended; only used when the end of the song is missing. */
+    endedBy?: EndedBy
   }): Promise<void> {
     const { settings, track, startedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
     const { trimSec = 0, maxDurationSec } = args
     const startedLateSec = args.startedLateMs && args.startedLateMs > 0 ? Math.round(args.startedLateMs / 1000) : 0
-    const lateField = startedLateSec > 0 ? { startedLateSec } : {}
+    // Whether the whole song is here: the length the player gave against what was recorded. Without
+    // a confirmed length nothing is claimed either way (see assessEnd).
+    const end = assessEnd({
+      songMs: args.songMs,
+      missingStartMs: args.missingStartMs ?? 0,
+      recordedMs: (maxDurationSec ?? durationSec) * 1000
+    })
+    const endedEarlySec = end.endedEarlyMs > 0 ? Math.max(1, Math.round(end.endedEarlyMs / 1000)) : 0
+    const completenessFields = {
+      ...(startedLateSec > 0 ? { startedLateSec } : {}),
+      ...(end.checked && args.songMs ? { songDurationSec: Math.round(args.songMs / 1000) } : {}),
+      ...(endedEarlySec > 0 ? { endedEarlySec, endedBy: args.endedBy ?? ('stopped' as const) } : {})
+    }
+    const tagNotes = { startedLateSec, ...(endedEarlySec > 0 ? { endedEarlySec } : {}) }
 
       log(`[Splitter] _finalize: "${track.title}" durationSec=${durationSec} minSave=${settings.minSaveSeconds} hasTitle=${!!track.title}`)
 
@@ -1467,8 +1688,48 @@ export class TrackSplitter extends EventEmitter {
         return
       }
 
+      // A song that is known to be missing its start or its end. A missing start is a fact without
+      // the song's length; a missing end needs it (see assessEnd), so an unknown length never adds
+      // an "end missing" on its own.
+      const missingStart = startedLateSec > 0
+      const missingEnd = endedEarlySec > 0
+      const isPartial = missingStart || missingEnd
+      // A recording that ended because the user stopped or paused is never thrown away by 'skip':
+      // that would turn a normal pause into the loss of the first half of a song. It is moved to
+      // _partial instead, where it can still be found, also when its start is missing too. 'skip'
+      // drops what the player moved past and songs that start partway through and run on.
+      const endedByUser = endedEarlySec > 0 && (args.endedBy ?? 'stopped') === 'stopped'
+      const partialChoice =
+        isPartial ? (settings.partialSongs === 'skip' && endedByUser ? 'folder' : settings.partialSongs) : undefined
+
+      if (partialChoice === 'skip') {
+        const what =
+          missingStart && missingEnd
+            ? 'the start and the end of the song are missing'
+            : missingStart
+              ? 'the start of the song is missing'
+              : 'the end of the song is missing'
+        log(`[Splitter] _finalize: DISCARD — incomplete song "${track.title}" (${what}), partialSongs=skip`)
+        try { unlinkSync(tmpWav) } catch { /* ignore */ }
+        this.emit('recordingFinished', {
+          id: nextEntryId(),
+          artist: track.artist,
+          title: track.title,
+          album: track.album,
+          filePath: '',
+          albumArtFile: track.albumArtFile,
+          albumArtMime: track.albumArtMime,
+          durationSec,
+          status: 'skipped',
+          error: `Not saved: ${what} (Settings → Incomplete Songs)`,
+          startedAt
+        } satisfies RecordingEntry)
+        return
+      }
+
       // Re-resolve the path (in case settings changed or the pending track updated it)
       const outputPath = resolveOutputPath({
+        partial: partialChoice === 'folder',
         outputDir: settings.outputDir,
         artist: track.artist,
         title: track.title,
@@ -1553,7 +1814,7 @@ export class TrackSplitter extends EventEmitter {
           try {
             await AudioRecorder.encodeToMp3(tmpWav, mp3Path, settings.bitrate, trimSec, maxDurationSec)
             LosslessSourceCache.register(mp3Path, tmpWav)
-            await writeId3Tags(mp3Path, track, { startedLateSec })
+            await writeId3Tags(mp3Path, track, tagNotes)
             this.emit('recordingFinished', {
               id: nextEntryId(),
               artist: track.artist,
@@ -1565,7 +1826,7 @@ export class TrackSplitter extends EventEmitter {
               durationSec,
               status: 'ok',
               startedAt,
-              ...lateField
+              ...completenessFields
             } satisfies RecordingEntry)
           } catch (encErr) {
             logError(`[Splitter] _finalize: mp3 encode FAILED for "${track.title}"`, encErr)
@@ -1610,7 +1871,7 @@ export class TrackSplitter extends EventEmitter {
             durationSec,
             status: 'ok',
             startedAt,
-            ...lateField
+            ...completenessFields
           } satisfies RecordingEntry)
         }
       } finally {

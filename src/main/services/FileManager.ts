@@ -24,7 +24,22 @@ export interface OutputFileOptions {
    * existsSync() — see resolveOutputPath's doc comment for why this is needed.
    */
   reservedPaths?: ReadonlySet<string>
+  /**
+   * The song is missing its start or its end: save it under "_partial" inside outputDir (the folder
+   * template still applies inside it). Duplicates are judged there, apart from whole songs.
+   */
+  partial?: boolean
+  /**
+   * Only look: answer as a normal call would, but change nothing on disk. With duplicateAction
+   * 'overwrite' a normal call deletes the existing file, so a check made before a recording is
+   * saved (is this a duplicate?) must be a probe, and only the call that precedes the actual write
+   * may overwrite. The output folder is still created, as before.
+   */
+  probe?: boolean
 }
+
+/** Where songs that are missing their start or end go, directly under the output folder. */
+export const PARTIAL_FOLDER_NAME = '_partial'
 
 const INVALID_CHARS = /[/\\:*?"<>|]/g
 const FALLBACK_BASE_NAME = 'Unknown Artist - Unknown Title'
@@ -88,6 +103,9 @@ const SHRUNK_SEGMENT_LENGTH = 24
  *   the file goes straight in outputDir — saving somewhere sensible beats losing the recording.
  * - Containment: every folder name already went through sanitizeSegment (no separators, no ".."),
  *   and buildCandidatePath re-verifies the final location is inside outputDir regardless.
+ * - A base folder (outputDir, or "_partial" inside it) that is itself the fallback: a partial song
+ *   never falls back past "_partial" into the folder of whole songs, and a whole song never lands
+ *   in "_partial" through a template folder of that name.
  */
 function resolveTargetDir(outputDir: string, segments: string[], longestFileName: string): string {
   if (segments.length === 0) return outputDir
@@ -148,8 +166,17 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
     album: opts.album ?? '',
     recordedAt: opts.recordedAt ?? Date.now()
   })
+  // A partial song's folders live inside "_partial". Its too-long-path fallback is "_partial"
+  // itself, so it never ends up among the whole songs. buildCandidatePath still checks every
+  // result against outputDir.
+  // Whole songs keep out of "_partial": a template folder that happens to have that name (an artist
+  // called "_partial", NTFS ignores case) gets an underscore, so the folder holds partial songs only.
+  if (!opts.partial && segments.length > 0 && segments[0].toLowerCase() === PARTIAL_FOLDER_NAME) {
+    segments[0] = `${segments[0]}_`
+  }
+  const baseDir = opts.partial ? join(outputDir, PARTIAL_FOLDER_NAME) : outputDir
   // Reserve room for the longest name this call may try: the "(1000)" increment suffix.
-  const targetDir = resolveTargetDir(outputDir, segments, `${baseName} (1000)${ext}`)
+  const targetDir = resolveTargetDir(baseDir, segments, `${baseName} (1000)${ext}`)
   const candidate = buildCandidatePath(targetDir, `${baseName}${ext}`, outputDir)
 
   if (!isTaken(candidate)) {
@@ -162,7 +189,9 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
       return null // caller should skip recording
 
     case 'overwrite':
-      try { unlinkSync(candidate) } catch { /* ignore */ }
+      if (!opts.probe) {
+        try { unlinkSync(candidate) } catch { /* ignore */ }
+      }
       return candidate
 
     case 'increment': {

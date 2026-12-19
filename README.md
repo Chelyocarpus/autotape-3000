@@ -26,6 +26,8 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
 - **Mid-song start**: press record partway into a song and choose to restart it, wait for the next one, or record from here. Songs saved from the middle are marked as started late
+- **Whole-song check**: each saved song shows a mark for complete, started late, skipped early, cut off, or not checked when your player doesn't report the song's length
+- **Incomplete songs**: keep songs that miss their start or end like the rest, move them to a `_partial` folder, or don't save them
 
 ---
 
@@ -47,6 +49,10 @@ A Windows desktop app that records system audio per track. It watches the Window
 5. To stop, click the button once to finish the current song and then stop, or click it twice to stop right away.
 
 If you press record more than a few seconds into a song, Autotape asks what to do. **Restart this song** jumps your player back to 0:00 and records the whole song, **Wait for the next song** skips this one, and **Record from here** saves the rest and marks it as started late. Restart only shows for players that allow jumping to a position, so live radio and some browser players don't offer it. Settings has a default if you don't want to be asked.
+
+Autotape compares each recording with the song length your player reports and marks the row in the recordings list. A green check means the whole song is there. An hourglass means the start is missing. A fast-forward means your player moved on before the song ended, and an octagon with an X means recording stopped before it ended. A question mark means your player gave no length, so the song wasn't checked. Point at a song's picture or name to see how much is missing. The check allows a gap of a few seconds (or 2% of a long song), so a song with a silent tail still counts as complete. It compares recording time with song length, so a changed playback speed or jumping around inside a song can give a wrong mark.
+
+Under **Settings → Behavior**, **Incomplete Songs** decides what happens to a song that is missing its start or end. **Keep them with the rest** is the default. **Move them to a _partial folder** saves them in `_partial` inside your output folder, with your folder template applied inside it. **Don't save them** drops them, and the row says why. Autotape can only check the end of a song when your player reports its length, so a song with no known length is judged by its start alone. "Don't save them" drops songs your player skipped past and songs you start recording more than a few seconds in, including the second half of a song you paused. A recording you end yourself, with stop or pause, goes to `_partial` instead of being deleted, even if it started partway in. With **Duplicate action** set to skip, a song is not recorded again when a whole copy already exists, even if this time it would only be partial.
 
 > [!NOTE]
 > ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → ffmpeg Binary**.
@@ -122,6 +128,7 @@ All settings are in the **Settings** tab:
 | Session filter | `auto` | Lock to one source or follow active media |
 | Min save duration | `0 s` | Discard clips shorter than this |
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
+| Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
 | When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
 | ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
 
@@ -146,13 +153,16 @@ The log includes song titles and artist names, plus the folder paths Autotape sa
 ## Development
 This is optional and not needed to run the app, but if you want to build from source or contribute, here are the instructions:
 
-Building needs [Node.js](https://nodejs.org/) 22 or newer and [pnpm](https://pnpm.io/).
+Building needs [Node.js](https://nodejs.org/) 22 or newer, [pnpm](https://pnpm.io/) and the [.NET SDK](https://dotnet.microsoft.com/download) 9 or newer. The .NET SDK builds the small helper that reads what your player is playing.
 
 ```bash
-pnpm install      # install dependencies
-pnpm dev          # start dev server with HMR
-pnpm build:win    # build + package Windows installer → dist/
+pnpm install              # install dependencies
+pnpm build:gsmtc-helper   # build the player helper → resources/gsmtc-helper/
+pnpm dev                  # start dev server with HMR
+pnpm build:win            # build the helper + package Windows installer → dist/
 ```
+
+`pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work.
 
 ---
 

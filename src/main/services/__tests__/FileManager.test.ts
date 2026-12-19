@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, dirname, resolve, relative, isAbsolute } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ensureParentDir, resolveOutputPath, swapExtension } from '../FileManager'
+import { ensureParentDir, PARTIAL_FOLDER_NAME, resolveOutputPath, swapExtension } from '../FileManager'
 
 describe('FileManager', () => {
   let dir: string
@@ -120,6 +120,108 @@ describe('FileManager', () => {
       duplicateAction: 'increment'
     })
     expect(path).toBe(join(dir, 'Unknown Artist - Unknown Title.mp3'))
+  })
+
+  describe('partial songs', () => {
+    const base = { artist: 'Daft Punk', title: 'One More Time', format: 'mp3' as const, duplicateAction: 'increment' as const }
+
+    it('puts a partial song in the _partial folder under the output folder', () => {
+      expect(resolveOutputPath({ ...base, outputDir: dir, partial: true })).toBe(
+        join(dir, PARTIAL_FOLDER_NAME, 'Daft Punk - One More Time.mp3')
+      )
+      expect(PARTIAL_FOLDER_NAME).toBe('_partial')
+    })
+
+    it('keeps the folder template inside _partial', () => {
+      const path = resolveOutputPath({ ...base, outputDir: dir, album: 'Discovery', folderTemplate: '{artist}/{album}', partial: true })
+      expect(path).toBe(join(dir, '_partial', 'Daft Punk', 'Discovery', 'Daft Punk - One More Time.mp3'))
+    })
+
+    it('leaves a song that is not partial exactly where it was', () => {
+      expect(resolveOutputPath({ ...base, outputDir: dir })).toBe(join(dir, 'Daft Punk - One More Time.mp3'))
+      expect(resolveOutputPath({ ...base, outputDir: dir, partial: false })).toBe(join(dir, 'Daft Punk - One More Time.mp3'))
+    })
+
+    it('does not create _partial while resolving', () => {
+      resolveOutputPath({ ...base, outputDir: dir, partial: true })
+      expect(existsSync(join(dir, '_partial'))).toBe(false)
+    })
+
+    it('judges duplicates separately: a partial copy does not block the whole song, nor the other way round', () => {
+      const partial = resolveOutputPath({ ...base, outputDir: dir, partial: true })!
+      ensureParentDir(partial)
+      writeFileSync(partial, 'x')
+      // The whole song is not a duplicate of the partial one.
+      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'skip' })).toBe(join(dir, 'Daft Punk - One More Time.mp3'))
+      // A second partial copy is.
+      expect(resolveOutputPath({ ...base, outputDir: dir, partial: true, duplicateAction: 'skip' })).toBeNull()
+      expect(resolveOutputPath({ ...base, outputDir: dir, partial: true })).toBe(
+        join(dir, '_partial', 'Daft Punk - One More Time (2).mp3')
+      )
+    })
+
+    it('a whole song never goes into _partial, even for an artist or album of that name', () => {
+      for (const artist of ['_partial', '_PARTIAL', '_Partial']) {
+        const path = resolveOutputPath({ ...base, artist, outputDir: dir, folderTemplate: '{artist}' })!
+        const first = relative(resolve(dir), resolve(path)).split(/[\\/]/)[0]
+        expect(first.toLowerCase(), artist).not.toBe('_partial')
+      }
+      // The same name for a partial song is just a folder inside _partial.
+      expect(resolveOutputPath({ ...base, artist: '_partial', outputDir: dir, folderTemplate: '{artist}', partial: true })).toBe(
+        join(dir, '_partial', '_partial', '_partial - One More Time.mp3')
+      )
+    })
+
+    it('honours reservedPaths inside _partial', () => {
+      const target = join(dir, '_partial', 'Daft Punk - One More Time.mp3')
+      expect(resolveOutputPath({ ...base, outputDir: dir, partial: true, reservedPaths: new Set([target]) })).toBe(
+        join(dir, '_partial', 'Daft Punk - One More Time (2).mp3')
+      )
+    })
+
+    it('hostile metadata and templates stay inside _partial', () => {
+      const path = resolveOutputPath({
+        ...base, outputDir: dir, artist: '..\\..\\..\\Windows', album: '../../etc', folderTemplate: '..\\..\\Windows/C:\\Temp/{artist}/{album}', partial: true
+      })!
+      // A folder may be NAMED ".._x" (separators in it were replaced); what matters is that no
+      // segment of the way from _partial to the file is "..".
+      const segments = relative(resolve(join(dir, '_partial')), resolve(path)).split(/[\\/]/)
+      expect(segments).not.toContain('..')
+      expect(isAbsolute(relative(resolve(join(dir, '_partial')), resolve(path)))).toBe(false)
+    })
+
+    it('a too-long path falls back to _partial itself, never to the output folder of whole songs', () => {
+      const longName = 'A'.repeat(70)
+      const deepDir = join(dir, 'x'.repeat(80))
+      const path = resolveOutputPath({
+        ...base, outputDir: deepDir, artist: longName, album: longName, folderTemplate: '{artist}/{album}/{artist}/{album}', partial: true
+      })!
+      expect(path.length).toBeLessThanOrEqual(260)
+      // Directly in _partial: no template folders, and not among the whole songs.
+      expect(relative(resolve(deepDir), resolve(path)).split(/[\\/]/)).toHaveLength(2)
+      expect(relative(resolve(deepDir), resolve(path)).startsWith('_partial')).toBe(true)
+    })
+  })
+
+  describe('probe: a look at the duplicate rule that changes nothing', () => {
+    const base = { artist: 'Daft Punk', title: 'One More Time', format: 'mp3' as const }
+
+    it('with "overwrite" leaves the existing file alone, where a normal call deletes it', () => {
+      const file = join(dir, 'Daft Punk - One More Time.mp3')
+      writeFileSync(file, 'whole song')
+      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'overwrite', probe: true })).toBe(file)
+      expect(existsSync(file)).toBe(true)
+      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'overwrite' })).toBe(file)
+      expect(existsSync(file)).toBe(false)
+    })
+
+    it('answers like a normal call for "skip" and "increment"', () => {
+      writeFileSync(join(dir, 'Daft Punk - One More Time.mp3'), 'x')
+      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'skip', probe: true })).toBeNull()
+      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'increment', probe: true })).toBe(
+        join(dir, 'Daft Punk - One More Time (2).mp3')
+      )
+    })
   })
 
   describe('folder templates', () => {

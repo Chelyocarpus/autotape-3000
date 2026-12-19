@@ -5,6 +5,10 @@
  * can't silently drift apart.
  */
 
+import type { EndedBy } from './completeness'
+
+export type { EndedBy } from './completeness'
+
 export type MediaFormat = 'mp3' | 'wav'
 export type DuplicateAction = 'skip' | 'overwrite' | 'increment'
 
@@ -12,6 +16,13 @@ export type DuplicateAction = 'skip' | 'overwrite' | 'increment'
 export type MidSongStart = 'ask' | 'restart' | 'wait' | 'here'
 /** The three answers the "ask" prompt offers. */
 export type MidSongChoice = 'restart' | 'wait' | 'here'
+
+/**
+ * What to do with a song that is missing its start or its end (see shared/completeness.ts):
+ * save it like any other, put it in the "_partial" folder, or don't save it. A song whose length
+ * is unknown can only be partial through its start: its end can't be checked.
+ */
+export type PartialSongs = 'keep' | 'folder' | 'skip'
 
 export interface GsmtcTrack {
   artist: string
@@ -49,6 +60,8 @@ export interface UserSettings {
   ffmpegPath: string
   /** What to do when REC is pressed more than a few seconds into a song. */
   midSongStart: MidSongStart
+  /** What to do with a song that is missing its start or its end. */
+  partialSongs: PartialSongs
 }
 
 export interface SourceSessionOption {
@@ -82,6 +95,15 @@ export interface RecordingEntry {
    * a song recorded from its beginning.
    */
   startedLateSec?: number
+  /**
+   * The song's length as the player reported it, in seconds. Absent when it didn't say (live radio,
+   * some browsers) or it could not be confirmed — then the end of the song was not checked.
+   */
+  songDurationSec?: number
+  /** Set when recording ended this many seconds before the song did. See completenessOf(). */
+  endedEarlySec?: number
+  /** Why it ended early: the player moved to another song, or something else stopped recording. */
+  endedBy?: EndedBy
 }
 
 /** The song shown in the "ask" prompt. */

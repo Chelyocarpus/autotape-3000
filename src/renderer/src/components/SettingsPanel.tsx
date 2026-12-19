@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import type { ComponentType } from 'react'
 import {
   FolderOpen, RefreshCw, FileAudio, Gauge, Radio, Timer, Headphones, FileMinus2, Cpu, Clapperboard,
-  Disc3, Waves, SlidersHorizontal, Wrench, CassetteTape, ImageIcon, FolderTree, SkipBack
+  Disc3, Waves, SlidersHorizontal, Wrench, CassetteTape, ImageIcon, FolderTree, SkipBack, FolderInput
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
@@ -390,6 +390,30 @@ export function SettingsPanel({
             What to do when you press record more than a few seconds into a song. Restarting jumps your
             player back to 0:00, so you will hear it. Recording from here saves a file that is marked
             as started late.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="flex items-center gap-1.5"><FolderInput className="w-3.5 h-3.5 text-zinc-500" />Incomplete Songs</Label>
+          <Select
+            value={local.partialSongs ?? 'keep'}
+            onValueChange={(v) => update({ partialSongs: v as UserSettings['partialSongs'] })}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="keep">Keep them with the rest</SelectItem>
+              <SelectItem value="folder">Move them to a _partial folder</SelectItem>
+              <SelectItem value="skip">Don't save them</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-zinc-500">
+            A song is incomplete when its start or end is missing. Autotape checks the end only when your
+            player reports the song's length, so a song with no known length is judged by its start alone.
+            "Don't save them" drops songs your player skipped past and songs you start recording
+            partway through. A recording you stop or pause yourself goes to the _partial folder instead,
+            even if it started partway through.
           </p>
         </div>
 

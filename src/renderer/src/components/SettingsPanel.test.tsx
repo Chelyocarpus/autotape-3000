@@ -44,7 +44,7 @@ describe('SettingsPanel', () => {
       .mockRejectedValueOnce(new Error('ipc down'))
       .mockResolvedValue({
         outputDir: 'C:\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
-        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep'
       })
     renderPanel()
 
@@ -70,7 +70,7 @@ describe('SettingsPanel', () => {
   describe('values the app will not accept', () => {
     const settingsWith = (patch: Partial<UserSettings>): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', ...patch
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', ...patch
     })
 
     it('shows no warning for a full output folder and an empty or full .exe ffmpeg path', async () => {
@@ -98,7 +98,7 @@ describe('SettingsPanel', () => {
   describe('Save Into Folders', () => {
     const settingsWith = (folderTemplate: string): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask'
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep'
     })
 
     it('defaults to one folder, with a preview showing the plain file path', async () => {
@@ -148,7 +148,7 @@ describe('SettingsPanel', () => {
 describe('SettingsPanel saving', () => {
   const stored: UserSettings = {
     outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep'
   }
   beforeEach(() => {
     resetSettingsCache()
@@ -195,6 +195,46 @@ describe('SettingsPanel saving', () => {
   })
 })
 
+
+describe('SettingsPanel: incomplete songs', () => {
+  const stored = (partialSongs?: UserSettings['partialSongs']): UserSettings =>
+    ({
+      outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask',
+      ...(partialSongs ? { partialSongs } : {})
+    }) as UserSettings
+
+  beforeEach(() => resetSettingsCache())
+
+  it('shows the stored choice', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('folder')))
+    renderPanel()
+    expect(await screen.findByText('Incomplete Songs')).toBeInTheDocument()
+    expect(screen.getByText('Move them to a _partial folder')).toBeInTheDocument()
+  })
+
+  it('shows "keep" for settings saved before this option existed', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
+    renderPanel()
+    await screen.findByText('Incomplete Songs')
+    expect(screen.getByText('Keep them with the rest')).toBeInTheDocument()
+  })
+
+  it('shows the "don\'t save" choice', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('skip')))
+    renderPanel()
+    await screen.findByText('Incomplete Songs')
+    expect(screen.getByText("Don't save them")).toBeInTheDocument()
+  })
+
+  it('says a song with no known length is judged by its start, and what "don\'t save" also drops', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('keep')))
+    renderPanel()
+    await screen.findByText('Incomplete Songs')
+    expect(screen.getByText(/no known length is judged by its start alone/i)).toBeInTheDocument()
+    expect(screen.getByText(/stop or pause yourself goes to the _partial folder/i)).toBeInTheDocument()
+  })
+})
 
 describe('SettingsPanel: when recording starts mid-song', () => {
   const stored = (midSongStart?: UserSettings['midSongStart']): UserSettings =>
