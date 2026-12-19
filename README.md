@@ -1,8 +1,14 @@
 # Autotape 3000
 
+<!-- media:hero -->
+![Autotape 3000 recording: pressing record, a song finishing and its row appearing in the list, then stopping](docs/media/demo.gif)
+<!-- /media:hero -->
+
+<!-- media:themes -->
 | Light | Dark |
 |-------|------|
-| ![App — light theme](docs/screenshots/app-light.png) | ![App — dark theme](docs/screenshots/app-dark.png) |
+| ![Autotape 3000 in the light theme, with saved songs listed and a song playing](docs/media/app-light.png) | ![Autotape 3000 in the dark theme, with saved songs listed and a song playing](docs/media/app-dark.png) |
+<!-- /media:themes -->
 
 A Windows desktop app that records system audio per track. It watches the Windows **Global System Media Transport Controls (GSMTC)** (the same API that powers taskbar controls and browser media players) and splits recordings each time the track changes. GSMTC supplies the metadata (artist, title, album, cover art), so tagging only works if the source app exposes that information.
 
@@ -50,6 +56,10 @@ A Windows desktop app that records system audio per track. It watches the Window
 
 If you press record more than a few seconds into a song, Autotape asks what to do. **Restart this song** jumps your player back to 0:00 and records the whole song, **Wait for the next song** skips this one, and **Record from here** saves the rest and marks it as started late. Restart only shows for players that allow jumping to a position, so live radio and some browser players don't offer it. Settings has a default if you don't want to be asked.
 
+<!-- media:mid-song -->
+![The question Autotape asks when recording starts partway into a song: restart it, wait for the next one, or record from here](docs/media/mid-song.png)
+<!-- /media:mid-song -->
+
 Autotape compares each recording with the song length your player reports and marks the row in the recordings list. A green check means the whole song is there. An hourglass means the start is missing. A fast-forward means your player moved on before the song ended, and an octagon with an X means recording stopped before it ended. A question mark means your player gave no length, so the song wasn't checked. Point at a song's picture or name to see how much is missing. The check allows a gap of a few seconds (or 2% of a long song), so a song with a silent tail still counts as complete. It compares recording time with song length, so a changed playback speed or jumping around inside a song can give a wrong mark.
 
 Under **Settings → Behavior**, **Incomplete Songs** decides what happens to a song that is missing its start or end. **Keep them with the rest** is the default. **Move them to a _partial folder** saves them in `_partial` inside your output folder, with your folder template applied inside it. **Don't save them** drops them, and the row says why. Autotape can only check the end of a song when your player reports its length, so a song with no known length is judged by its start alone. "Don't save them" drops songs your player skipped past and songs you start recording more than a few seconds in, including the second half of a song you paused. A recording you end yourself, with stop or pause, goes to `_partial` instead of being deleted, even if it started partway in. With **Duplicate action** set to skip, a song is not recorded again when a whole copy already exists, even if this time it would only be partial.
@@ -87,8 +97,13 @@ Things to know about portable:
 
 ## Updates
 
-Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, **Settings → Updates** says so. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
+Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, a window opens with the version's release notes, and **Settings → Updates** says so too. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
 
+<!-- media:update-prompt -->
+![The update window: the new version, its size, what is new and a Download button](docs/media/update-prompt.png)
+<!-- /media:update-prompt -->
+
+- **The window waits.** It never opens over a recording, a trim, the setup wizard or the silence warning. It opens when you are done. **Later**, Escape or a click outside closes it, and that version doesn't open it again by itself. **Settings → Updates** still offers the update.
 - **Recording is safe.** **Restart to update** refuses while you record, while a song saves or while a trim runs. Stop recording first.
 - **You decide.** Autotape downloads nothing until you press **Download**, and installs nothing until you press **Restart to update**.
 - **Privacy.** Each check contacts GitHub, which sees your IP address. Switch off **Check for updates automatically** to stop the background checks. **Check for updates** still works.
@@ -119,7 +134,9 @@ The **Automatic** choice (the default) uses a virtual cable or Stereo Mix if it 
 
 You can trim any recorded track after Autotape saves it. Open a track from the **Recording Log** to launch the waveform editor.
 
-![Audio trimming editor](docs/screenshots/trim-editor.png)
+<!-- media:trim-editor -->
+![The trim editor: a waveform with a draggable start and end](docs/media/trim-editor.png)
+<!-- /media:trim-editor -->
 
 - **Drag to select** the region you want to keep on the waveform
 - Re-encodes the file in place and discards the original
@@ -129,6 +146,10 @@ You can trim any recorded track after Autotape saves it. Open a track from the *
 ## Configuration
 
 All settings are in the **Settings** tab:
+
+<!-- media:settings -->
+![The Settings tab: output folder, format, bitrate, audio device and the other options](docs/media/settings.png)
+<!-- /media:settings -->
 
 | Setting | Default | Description |
 |---|---|---|
@@ -175,7 +196,7 @@ pnpm dev                  # start dev server with HMR
 pnpm build:win            # build the helper and the app, then pack with Velopack → dist/velopack/
 ```
 
-`pnpm build:win` packs the version in `package.json` into `dist/velopack/`: the installer, the portable zip, the full update package (`Autotape3000-<version>-full.nupkg`) and `releases.win.json`. Upload every file to one GitHub release. The updater reads `releases.win.json` and the `.nupkg` files, so a release with only the `.exe` and `.zip` files offers no updates. To also make a small delta package for people on the last release, run the steps by hand and let the pack step download that release first:
+`pnpm build:win` packs the version in `package.json` into `dist/velopack/`: the installer, the portable zip, the full update package (`Autotape3000-<version>-full.nupkg`) and `releases.win.json`. The release notes in the update window are this version's section of `changelog.md`. Write that section before you pack: without one, `pnpm pack:win` warns and the window says no notes were published. Upload every file to one GitHub release. The updater reads `releases.win.json` and the `.nupkg` files, so a release with only the `.exe` and `.zip` files offers no updates. To also make a small delta package for people on the last release, run the steps by hand and let the pack step download that release first:
 
 ```bash
 pnpm build:gsmtc-helper
@@ -187,6 +208,20 @@ pnpm pack:win --fetch-previous
 `pnpm dev` is not a Velopack install, so Settings → Updates reports that updates are off.
 
 `pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work.
+
+### README pictures
+
+The pictures and the animation in this README are taken from the real window by a script, so they stay current. After you change the interface, run this on Windows:
+
+```bash
+pnpm media   # build the window, retake every picture, rewrite README.md → docs/media/
+```
+
+It needs no music player or recording device. The window shows made-up songs, so nothing real ends up in a picture. A run takes under a minute. Commit the changed files in `docs/media/`.
+
+When a change that touches the interface lands on `main`, the **README pictures** workflow runs the same command and commits any difference. Fonts differ a little between PCs, so a picture you retake may differ by a few pixels from the committed one. The workflow's version is the one that stays.
+
+To add a picture, add it to `scripts/media/manifest.mjs`, add a scene for it in `scripts/media/host/scenes.cjs`, and put a `<!-- media:NAME -->` and `<!-- /media:NAME -->` pair in this file where it belongs. Text between the markers is generated, so don't edit it by hand. `pnpm media:readme` rewrites those blocks without taking pictures.
 
 ---
 
