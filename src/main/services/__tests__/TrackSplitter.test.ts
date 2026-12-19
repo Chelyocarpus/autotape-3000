@@ -691,6 +691,66 @@ describe('TrackSplitter', () => {
     expect(finished[0].filePath).toBe('')
   })
 
+  describe.each([
+    { format: 'flac', keepsSource: false, bitrate: 320 },
+    { format: 'opus', keepsSource: true, bitrate: 128 },
+    { format: 'm4a', keepsSource: true, bitrate: 192 }
+  ] as const)('saving a $format song', ({ format, keepsSource, bitrate }) => {
+    async function recordTwoSongs(T0: number) {
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+
+      splitter.startListening(makeSettings({ format, bitrate }))
+      const songA = track({ artist: 'Artist A', title: 'Song A', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+
+      vi.setSystemTime(T0 + 3_000)
+      gsmtc.emit('trackChanged', songA, track({ artist: 'Artist B', title: 'Song B', positionMs: 0, isPlaying: true }))
+      await flush()
+      return finished
+    }
+
+    it(`encodes once with the ${format} format and the chosen bitrate, into a file with that extension`, async () => {
+      const finished = await recordTwoSongs(7_000_000)
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+      expect(finished[0].filePath).toBe(`C:\\Music\\Artist A - Song A.${format}`)
+      expect(encodeMock).toHaveBeenCalledTimes(1)
+      expect(encodeMock.mock.calls[0][0]).toMatchObject({ format, output: finished[0].filePath, bitrateKbps: bitrate })
+    })
+
+    it(keepsSource
+      ? 'keeps the temp WAV in the lossless source cache for a quick retrim, and does not delete it'
+      : 'deletes the temp WAV once the file is saved, and keeps nothing in the lossless source cache', async () => {
+      const finished = await recordTwoSongs(7_100_000)
+
+      expect(finished[0]).toMatchObject({ status: 'ok' })
+      if (keepsSource) {
+        expect(LosslessSourceCache.register).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(LosslessSourceCache.register).mock.calls[0][0]).toBe(finished[0].filePath)
+        expect(unlinkSync).not.toHaveBeenCalled()
+      } else {
+        expect(LosslessSourceCache.register).not.toHaveBeenCalled()
+        expect(unlinkSync).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(unlinkSync).mock.calls[0][0]).toContain('C:\\tmp\\rec-')
+      }
+    })
+
+    it('deletes the temp WAV and reports the error when the encode fails, whatever the format', async () => {
+      encodeMock.mockRejectedValueOnce(new Error('ffmpeg exploded'))
+      const finished = await recordTwoSongs(7_200_000)
+
+      expect(finished[0]).toMatchObject({ status: 'error', filePath: '' })
+      expect(LosslessSourceCache.register).not.toHaveBeenCalled()
+      expect(unlinkSync).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('stop after this song', () => {
     /** A splitter that is recording `songA`, started at T0. */
     async function recordingSongA(T0: number, settings: Partial<TrackSplitterSettings> = {}) {

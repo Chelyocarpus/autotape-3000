@@ -1824,7 +1824,13 @@ export class TrackSplitter extends EventEmitter {
               durationSec: maxDurationSec,
               tags: buildEncodeTags(track)
             })
-            if (formatSpec.lossy) LosslessSourceCache.register(encodedPath, tmpWav)
+            if (formatSpec.lossy) {
+              // Kept for a quick retrim from the original instead of the lossy file; the cache deletes it.
+              LosslessSourceCache.register(encodedPath, tmpWav)
+            } else {
+              // A lossless file is its own source, so nothing will read this WAV again.
+              try { unlinkSync(tmpWav) } catch { /* ignore */ }
+            }
             this.emit('recordingFinished', {
               id: nextEntryId(),
               artist: track.artist,

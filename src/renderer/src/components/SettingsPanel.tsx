@@ -125,15 +125,6 @@ export function SettingsPanel({
    * - A failed save: the shared value is rolled back (see useSettings), the field follows it,
    *   and the warning below tells the user instead of leaving a value that was never stored.
    */
-  /**
-   * Changing the format also moves the bitrate to the closest one the new format offers, so the
-   * saved bitrate is always one the Bitrate list can show (320 kbps has no place in Opus's list).
-   * Going back to a format with more choices does not bring the old value back.
-   */
-  function changeFormat(format: UserSettings['format']) {
-    update({ format, bitrate: nearestBitrate(getAudioFormat(format), local!.bitrate) })
-  }
-
   function update(patch: Partial<UserSettings>) {
     const next = { ...local!, ...patch }
     setLocal(next)
@@ -147,6 +138,15 @@ export function SettingsPanel({
         () => setSaveFailed(true)
       )
     }, 500)
+  }
+
+  /**
+   * Changing the format also moves the bitrate to the closest one the new format offers, so the
+   * saved bitrate is always one the Bitrate list can show (320 kbps has no place in Opus's list).
+   * Going back to a format with more choices does not bring the old value back.
+   */
+  function changeFormat(format: UserSettings['format']) {
+    update({ format, bitrate: nearestBitrate(getAudioFormat(format), local!.bitrate) })
   }
 
   async function pickFolder() {

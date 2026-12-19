@@ -93,6 +93,11 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
     const out = outPath()
     await encodeRecording({ format: 'mp3', input: wav, output: out, bitrateKbps: 192 })
     expect(durationOf(out)).toBeGreaterThan(3.5)
+    const tags = NodeID3.read(out)
+    expect(tags.title).toBeUndefined()
+    expect(tags.artist).toBeUndefined()
+    expect(tags.album).toBeUndefined()
+    expect(tags.image).toBeUndefined()
   })
 
   it('saves the song with its text tags when the cover is not a usable image', async () => {
