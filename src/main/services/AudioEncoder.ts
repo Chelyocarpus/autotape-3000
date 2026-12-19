@@ -1,0 +1,352 @@
+import { execFile } from 'child_process'
+import { renameSync, statSync, unlinkSync } from 'fs'
+import { getFfmpegPath } from './FfmpegResolver'
+import { logWarn } from './log'
+import { runFfmpegAsync } from './ffmpegRun'
+import { audioFormatOfPath, getAudioFormat, type MediaFormat } from '../../shared/audioFormats'
+
+/** The tags a saved song gets. Every field is optional; an empty one is left out of the file. */
+export interface EncodeTags {
+  title?: string
+  artist?: string
+  album?: string
+  /** A local image file to embed as the front cover. */
+  coverPath?: string
+}
+
+export interface EncodeRequest {
+  /** Must be a format that is encoded (not a plain copy). */
+  format: MediaFormat
+  /** The captured, lossless recording. */
+  input: string
+  /** Where the finished file goes. Written only when it is complete. */
+  output: string
+  bitrateKbps: number
+  /** Skip this many seconds at the start of the input. */
+  startSec?: number
+  /** Keep at most this many seconds of the input. */
+  durationSec?: number
+  tags?: EncodeTags
+}
+
+/** An encode or a trim of a few minutes of audio is seconds; this only stops a hung ffmpeg. */
+const FFMPEG_TIMEOUT_MS = 120_000
+/** A tag value longer than this is cut: it is a title, not a document, and every value is a command-line argument. */
+const MAX_TAG_LENGTH = 1024
+
+/**
+ * Make a tag value safe to hand to ffmpeg as one command-line argument.
+ * - A NUL character makes Node refuse to start the process at all, so a title containing one
+ *   (any local app can set it) would fail the whole save. Other control characters are dropped too;
+ *   tab and newline stay.
+ * - A lone surrogate half cannot be turned into the Windows argument text; it becomes U+FFFD.
+ * - Length is capped (by character, so a pair is never split).
+ * Returns undefined for a value that is empty after this, so no empty tag is written.
+ */
+export function sanitizeTagValue(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.toWellFormed().replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+  const capped = Array.from(cleaned).slice(0, MAX_TAG_LENGTH).join('').trim()
+  return capped === '' ? undefined : capped
+}
+
+function seconds(n: number): string {
+  return n.toFixed(3)
+}
+
+/** The ffmpeg arguments that turn the input audio into this format, ending with the muxer. */
+function audioCodecArgs(format: MediaFormat, bitrateKbps: number): string[] {
+  switch (format) {
+    case 'mp3':
+      return ['-codec:a', 'libmp3lame', '-b:a', `${bitrateKbps}k`, '-abr', '1', '-id3v2_version', '3', '-f', 'mp3']
+    case 'wav':
+      throw new Error('WAV is copied, not encoded')
+    default: {
+      const unreachable: never = format
+      throw new Error(`No encoder for format: ${String(unreachable)}`)
+    }
+  }
+}
+
+function metadataArgs(tags: EncodeTags | undefined): string[] {
+  const out: string[] = []
+  const add = (key: string, value: string | undefined): void => {
+    const clean = sanitizeTagValue(value)
+    if (clean !== undefined) out.push('-metadata', `${key}=${clean}`)
+  }
+  add('title', tags?.title)
+  add('artist', tags?.artist)
+  add('album', tags?.album)
+  return out
+}
+
+/** Marks the cover stream as an attached picture and names it, so players show it as the front cover. */
+const COVER_STREAM_ARGS = [
+  '-c:v', 'copy',
+  '-disposition:v', 'attached_pic',
+  '-metadata:s:v', 'title=Cover',
+  '-metadata:s:v', 'comment=Cover (front)'
+]
+
+/**
+ * The full ffmpeg arguments for one encode. Pure, so the exact command can be tested.
+ * `tmpOutput` is where ffmpeg writes; the muxer is named explicitly so its extension doesn't matter.
+ */
+export function buildEncodeArgs(req: EncodeRequest, tmpOutput: string, withCover: boolean): string[] {
+  const cover = withCover ? req.tags?.coverPath : undefined
+  return [
+    '-y',
+    ...(req.startSec !== undefined && req.startSec > 0 ? ['-ss', seconds(req.startSec)] : []),
+    ...(req.durationSec !== undefined ? ['-t', seconds(req.durationSec)] : []),
+    '-i', req.input,
+    ...(cover ? ['-i', cover] : []),
+    '-map', '0:a',
+    ...(cover ? ['-map', '1:v', ...COVER_STREAM_ARGS] : []),
+    ...audioCodecArgs(req.format, req.bitrateKbps),
+    ...metadataArgs(req.tags),
+    tmpOutput
+  ]
+}
+
+/**
+ * An error for the user's list and the log. execFile's own message is "Command failed: <the whole
+ * command line>", which here contains the song's title and artist and paths, so it is replaced by
+ * the last lines ffmpeg printed. `killed` and `code` are kept: callers decide on them.
+ */
+function toFfmpegError(err: Error & { killed?: boolean; code?: unknown }, stderr: string | Buffer | undefined): Error {
+  let message: string
+  if (err.killed) {
+    message = `ffmpeg took longer than ${FFMPEG_TIMEOUT_MS / 1000} seconds and was stopped`
+  } else {
+    const tail = String(stderr ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(-2)
+      .join(' ')
+    const firstLine = err.message.split('\n')[0]
+    message = tail
+      ? `ffmpeg failed: ${tail}`
+      : firstLine.startsWith('Command failed:')
+        ? `ffmpeg exited with code ${String(err.code)}`
+        : firstLine
+  }
+  return Object.assign(new Error(message.slice(0, 500)), { killed: err.killed, code: err.code })
+}
+
+function runFfmpeg(binary: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(binary, args, { windowsHide: true, timeout: FFMPEG_TIMEOUT_MS }, (err, _stdout, stderr) => {
+      if (err) reject(toFfmpegError(err, stderr))
+      else resolve()
+    })
+  })
+}
+
+/** Trying again cannot help: ffmpeg timed out or cannot be started. */
+function isHopeless(err: unknown): boolean {
+  const e = err as NodeJS.ErrnoException & { killed?: boolean }
+  return e.killed === true || e.code === 'ENOENT'
+}
+
+function removeQuietly(path: string): void {
+  try { unlinkSync(path) } catch { /* not there, or not ours to worry about */ }
+}
+
+/**
+ * Run ffmpeg into `tmpPath`, check the result, then move it onto `finalPath`.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A half-written song reported as saved: ffmpeg never writes to `finalPath`. It writes `tmpPath`,
+ *   and only a file that exists and is not empty is renamed over `finalPath`. A crash or a failure
+ *   before the rename leaves `finalPath` exactly as it was (a retrim keeps the original song).
+ * - ffmpeg "succeeding" without producing a file: the exit code alone is not trusted; the file is
+ *   checked afterwards, and a missing or empty one is an error.
+ * - A leftover temp file after a failure: it is removed on every error path (a stale one from an
+ *   earlier crash is cleared first, so it can never be mistaken for this run's output).
+ * - The rename failing (the destination is open in a player, no permission): reported as the error,
+ *   and the temp file is removed, so nothing is left half-done and the caller does not say "saved".
+ * - A concurrent write to the same `finalPath`: not handled here. Callers hold the path (the splitter
+ *   reserves it, trims claim the file), so two runs never share a temp or final path.
+ */
+async function runToTempThenReplace(binary: string, args: string[], tmpPath: string, finalPath: string): Promise<void> {
+  removeQuietly(tmpPath)
+  try {
+    await runFfmpeg(binary, args)
+    const size = statSync(tmpPath).size
+    if (size <= 0) throw new Error('ffmpeg produced an empty file')
+    renameSync(tmpPath, finalPath)
+  } catch (err) {
+    removeQuietly(tmpPath)
+    throw err
+  }
+}
+
+function validateRequest(req: EncodeRequest): void {
+  if (!getAudioFormat(req.format).encoded) throw new Error(`${req.format} is not an encoded format`)
+  if (!Number.isFinite(req.bitrateKbps) || req.bitrateKbps <= 0) throw new Error('Invalid bitrate')
+  if (req.startSec !== undefined && (!Number.isFinite(req.startSec) || req.startSec < 0)) throw new Error('Invalid start time')
+  if (req.durationSec !== undefined && (!Number.isFinite(req.durationSec) || req.durationSec <= 0)) throw new Error('Invalid length')
+}
+
+/**
+ * Encode a recording into its final file, with its tags and cover, in one ffmpeg run.
+ *
+ * Robustness / pitfalls guarded against:
+ * - The file being written twice (encode, then rewrite to add tags): everything goes in the one run,
+ *   so there is no second full read and rewrite, and no point where a crash leaves a song without
+ *   tags that was already reported as saved.
+ * - A cover ffmpeg cannot use (corrupt, unknown format): the encode is tried once more without it, so
+ *   the song is saved with its text tags instead of lost. Safe to repeat: the first attempt only ever
+ *   wrote the temp file, which is cleared before the second. Not repeated when ffmpeg timed out or
+ *   cannot be started: that would double the wait, or fail the same way.
+ * - Nonsense numbers (NaN, negative, zero length) and tag text a command line cannot carry (NUL,
+ *   lone surrogates, huge values): rejected or cleaned before ffmpeg runs (see validateRequest and
+ *   sanitizeTagValue), so one bad title cannot fail the save or inject arguments (each value is one
+ *   argument, passed without a shell).
+ * - Result not the song: see runToTempThenReplace (temp file, size check, rename).
+ */
+export async function encodeRecording(req: EncodeRequest): Promise<void> {
+  validateRequest(req)
+  const binary = getFfmpegPath()
+  const tmpPath = `${req.output}.part`
+  const hasCover = Boolean(req.tags?.coverPath)
+
+  try {
+    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, hasCover), tmpPath, req.output)
+  } catch (err) {
+    if (!hasCover || isHopeless(err)) throw err
+    logWarn(`[AudioEncoder] encode with the cover failed, trying again without it`, err)
+    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, false), tmpPath, req.output)
+  }
+}
+
+/**
+ * Best-effort read of an encoded file's nominal bitrate (in kbps) from ffmpeg's own
+ * stream-info output, so a re-trim can preserve it instead of guessing.
+ */
+async function probeBitrateKbps(binary: string, filePath: string): Promise<number | null> {
+  const output = await runFfmpegAsync(binary, ['-i', filePath])
+  const match = /\bbitrate:\s*(\d+)\s*kb\/s/.exec(output)
+  return match ? Number(match[1]) : null
+}
+
+/** A plain stream-copy cut of a lossless file (WAV): no re-encode, nothing lost. */
+function retrimByCopy(binary: string, filePath: string, startSec: number, endSec: number, tmpPath: string): Promise<void> {
+  const duration = Math.max(0.1, endSec - startSec)
+  const args = ['-y', '-ss', seconds(startSec), '-t', seconds(duration), '-i', filePath, '-c', 'copy', tmpPath]
+  return runToTempThenReplace(binary, args, tmpPath, filePath)
+}
+
+/**
+ * Re-encode from the still-lossless temp WAV instead of the already-lossy file: a single lossy
+ * generation. The old file is a second input, used only for its tags and cover, which are copied
+ * across in the same run (no tag reading before and no tag writing after).
+ */
+function retrimFromSource(
+  binary: string,
+  filePath: string,
+  format: MediaFormat,
+  sourceWavPath: string,
+  startSec: number,
+  endSec: number,
+  bitrateKbps: number,
+  tmpPath: string
+): Promise<void> {
+  const duration = Math.max(0.1, endSec - startSec)
+  const args = [
+    '-y', '-ss', seconds(startSec), '-t', seconds(duration),
+    '-i', sourceWavPath,
+    '-i', filePath,
+    '-map', '0:a', '-map', '1:v?',
+    ...COVER_STREAM_ARGS,
+    '-map_metadata', '1',
+    ...audioCodecArgs(format, bitrateKbps),
+    tmpPath
+  ]
+  return runToTempThenReplace(binary, args, tmpPath, filePath)
+}
+
+/** Re-encode the file itself: the lossy fallback used when there's no lossless source, or it failed. */
+function retrimLossy(
+  binary: string,
+  filePath: string,
+  format: MediaFormat,
+  startSec: number,
+  endSec: number,
+  bitrateKbps: number,
+  tmpPath: string
+): Promise<void> {
+  const duration = Math.max(0.1, endSec - startSec)
+  const args = [
+    '-y', '-ss', seconds(startSec), '-t', seconds(duration),
+    '-i', filePath,
+    '-map', '0:a', '-map', '0:v?',
+    ...COVER_STREAM_ARGS,
+    '-map_metadata', '0',
+    ...audioCodecArgs(format, bitrateKbps),
+    tmpPath
+  ]
+  return runToTempThenReplace(binary, args, tmpPath, filePath)
+}
+
+/**
+ * Re-trim an already-saved file to the given [startSec, endSec] range. The result replaces the
+ * original file in place, tags and cover included.
+ *
+ * `losslessSourcePath`, when given (lossy files only), points at the still-uncompressed temp WAV
+ * captured before the original encode, letting this do a single-generation re-encode instead of
+ * decoding and re-encoding the already-lossy file a second time.
+ *
+ * The returned `usedLosslessSource` tells the caller whether a provided source was actually used:
+ * false means either none was given, or the given one failed (e.g. evicted mid-race) and this fell
+ * back to the lossy path, letting the caller evict a now-known-bad cache entry.
+ *
+ * Robustness / pitfalls guarded against:
+ * - The original lost or damaged by a failed trim: ffmpeg writes a temp file next to it and the
+ *   original is replaced only by a complete result (see runToTempThenReplace).
+ * - The source WAV vanishing between the caller's cache lookup and ffmpeg starting: the attempt
+ *   fails, nothing was replaced, and the lossy path still gives the user their trim.
+ * - Losing the tags or cover: they are copied from the original in the same run, not rewritten
+ *   afterwards.
+ * - Re-compressing at a different quality: the original's bitrate is probed and reused; a failed
+ *   probe falls back to 192 kbps.
+ * - A file that is not one of ours: rejected before ffmpeg runs.
+ */
+export async function retrimFile(
+  filePath: string,
+  startSec: number,
+  endSec: number,
+  losslessSourcePath?: string | null
+): Promise<{ usedLosslessSource: boolean }> {
+  const spec = audioFormatOfPath(filePath)
+  if (!spec) throw new Error('Unsupported file')
+  const binary = getFfmpegPath()
+  const tmpPath = `${filePath}.retrim${spec.extension}`
+
+  if (!spec.lossy) {
+    await retrimByCopy(binary, filePath, startSec, endSec, tmpPath)
+    return { usedLosslessSource: false }
+  }
+
+  // Re-encode at the file's original bitrate rather than a fixed VBR quality,
+  // so trimming a 128kbps recording doesn't balloon it to ~245kbps. Resolved
+  // once up front so both the lossless attempt and its lossy fallback agree.
+  const bitrate = (await probeBitrateKbps(binary, filePath)) ?? 192
+
+  if (losslessSourcePath) {
+    try {
+      await retrimFromSource(binary, filePath, spec.id, losslessSourcePath, startSec, endSec, bitrate, tmpPath)
+      return { usedLosslessSource: true }
+    } catch (err) {
+      // A timeout or a missing ffmpeg would fail the same way again, and a timeout would make the user
+      // wait twice as long for the same error.
+      if (isHopeless(err)) throw err
+      logWarn('[AudioEncoder] retrim from lossless source failed, falling back to lossy re-encode', err)
+    }
+  }
+
+  await retrimLossy(binary, filePath, spec.id, startSec, endSec, bitrate, tmpPath)
+  return { usedLosslessSource: false }
+}

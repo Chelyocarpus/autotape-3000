@@ -23,6 +23,7 @@ import {
   previewFolderPath
 } from '../../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../../shared/paths'
+import { AUDIO_FORMATS } from '../../../shared/audioFormats'
 import type { UserSettings } from '../types'
 
 // Groups fields into named chunks (≤4 fields each) so the panel doesn't read as one flat
@@ -241,19 +242,20 @@ export function SettingsPanel({
           <Label className="flex items-center gap-1.5"><FileAudio className="w-3.5 h-3.5 text-zinc-500" />Format</Label>
           <Select
             value={local.format}
-            onValueChange={(v) => update({ format: v as 'mp3' | 'wav' })}
+            onValueChange={(v) => update({ format: v as UserSettings['format'] })}
           >
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="mp3">MP3</SelectItem>
-              <SelectItem value="wav">WAV (lossless)</SelectItem>
+              {AUDIO_FORMATS.map((f) => (
+                <SelectItem key={f.id} value={f.id}>{f.label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
 
-        {local.format === 'mp3' && (
+        {AUDIO_FORMATS.find((f) => f.id === local.format)?.usesBitrate && (
           <div className="flex flex-col gap-1.5">
             <Label className="flex items-center gap-1.5"><Gauge className="w-3.5 h-3.5 text-zinc-500" />Bitrate</Label>
             <Select

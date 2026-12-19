@@ -6,10 +6,11 @@
  */
 
 import type { EndedBy } from './completeness'
+import type { MediaFormat } from './audioFormats'
 
 export type { EndedBy } from './completeness'
+export type { MediaFormat } from './audioFormats'
 
-export type MediaFormat = 'mp3' | 'wav'
 export type DuplicateAction = 'skip' | 'overwrite' | 'increment'
 
 /** What to do when recording starts while the song is already well into it (see TrackSplitter). */

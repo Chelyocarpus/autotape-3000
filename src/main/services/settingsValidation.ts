@@ -1,9 +1,10 @@
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
+import { MEDIA_FORMAT_IDS } from '../../shared/audioFormats'
 import type { DuplicateAction, MediaFormat, MidSongStart, PartialSongs, UserSettings } from '../../shared/types'
 import { logWarn } from './log'
 
-const FORMATS: readonly MediaFormat[] = ['mp3', 'wav']
+const FORMATS: readonly MediaFormat[] = MEDIA_FORMAT_IDS
 const DUPLICATE_ACTIONS: readonly DuplicateAction[] = ['skip', 'overwrite', 'increment']
 const MID_SONG_STARTS: readonly MidSongStart[] = ['ask', 'restart', 'wait', 'here']
 const PARTIAL_SONGS: readonly PartialSongs[] = ['keep', 'folder', 'skip']
