@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **FLAC, Opus and AAC (M4A) output** Pick them under **Settings → Format**, next to MP3 and WAV. FLAC keeps the recording's full quality in a smaller file than WAV. Opus and AAC are small lossy files, and each has its own bitrate list. All three get the title, artist and album. FLAC and AAC also get the cover. Opus can't hold a cover, so its files have none. Trimming works for all of them, and a trimmed FLAC loses no quality.
 - **A choice when you press record partway through a song** Before, Autotape saved only the rest of the song under its full title and cover, and nothing said the start was missing. Now it asks you. **Restart this song** jumps your player back to 0:00 and records the whole song. **Wait for the next song** skips this one and records from the next track change. **Record from here** saves the rest, as before. In the first few seconds of a song nothing is asked.
 - **A setting for that choice** Under **Settings → Behavior**, "When Recording Starts Mid-Song" can ask every time (the default), always restart, always wait, or always record from here. Restarting makes your music jump, so it only happens when you pick it.
 - **Late-started songs are marked** A song saved from the middle shows an hourglass in the recordings list, and its details say how much is missing.
@@ -19,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Restart needs a player that can jump back** Live radio and some browser players can't, so the choice isn't offered there. If a player ignores the request, Autotape waits for the next song and tells you why. It never assumes the restart worked.
 - **The song position is current** Autotape used to read the position from the player's last update, which could be minutes old. It now adds the time since then.
-- **Saving an MP3 takes one pass** Autotape used to save the song, then open the whole file again to add the title, artist and cover. One step does both now, so saving is quicker.
+- **Saving a song takes one pass** Autotape used to save the song, then open the whole file again to add the title, artist and cover. One step does both now, so saving is quicker.
+- **The bitrate list follows the format** Changing the format moves your bitrate to the closest choice the new format offers.
 
 ### Fixed
 
@@ -31,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Extra background helpers after changing the audio source** Switching the source in Settings could leave a second media helper running. Only one runs now.
 - **The record button said "after this song" while it was only waiting for you** It now says it stops right away.
 - **Keyboard focus is kept when you answer the question** The question no longer takes focus while you type elsewhere, and focus goes back to the record button once you answer.
+- **A settings file with a format or bitrate that doesn't fit is repaired** An unknown format becomes MP3, and a bitrate the format doesn't offer moves to the closest one. Before, the Settings screen could fail to open.
 - **A failed save no longer leaves a broken file** Autotape writes each song under a temporary name and moves it into place once it is complete. If the computer crashes or the disk fills up midway, you won't find a half-finished MP3 that looks saved.
 
 ## [2.7.1] - 2026-12-18

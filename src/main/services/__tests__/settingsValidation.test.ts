@@ -100,8 +100,35 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ ...current, outputDir: '  D:\\Tapes  ' }, current).settings.outputDir).toBe('D:\\Tapes')
   })
 
+  it.each(['mp3', 'flac', 'opus', 'm4a', 'wav'])('accepts the %s format', (format) => {
+    const { settings, rejected } = sanitizeSettings({ ...current, format }, current)
+    expect(settings.format).toBe(format)
+    expect(rejected).toEqual([])
+  })
+
+  it.each(['ogg', 'aac', 'MP3', '.mp3', '', 7, null])('rejects the format %j and keeps the stored one', (format) => {
+    const { settings, rejected } = sanitizeSettings({ ...current, format }, current)
+    expect(settings.format).toBe(current.format)
+    expect(rejected).toEqual(['format'])
+  })
+
+  it('moves the bitrate to a choice the new format offers when only the format is sent', () => {
+    const { settings } = sanitizeSettings({ format: 'opus' }, { ...current, bitrate: 320 })
+    expect(settings).toMatchObject({ format: 'opus', bitrate: 192 })
+  })
+
+  it('moves a bitrate that is not on the stored format\'s list when only the bitrate is sent', () => {
+    const { settings } = sanitizeSettings({ bitrate: 320 }, { ...current, format: 'opus', bitrate: 96 })
+    expect(settings).toMatchObject({ format: 'opus', bitrate: 192 })
+  })
+
+  it('keeps the bitrate of a lossless format as sent, within range', () => {
+    expect(sanitizeSettings({ format: 'flac', bitrate: 150 }, current).settings).toMatchObject({ format: 'flac', bitrate: 150 })
+  })
+
   it('clamps the bitrate and the minimum save length to their limits', () => {
-    expect(sanitizeSettings({ ...current, bitrate: 1 }, current).settings.bitrate).toBe(64)
+    // 1 is clamped to 64, then moved to the closest MP3 choice (128)
+    expect(sanitizeSettings({ ...current, bitrate: 1 }, current).settings.bitrate).toBe(128)
     expect(sanitizeSettings({ ...current, bitrate: 9999 }, current).settings.bitrate).toBe(320)
     expect(sanitizeSettings({ ...current, bitrate: 191.6 }, current).settings.bitrate).toBe(192)
     expect(sanitizeSettings({ ...current, minSaveSeconds: -5 }, current).settings.minSaveSeconds).toBe(0)
@@ -111,7 +138,7 @@ describe('sanitizeSettings', () => {
 
   it('rejects NaN/Infinity numbers and wrong types without touching the stored value', () => {
     const { settings, rejected } = sanitizeSettings(
-      { ...current, bitrate: NaN, minSaveSeconds: Infinity, format: 'flac', duplicateAction: 'delete', deviceId: 42 },
+      { ...current, bitrate: NaN, minSaveSeconds: Infinity, format: 'ogg', duplicateAction: 'delete', deviceId: 42 },
       current
     )
     expect(settings).toEqual(current)

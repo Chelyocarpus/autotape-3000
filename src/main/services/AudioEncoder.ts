@@ -3,7 +3,7 @@ import { renameSync, statSync, unlinkSync } from 'fs'
 import { getFfmpegPath } from './FfmpegResolver'
 import { logWarn } from './log'
 import { runFfmpegAsync } from './ffmpegRun'
-import { audioFormatOfPath, getAudioFormat, type MediaFormat } from '../../shared/audioFormats'
+import { audioFormatOfPath, getAudioFormat, usesBitrate, type MediaFormat } from '../../shared/audioFormats'
 
 /** The tags a saved song gets. Every field is optional; an empty one is left out of the file. */
 export interface EncodeTags {
@@ -55,11 +55,26 @@ function seconds(n: number): string {
   return n.toFixed(3)
 }
 
-/** The ffmpeg arguments that turn the input audio into this format, ending with the muxer. */
+/**
+ * The ffmpeg arguments that turn the input audio into this format, ending with the muxer. The muxer
+ * is always named, so the temp file's name does not decide the container.
+ * - MP3: ID3v2.3 (the version Windows Explorer reads), at the chosen bitrate in average-bitrate mode.
+ * - FLAC: lossless; level 5 is ffmpeg's default and a fair size/speed balance.
+ * - Opus: libopus only takes 48 kHz (and a few lower rates), so the capture rate, which follows the
+ *   device, is converted explicitly.
+ * - AAC: ffmpeg's own encoder in an M4A file (the "ipod" muxer, which writes M4A). No faststart
+ *   option: it would rewrite the whole file after the encode, the very thing this encoder avoids.
+ */
 function audioCodecArgs(format: MediaFormat, bitrateKbps: number): string[] {
   switch (format) {
     case 'mp3':
       return ['-codec:a', 'libmp3lame', '-b:a', `${bitrateKbps}k`, '-abr', '1', '-id3v2_version', '3', '-f', 'mp3']
+    case 'flac':
+      return ['-codec:a', 'flac', '-compression_level', '5', '-f', 'flac']
+    case 'opus':
+      return ['-codec:a', 'libopus', '-b:a', `${bitrateKbps}k`, '-vbr', 'on', '-ar', '48000', '-f', 'opus']
+    case 'm4a':
+      return ['-codec:a', 'aac', '-b:a', `${bitrateKbps}k`, '-f', 'ipod']
     case 'wav':
       throw new Error('WAV is copied, not encoded')
     default: {
@@ -81,20 +96,22 @@ function metadataArgs(tags: EncodeTags | undefined): string[] {
   return out
 }
 
-/** Marks the cover stream as an attached picture and names it, so players show it as the front cover. */
-const COVER_STREAM_ARGS = [
-  '-c:v', 'copy',
-  '-disposition:v', 'attached_pic',
-  '-metadata:s:v', 'title=Cover',
-  '-metadata:s:v', 'comment=Cover (front)'
-]
+/**
+ * Marks the cover stream as an attached picture. MP3 and FLAC also say it is the front cover (their
+ * picture type comes from the stream's comment); an M4A cover has no such type.
+ */
+function coverStreamArgs(format: MediaFormat): string[] {
+  const args = ['-c:v', 'copy', '-disposition:v', 'attached_pic']
+  if (format === 'mp3' || format === 'flac') args.push('-metadata:s:v', 'title=Cover', '-metadata:s:v', 'comment=Cover (front)')
+  return args
+}
 
 /**
  * The full ffmpeg arguments for one encode. Pure, so the exact command can be tested.
  * `tmpOutput` is where ffmpeg writes; the muxer is named explicitly so its extension doesn't matter.
  */
 export function buildEncodeArgs(req: EncodeRequest, tmpOutput: string, withCover: boolean): string[] {
-  const cover = withCover ? req.tags?.coverPath : undefined
+  const cover = withCover && getAudioFormat(req.format).embedsCover ? req.tags?.coverPath : undefined
   return [
     '-y',
     ...(req.startSec !== undefined && req.startSec > 0 ? ['-ss', seconds(req.startSec)] : []),
@@ -102,7 +119,7 @@ export function buildEncodeArgs(req: EncodeRequest, tmpOutput: string, withCover
     '-i', req.input,
     ...(cover ? ['-i', cover] : []),
     '-map', '0:a',
-    ...(cover ? ['-map', '1:v', ...COVER_STREAM_ARGS] : []),
+    ...(cover ? ['-map', '1:v', ...coverStreamArgs(req.format)] : []),
     ...audioCodecArgs(req.format, req.bitrateKbps),
     ...metadataArgs(req.tags),
     tmpOutput
@@ -185,7 +202,10 @@ async function runToTempThenReplace(binary: string, args: string[], tmpPath: str
 
 function validateRequest(req: EncodeRequest): void {
   if (!getAudioFormat(req.format).encoded) throw new Error(`${req.format} is not an encoded format`)
-  if (!Number.isFinite(req.bitrateKbps) || req.bitrateKbps <= 0) throw new Error('Invalid bitrate')
+  // FLAC has no bitrate, so whatever the setting holds is ignored for it.
+  if (usesBitrate(getAudioFormat(req.format)) && (!Number.isFinite(req.bitrateKbps) || req.bitrateKbps <= 0)) {
+    throw new Error('Invalid bitrate')
+  }
   if (req.startSec !== undefined && (!Number.isFinite(req.startSec) || req.startSec < 0)) throw new Error('Invalid start time')
   if (req.durationSec !== undefined && (!Number.isFinite(req.durationSec) || req.durationSec <= 0)) throw new Error('Invalid length')
 }
@@ -211,7 +231,8 @@ export async function encodeRecording(req: EncodeRequest): Promise<void> {
   validateRequest(req)
   const binary = getFfmpegPath()
   const tmpPath = `${req.output}.part`
-  const hasCover = Boolean(req.tags?.coverPath)
+  // A format that cannot hold a picture (Opus) is encoded without it from the start, not retried.
+  const hasCover = Boolean(req.tags?.coverPath) && getAudioFormat(req.format).embedsCover
 
   try {
     await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, hasCover), tmpPath, req.output)
@@ -259,17 +280,23 @@ function retrimFromSource(
     '-y', '-ss', seconds(startSec), '-t', seconds(duration),
     '-i', sourceWavPath,
     '-i', filePath,
-    '-map', '0:a', '-map', '1:v?',
-    ...COVER_STREAM_ARGS,
+    '-map', '0:a',
+    ...(getAudioFormat(format).embedsCover ? ['-map', '1:v?', ...coverStreamArgs(format)] : []),
     '-map_metadata', '1',
+    // Opus keeps its tags on the audio stream, not on the file, so they are copied separately.
+    '-map_metadata:s:a:0', '1:s:a:0',
     ...audioCodecArgs(format, bitrateKbps),
     tmpPath
   ]
   return runToTempThenReplace(binary, args, tmpPath, filePath)
 }
 
-/** Re-encode the file itself: the lossy fallback used when there's no lossless source, or it failed. */
-function retrimLossy(
+/**
+ * Re-encode the file itself. For a lossy format this is the fallback used when there's no lossless
+ * source, or it failed (a second lossy generation). For FLAC it loses nothing: the audio is decoded
+ * and encoded again exactly, which also cuts to the sample, unlike a stream copy.
+ */
+function retrimReencode(
   binary: string,
   filePath: string,
   format: MediaFormat,
@@ -282,9 +309,10 @@ function retrimLossy(
   const args = [
     '-y', '-ss', seconds(startSec), '-t', seconds(duration),
     '-i', filePath,
-    '-map', '0:a', '-map', '0:v?',
-    ...COVER_STREAM_ARGS,
+    '-map', '0:a',
+    ...(getAudioFormat(format).embedsCover ? ['-map', '0:v?', ...coverStreamArgs(format)] : []),
     '-map_metadata', '0',
+    '-map_metadata:s:a:0', '0:s:a:0',
     ...audioCodecArgs(format, bitrateKbps),
     tmpPath
   ]
@@ -295,7 +323,7 @@ function retrimLossy(
  * Re-trim an already-saved file to the given [startSec, endSec] range. The result replaces the
  * original file in place, tags and cover included.
  *
- * `losslessSourcePath`, when given (lossy files only), points at the still-uncompressed temp WAV
+ * `losslessSourcePath`, when given (lossy files only; FLAC needs none), points at the still-uncompressed temp WAV
  * captured before the original encode, letting this do a single-generation re-encode instead of
  * decoding and re-encoding the already-lossy file a second time.
  *
@@ -325,8 +353,15 @@ export async function retrimFile(
   const binary = getFfmpegPath()
   const tmpPath = `${filePath}.retrim${spec.extension}`
 
-  if (!spec.lossy) {
+  if (!spec.encoded) {
     await retrimByCopy(binary, filePath, startSec, endSec, tmpPath)
+    return { usedLosslessSource: false }
+  }
+
+  if (!spec.lossy) {
+    // FLAC: decoding and encoding again loses nothing, so the file itself is as good a source as the
+    // original recording, and there is no bitrate to preserve.
+    await retrimReencode(binary, filePath, spec.id, startSec, endSec, 0, tmpPath)
     return { usedLosslessSource: false }
   }
 
@@ -347,6 +382,6 @@ export async function retrimFile(
     }
   }
 
-  await retrimLossy(binary, filePath, spec.id, startSec, endSec, bitrate, tmpPath)
+  await retrimReencode(binary, filePath, spec.id, startSec, endSec, bitrate, tmpPath)
   return { usedLosslessSource: false }
 }

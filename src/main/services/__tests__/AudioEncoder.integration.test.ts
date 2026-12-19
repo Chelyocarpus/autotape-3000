@@ -7,6 +7,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import ffmpegStatic from 'ffmpeg-static'
 import NodeID3 from 'node-id3'
+import { parseFile } from 'music-metadata'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 const ffmpeg: string = typeof ffmpegStatic === 'string' ? ffmpegStatic : ''
@@ -183,6 +184,128 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
       await retrimFile(copy, 1, 2.5)
       expect(durationOf(copy)).toBeCloseTo(1.5, 1)
     })
+  })
+
+  describe.each([
+    { format: 'flac' as const, ext: '.flac', cover: true, lossy: false },
+    { format: 'opus' as const, ext: '.opus', cover: false, lossy: true },
+    { format: 'm4a' as const, ext: '.m4a', cover: true, lossy: true }
+  ])('$format', ({ format, ext, cover, lossy }) => {
+    const out = (): string => join(dir, `song${++counter}${ext}`)
+    const full = (path: string): Promise<Awaited<ReturnType<typeof parseFile>>> => parseFile(path)
+
+    async function saved(withCover = true): Promise<string> {
+      const file = out()
+      await encodeRecording({
+        format, input: wav, output: file, bitrateKbps: 128,
+        tags: { title: TITLE, artist: 'Ärtist', album: 'Album 😀', coverPath: withCover ? jpg : undefined }
+      })
+      return file
+    }
+
+    it('writes title, artist and album, read back by a second tagger, with exact text', async () => {
+      const meta = await full(await saved())
+      expect(meta.common.title).toBe(TITLE)
+      expect(meta.common.artist).toBe('Ärtist')
+      expect(meta.common.album).toBe('Album 😀')
+    })
+
+    it(cover ? 'embeds the cover in the same run' : 'saves without a cover, because the format cannot hold one', async () => {
+      const meta = await full(await saved())
+      if (cover) {
+        expect(meta.common.picture?.length).toBe(1)
+        expect(meta.common.picture?.[0].data.length).toBeGreaterThan(100)
+      } else {
+        expect(meta.common.picture).toBeUndefined()
+      }
+    })
+
+    it('saves a PNG cover too', async () => {
+      const file = out()
+      await encodeRecording({ format, input: wav, output: file, bitrateKbps: 128, tags: { title: 'Png', coverPath: png } })
+      const meta = await full(file)
+      expect(meta.common.title).toBe('Png')
+      expect(meta.common.picture?.length ?? 0).toBe(cover ? 1 : 0)
+    })
+
+    it('saves the song with its text tags when the cover is not a usable image', async () => {
+      const file = out()
+      await encodeRecording({ format, input: wav, output: file, bitrateKbps: 128, tags: { title: 'Bad Art', coverPath: corrupt } })
+      const meta = await full(file)
+      expect(meta.common.title).toBe('Bad Art')
+      expect(meta.common.picture).toBeUndefined()
+      expect(readdirSync(dir).filter((f) => f.endsWith('.part'))).toEqual([])
+    })
+
+    it('cuts the audio to the start and length asked for', async () => {
+      const file = out()
+      await encodeRecording({ format, input: wav, output: file, bitrateKbps: 128, startSec: 1, durationSec: 2 })
+      expect(durationOf(file)).toBeGreaterThan(1.9)
+      expect(durationOf(file)).toBeLessThan(2.2)
+    })
+
+    it('leaves nothing behind when the folder does not exist', async () => {
+      const file = join(dir, 'no-such-folder', `song${ext}`)
+      await expect(encodeRecording({ format, input: wav, output: file, bitrateKbps: 128 })).rejects.toThrow()
+      expect(existsSync(file)).toBe(false)
+      expect(existsSync(`${file}.part`)).toBe(false)
+    })
+
+    describe('retrimming', () => {
+      it('keeps the tags and the cover', async () => {
+        const file = await saved()
+        await retrimFile(file, 1, 3, wav)
+        const meta = await full(file)
+        expect(meta.common.title).toBe(TITLE)
+        expect(meta.common.artist).toBe('Ärtist')
+        expect(meta.common.album).toBe('Album 😀')
+        expect(meta.common.picture?.length ?? 0).toBe(cover ? 1 : 0)
+        expect(durationOf(file)).toBeGreaterThan(1.9)
+        expect(durationOf(file)).toBeLessThan(2.2)
+        expect(readdirSync(dir).filter((f) => f.includes('.retrim'))).toEqual([])
+      })
+
+      it(lossy ? 'works from the file itself when there is no lossless source' : 'is exact to the sample, with no source needed', async () => {
+        const file = await saved()
+        const result = await retrimFile(file, 1, 3)
+        expect(result).toEqual({ usedLosslessSource: false })
+        const meta = await full(file)
+        expect(meta.common.title).toBe(TITLE)
+        expect(meta.common.picture?.length ?? 0).toBe(cover ? 1 : 0)
+        if (!lossy) expect(durationOf(file)).toBeCloseTo(2, 2)
+      })
+
+      if (lossy) {
+        it('uses the lossless source when it has one', async () => {
+          const file = await saved()
+          expect(await retrimFile(file, 0.5, 2.5, wav)).toEqual({ usedLosslessSource: true })
+        })
+
+        it('falls back to the file itself when the source is gone, keeping the tags', async () => {
+          const file = await saved()
+          expect(await retrimFile(file, 0.5, 2.5, join(dir, 'evicted.wav'))).toEqual({ usedLosslessSource: false })
+          expect((await full(file)).common.title).toBe(TITLE)
+        })
+      }
+    })
+  })
+
+  it('encodes Opus at 48 kHz from a 44.1 kHz recording', async () => {
+    const file = join(dir, `rate${++counter}.opus`)
+    await encodeRecording({ format: 'opus', input: wav, output: file, bitrateKbps: 128 })
+    const meta = await parseFile(file)
+    expect(meta.format.codec).toMatch(/opus/i)
+    expect(meta.format.sampleRate).toBe(48000)
+  })
+
+  it('keeps FLAC lossless: the decoded audio equals the recording', async () => {
+    const file = join(dir, `lossless${++counter}.flac`)
+    await encodeRecording({ format: 'flac', input: wav, output: file, bitrateKbps: 128 })
+    const md5 = (input: string): string => {
+      const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', input, '-map', '0:a', '-f', 'md5', '-'], { encoding: 'utf8' })
+      return r.stdout.trim()
+    }
+    expect(md5(file)).toBe(md5(wav))
   })
 })
 

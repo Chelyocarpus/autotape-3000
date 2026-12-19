@@ -52,4 +52,36 @@ describe('SettingsStore', () => {
     const { loadSettings } = await import('../SettingsStore')
     expect(loadSettings().format).toBe('mp3')
   })
+
+  describe('a settings file whose format and bitrate do not go together', () => {
+    async function loadWith(stored: unknown) {
+      writeFileSync(join(userDataDir, 'settings.json'), JSON.stringify(stored), 'utf-8')
+      const { loadSettings } = await import('../SettingsStore')
+      return loadSettings()
+    }
+
+    it('turns a format the app does not know into MP3, so Settings and the encoder still work', async () => {
+      expect((await loadWith({ format: 'ogg', bitrate: 192 })).format).toBe('mp3')
+      expect((await loadWith({ format: 7 })).format).toBe('mp3')
+    })
+
+    it('moves a bitrate Opus does not offer to the closest one it does', async () => {
+      const s = await loadWith({ format: 'opus', bitrate: 320 })
+      expect(s).toMatchObject({ format: 'opus', bitrate: 192 })
+    })
+
+    it('keeps a bitrate the format offers', async () => {
+      expect(await loadWith({ format: 'opus', bitrate: 96 })).toMatchObject({ format: 'opus', bitrate: 96 })
+    })
+
+    it('replaces a bitrate that is not a number with the default', async () => {
+      expect((await loadWith({ format: 'mp3', bitrate: 'high' })).bitrate).toBe(320)
+      expect((await loadWith({ format: 'mp3', bitrate: null })).bitrate).toBe(320)
+    })
+
+    it('leaves a lossless format with its stored bitrate, in range', async () => {
+      expect(await loadWith({ format: 'flac', bitrate: 192 })).toMatchObject({ format: 'flac', bitrate: 192 })
+      expect((await loadWith({ format: 'wav', bitrate: 9999 })).bitrate).toBe(320)
+    })
+  })
 })

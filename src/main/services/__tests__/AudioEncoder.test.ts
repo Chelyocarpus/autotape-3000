@@ -148,6 +148,61 @@ describe('buildEncodeArgs', () => {
     expect(args.at(-1)).toBe(tmp)
   })
 
+  describe('FLAC', () => {
+    it('is lossless: no bitrate, named muxer, ffmpeg default compression', () => {
+      const args = buildEncodeArgs(request({ format: 'flac', output: 'C:\\Music\\song.flac' }), 'C:\\Music\\song.flac.part', false)
+      expect(valueAfter(args, '-codec:a')).toBe('flac')
+      expect(valueAfter(args, '-compression_level')).toBe('5')
+      expect(valueAfter(args, '-f')).toBe('flac')
+      expect(args).not.toContain('-b:a')
+      expect(args).not.toContain('-id3v2_version')
+    })
+
+    it('embeds the cover as the front cover', () => {
+      const args = buildEncodeArgs(request({ format: 'flac', tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } }), 'C:\\Music\\song.flac.part', true)
+      expect(args.filter((a) => a === '-i')).toHaveLength(2)
+      expect(valueAfter(args, '-disposition:v')).toBe('attached_pic')
+      expect(args).toContain('comment=Cover (front)')
+    })
+  })
+
+  describe('Opus', () => {
+    it('encodes at 48 kHz at the chosen bitrate in a named Ogg Opus container', () => {
+      const args = buildEncodeArgs(request({ format: 'opus', bitrateKbps: 128 }), 'C:\\Music\\song.opus.part', false)
+      expect(valueAfter(args, '-codec:a')).toBe('libopus')
+      expect(valueAfter(args, '-b:a')).toBe('128k')
+      expect(valueAfter(args, '-ar')).toBe('48000')
+      expect(valueAfter(args, '-f')).toBe('opus')
+    })
+
+    it('leaves the cover out, because the Ogg writer cannot hold a picture', () => {
+      const args = buildEncodeArgs(request({ format: 'opus', tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } }), 'C:\\Music\\song.opus.part', true)
+      expect(args.filter((a) => a === '-i')).toHaveLength(1)
+      expect(args).not.toContain('C:\\Temp\\art.jpg')
+      expect(args).not.toContain('1:v')
+      expect(args).toContain('title=T')
+    })
+  })
+
+  describe('AAC (M4A)', () => {
+    it('uses the AAC encoder in the M4A container, with no second pass over the file', () => {
+      const args = buildEncodeArgs(request({ format: 'm4a', bitrateKbps: 256 }), 'C:\\Music\\song.m4a.part', false)
+      expect(valueAfter(args, '-codec:a')).toBe('aac')
+      expect(valueAfter(args, '-b:a')).toBe('256k')
+      expect(valueAfter(args, '-f')).toBe('ipod')
+      expect(args).not.toContain('-movflags')
+      expect(args).not.toContain('-id3v2_version')
+    })
+
+    it('embeds the cover without custom-tag mode, which would drop it', () => {
+      const args = buildEncodeArgs(request({ format: 'm4a', tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } }), 'C:\\Music\\song.m4a.part', true)
+      expect(args.filter((a) => a === '-i')).toHaveLength(2)
+      expect(valueAfter(args, '-disposition:v')).toBe('attached_pic')
+      expect(args).not.toContain('comment=Cover (front)')
+      expect(args).not.toContain('use_metadata_tags')
+    })
+  })
+
   it('refuses to build an encode for WAV, which is copied', () => {
     expect(() => buildEncodeArgs(request({ format: 'wav' }), tmp, false)).toThrow(/WAV/)
   })
@@ -300,6 +355,34 @@ describe('encodeRecording', () => {
     })
   })
 
+  it('ignores the bitrate setting for FLAC, which has none, so a stray value cannot stop a save', async () => {
+    nextRun()
+    await encodeRecording(request({ format: 'flac', output: 'C:\\Music\\song.flac', bitrateKbps: 0 }))
+    expect(execFileMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still refuses a nonsense bitrate for a format that uses one', async () => {
+    await expect(encodeRecording(request({ format: 'opus', bitrateKbps: 0 }))).rejects.toThrow('Invalid bitrate')
+    expect(execFileMock).not.toHaveBeenCalled()
+  })
+
+  describe('a format that cannot hold a cover', () => {
+    it('is encoded once, without the cover, and an ffmpeg failure is not retried', async () => {
+      nextRun(new Error('disk full'))
+      await expect(
+        encodeRecording(request({ format: 'opus', output: 'C:\\Music\\song.opus', tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } }))
+      ).rejects.toThrow('disk full')
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      expect(argsOf(0)).not.toContain('C:\\Temp\\art.jpg')
+    })
+
+    it('moves the finished file into place', async () => {
+      nextRun()
+      await encodeRecording(request({ format: 'opus', output: 'C:\\Music\\song.opus', tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } }))
+      expect(renameSync).toHaveBeenCalledWith('C:\\Music\\song.opus.part', 'C:\\Music\\song.opus')
+    })
+  })
+
   describe('numbers and formats that make no sense are refused before ffmpeg runs', () => {
     it.each([
       ['a NaN bitrate', { bitrateKbps: NaN }],
@@ -401,6 +484,82 @@ describe('retrimFile', () => {
       expect(valueAfter(fallback, '-map_metadata')).toBe('0')
       expect(fallback).toContain('0:v?')
       expect(renameSync).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('other formats', () => {
+    it('trims a FLAC by decoding and encoding it again: lossless, so no source and no bitrate probe', async () => {
+      nextRun()
+
+      const result = await retrimFile('C:\\rec\\song.flac', 1, 3, 'C:\\Temp\\autotape_source.wav')
+
+      expect(result).toEqual({ usedLosslessSource: false })
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      const args = argsOf(0)
+      expect(valueAfter(args, '-i')).toBe('C:\\rec\\song.flac')
+      expect(args).not.toContain('C:\\Temp\\autotape_source.wav')
+      expect(valueAfter(args, '-codec:a')).toBe('flac')
+      expect(args).not.toContain('-b:a')
+      expect(valueAfter(args, '-map_metadata')).toBe('0')
+      expect(args).toContain('0:v?')
+      expect(renameSync).toHaveBeenCalledWith('C:\\rec\\song.flac.retrim.flac', 'C:\\rec\\song.flac')
+    })
+
+    it('trims an Opus from the lossless source at the original bitrate, without a cover mapping', async () => {
+      nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 128 kb/s\n  Stream #0:0: Audio: opus, 48000 Hz, stereo, fltp')
+      nextRun()
+
+      const result = await retrimFile('C:\\rec\\song.opus', 1, 5, 'C:\\Temp\\autotape_source.wav')
+
+      expect(result).toEqual({ usedLosslessSource: true })
+      const args = argsOf(1)
+      expect(valueAfter(args, '-codec:a')).toBe('libopus')
+      expect(valueAfter(args, '-b:a')).toBe('128k')
+      expect(valueAfter(args, '-ar')).toBe('48000')
+      expect(args).not.toContain('1:v?')
+      expect(valueAfter(args, '-map_metadata')).toBe('1')
+      expect(renameSync).toHaveBeenCalledWith('C:\\rec\\song.opus.retrim.opus', 'C:\\rec\\song.opus')
+    })
+
+    it.each([
+      ['from the lossless source', true, '1'],
+      ['from the file itself', false, '0']
+    ])('copies the audio stream tags too when retrimming an Opus %s (Opus keeps them there)', async (_name, withSource, input) => {
+      nextProbe(PROBE_192)
+      nextRun()
+
+      await retrimFile('C:\\rec\\song.opus', 1, 5, withSource ? 'C:\\Temp\\autotape_source.wav' : undefined)
+
+      const args = argsOf(1)
+      expect(valueAfter(args, '-map_metadata')).toBe(input)
+      expect(valueAfter(args, '-map_metadata:s:a:0')).toBe(`${input}:s:a:0`)
+    })
+
+    it('trims an M4A from the lossless source, keeping the old cover', async () => {
+      nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 256 kb/s\n  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 256 kb/s')
+      nextRun()
+
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\autotape_source.wav')
+
+      expect(result).toEqual({ usedLosslessSource: true })
+      const args = argsOf(1)
+      expect(valueAfter(args, '-codec:a')).toBe('aac')
+      expect(valueAfter(args, '-b:a')).toBe('256k')
+      expect(valueAfter(args, '-f')).toBe('ipod')
+      expect(args).toContain('1:v?')
+      expect(renameSync).toHaveBeenCalledWith('C:\\rec\\song.m4a.retrim.m4a', 'C:\\rec\\song.m4a')
+    })
+
+    it('falls back to the file itself for an M4A when the source is gone', async () => {
+      nextProbe(PROBE_192)
+      nextRun(new Error('source gone'))
+      nextRun()
+
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\gone.wav')
+
+      expect(result).toEqual({ usedLosslessSource: false })
+      expect(valueAfter(argsOf(2), '-i')).toBe('C:\\rec\\song.m4a')
+      expect(argsOf(2)).toContain('0:v?')
     })
   })
 

@@ -1,6 +1,6 @@
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
-import { MEDIA_FORMAT_IDS } from '../../shared/audioFormats'
+import { MEDIA_FORMAT_IDS, getAudioFormat, nearestBitrate, usesBitrate } from '../../shared/audioFormats'
 import type { DuplicateAction, MediaFormat, MidSongStart, PartialSongs, UserSettings } from '../../shared/types'
 import { logWarn } from './log'
 
@@ -12,6 +12,23 @@ const MIN_BITRATE = 64
 const MAX_BITRATE = 320
 const MAX_MIN_SAVE_SECONDS = 3600
 const MAX_SHORT_STRING = 512
+const DEFAULT_FORMAT: MediaFormat = 'mp3'
+const DEFAULT_BITRATE = 320
+
+/**
+ * Makes the format and bitrate agree: a format the app does not know becomes MP3, a bitrate that is
+ * not a number becomes the default, and the bitrate moves to the closest choice the format offers
+ * (320 kbps does not exist for Opus). FLAC and WAV have no bitrate, so theirs is only kept in range.
+ * Used on the settings file as read (it can be edited by hand, or written by another version) and
+ * on every save, so the Settings screen and the encoder never meet a pair they cannot handle.
+ */
+export function fitFormatAndBitrate(settings: UserSettings): UserSettings {
+  const format = FORMATS.find((f) => f === settings.format) ?? DEFAULT_FORMAT
+  const rawBitrate = typeof settings.bitrate === 'number' && Number.isFinite(settings.bitrate) ? settings.bitrate : DEFAULT_BITRATE
+  const clamped = Math.min(MAX_BITRATE, Math.max(MIN_BITRATE, Math.round(rawBitrate)))
+  const spec = getAudioFormat(format)
+  return { ...settings, format, bitrate: usesBitrate(spec) ? nearestBitrate(spec, clamped) : clamped }
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -81,5 +98,5 @@ export function sanitizeSettings(
   })
 
   if (rejected.length > 0) logWarn(`[Settings] ignored invalid value(s) for: ${rejected.join(', ')}`)
-  return { settings: out, rejected }
+  return { settings: fitFormatAndBitrate(out), rejected }
 }
