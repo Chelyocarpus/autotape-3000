@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
 import { Button } from './ui/button'
 import { Label } from './ui/label'
 import { Switch } from './ui/switch'
 import { useUpdates } from '../hooks/useIpc'
+import { useInstallUpdate } from '../hooks/useInstallUpdate'
 import type { UpdateOutcome, UpdateState } from '../types'
 
 /** "152.3 MB", "820 KB": a size a person can read at a glance. */
@@ -60,28 +60,7 @@ export function UpdateSection({
 }) {
   const { state, outcome } = useUpdates()
   // Why the last "Restart to update" did nothing, so the user knows what to do.
-  const [installNote, setInstallNote] = useState<string | null>(null)
-  // True from the click until the main process has answered. The ref blocks a second click that lands
-  // before the next render; the state disables the button so the user can see it was taken.
-  const installPending = useRef(false)
-  const [installBusy, setInstallBusy] = useState(false)
-
-  async function install() {
-    if (installPending.current) return
-    installPending.current = true
-    setInstallBusy(true)
-    setInstallNote(null)
-    try {
-      const result = await window.electronAPI.installUpdate()
-      if (result === 'busy') setInstallNote('Stop recording and wait for saving to finish, then try again.')
-      else if (result === 'not-ready') setInstallNote('The update isn’t ready yet.')
-    } catch {
-      setInstallNote('Couldn’t start the update. Try again.')
-    } finally {
-      installPending.current = false
-      setInstallBusy(false)
-    }
-  }
+  const { install, busy: installBusy, note: installNote } = useInstallUpdate()
 
   const action: { label: string; run: () => void; disabled?: boolean } | null = (() => {
     if (!state) return null

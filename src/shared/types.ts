@@ -81,9 +81,9 @@ export type UpdateState =
   | { kind: 'idle'; lastCheckedAt: number | null }
   | { kind: 'checking' }
   | { kind: 'up-to-date'; checkedAt: number }
-  | { kind: 'available'; version: string; sizeBytes: number }
+  | { kind: 'available'; version: string; sizeBytes: number; notes?: string }
   | { kind: 'downloading'; version: string; percent: number }
-  | { kind: 'ready'; version: string }
+  | { kind: 'ready'; version: string; notes?: string }
   | { kind: 'installing'; version: string }
   | { kind: 'error'; during: 'check' | 'download' | 'install'; message: string }
 

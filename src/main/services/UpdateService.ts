@@ -20,8 +20,41 @@ export const CHECK_TIMEOUT_MS = 60_000
 export const MANUAL_COOLDOWN_MS = 15_000
 /** The updater waits 60 s for the app to exit; if the app is still here after this, the update did not start. */
 export const INSTALL_WATCHDOG_MS = 90_000
+/** The release notes passed to the window are cut to this many characters (the feed's text is not ours). */
+export const NOTES_MAX_CHARS = 8_000
+const NOTES_CUT_NOTICE = '(The rest of the notes is in the changelog on GitHub.)'
 /** An install note older than this is not about the last update, so it is dropped unread. */
 const OUTCOME_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * The release notes from the feed, made safe to pass to the window: only text, line endings made
+ * the same, and no longer than NOTES_MAX_CHARS. Anything else (missing, empty, not a string) is no notes.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A feed field of the wrong type or missing: no notes, never a thrown error that would fail a check.
+ * - An enormous note: it is cut at the last whole line within the limit (or at the last space when a
+ *   single line is longer than the limit, and never in the middle of an emoji) and says so, so the
+ *   window never has to lay out megabytes and the reader knows the text is not the whole of it.
+ */
+export function cleanReleaseNotes(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const text = raw.replace(/\r\n/g, '\n').trim()
+  if (text === '') return undefined
+  if (text.length <= NOTES_MAX_CHARS) return text
+  let head = text.slice(0, NOTES_MAX_CHARS)
+  const lastBreak = head.lastIndexOf('\n')
+  if (lastBreak > 0) {
+    head = head.slice(0, lastBreak)
+  } else {
+    const lastSpace = head.lastIndexOf(' ')
+    if (lastSpace > 0) head = head.slice(0, lastSpace)
+    // A cut between the two halves of a character outside the basic plane would leave half of it.
+    const last = head.charCodeAt(head.length - 1)
+    if (last >= 0xd800 && last <= 0xdbff) head = head.slice(0, -1)
+  }
+  const kept = head.trimEnd()
+  return `${kept}\n\n${NOTES_CUT_NOTICE}`
+}
 
 /** The part of Velopack's UpdateManager this service uses. */
 export interface UpdateManagerLike {
@@ -211,7 +244,8 @@ export class UpdateService {
       this._info = info
       const sizeBytes = info.DeltasToTarget.length > 0 ? info.DeltasToTarget.reduce((sum, d) => sum + d.Size, 0) : target.Size
       log(`[Update] v${target.Version} is available (${sizeBytes} bytes to download, ${info.DeltasToTarget.length > 0 ? 'delta' : 'full'})`)
-      this._set({ kind: 'available', version: target.Version, sizeBytes })
+      const notes = cleanReleaseNotes(target.NotesMarkdown)
+      this._set({ kind: 'available', version: target.Version, sizeBytes, ...(notes ? { notes } : {}) })
     } catch (err) {
       this._lastCheckEndedAt = this._now()
       logWarn('[Update] Check failed', err)
@@ -259,7 +293,8 @@ export class UpdateService {
         this._set({ kind: 'downloading', version, percent })
       })
       log(`[Update] v${version} downloaded`)
-      this._set({ kind: 'ready', version })
+      const notes = cleanReleaseNotes(info.TargetFullRelease.NotesMarkdown)
+      this._set({ kind: 'ready', version, ...(notes ? { notes } : {}) })
     } catch (err) {
       logWarn(`[Update] Download of v${version} failed`, err)
       this._set({ kind: 'error', during: 'download', message: DOWNLOAD_FAILED })

@@ -6,6 +6,8 @@ import {
   INSTALL_WATCHDOG_MS,
   MANUAL_COOLDOWN_MS,
   START_DELAY_MS,
+  NOTES_MAX_CHARS,
+  cleanReleaseNotes,
   UpdateService,
   type UpdateManagerLike
 } from '../UpdateService'
@@ -28,9 +30,14 @@ function asset(version: string, size: number, type = 'Full') {
   }
 }
 
-function info(version = '2.8.0', opts: { deltaSizes?: number[]; downgrade?: boolean; size?: number } = {}): UpdateInfo {
+function info(
+  version = '2.8.0',
+  opts: { deltaSizes?: number[]; downgrade?: boolean; size?: number; notes?: unknown } = {}
+): UpdateInfo {
+  const target = asset(version, opts.size ?? 150_000_000)
+  if ('notes' in opts) (target as { NotesMarkdown: unknown }).NotesMarkdown = opts.notes
   return {
-    TargetFullRelease: asset(version, opts.size ?? 150_000_000),
+    TargetFullRelease: target,
     DeltasToTarget: (opts.deltaSizes ?? []).map((s) => asset(version, s, 'Delta')),
     IsDowngrade: opts.downgrade ?? false
   }
@@ -195,6 +202,62 @@ describe('check', () => {
     vi.advanceTimersByTime(MANUAL_COOLDOWN_MS + 1)
     await service.check({ manual: true })
     expect(manager.checkForUpdatesAsync).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('release notes', () => {
+  async function checked(notes: unknown) {
+    const ctx = setup({ manager: makeManager() })
+    ctx.manager.checkForUpdatesAsync.mockResolvedValue(info('2.8.0', { notes }))
+    await ctx.service.check({ manual: false })
+    return ctx
+  }
+
+  it('passes the notes of the new version with the available update, and on to ready', async () => {
+    const ctx = await checked('### Added\r\n\r\n- **New** thing.\r\n')
+    expect(ctx.service.state).toEqual({ kind: 'available', version: '2.8.0', sizeBytes: 150_000_000, notes: '### Added\n\n- **New** thing.' })
+    await ctx.service.download()
+    expect(ctx.service.state).toEqual({ kind: 'ready', version: '2.8.0', notes: '### Added\n\n- **New** thing.' })
+  })
+
+  it('has no notes key at all when the feed has none, an empty string, spaces or a value that is not text', async () => {
+    for (const bad of [undefined, null, '', '  \n ', 42, { text: 'x' }, ['a']]) {
+      const ctx = await checked(bad)
+      expect(ctx.service.state).toEqual({ kind: 'available', version: '2.8.0', sizeBytes: 150_000_000 })
+      expect('notes' in ctx.service.state).toBe(false)
+    }
+  })
+
+  it('cuts very long notes at a whole line and says they were cut', async () => {
+    const line = '- **Item** ' + 'word '.repeat(20).trim()
+    const lines = Array.from({ length: 400 }, () => line).join('\n')
+    expect(lines.length).toBeGreaterThan(NOTES_MAX_CHARS)
+    const ctx = await checked(lines)
+    const notes = (ctx.service.state as { notes: string }).notes
+    expect(notes.length).toBeLessThanOrEqual(NOTES_MAX_CHARS + 120)
+    expect(notes.endsWith('(The rest of the notes is in the changelog on GitHub.)')).toBe(true)
+    const body = notes.split('\n\n(The rest')[0]
+    expect(body.split('\n').every((l) => l === line)).toBe(true)
+  })
+
+  it('cuts one very long line at a space, and never inside an emoji', () => {
+    const oneLine = 'word '.repeat(2_000).trim()
+    const cut = cleanReleaseNotes(oneLine) as string
+    expect(cut.split('\n\n')[0].endsWith('word')).toBe(true)
+    expect(cut.length).toBeLessThanOrEqual(NOTES_MAX_CHARS + 120)
+
+    // 4,000 emoji are 8,000 UTF-16 units; one more unit would land between the two halves of one.
+    const emoji = 'x' + '😀'.repeat(4_000)
+    const out = cleanReleaseNotes(emoji) as string
+    expect(out.split('\n\n')[0]).not.toMatch(/[\ud800-\udbff]$/)
+    // No lone high surrogate anywhere in the result.
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(out)).toBe(false)
+  })
+
+  it('keeps notes that are exactly at the limit whole', () => {
+    const exact = 'x'.repeat(NOTES_MAX_CHARS)
+    expect(cleanReleaseNotes(exact)).toBe(exact)
+    expect(cleanReleaseNotes(exact + 'y')).not.toBe(exact + 'y')
   })
 })
 

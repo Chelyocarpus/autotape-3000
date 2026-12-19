@@ -6,6 +6,7 @@ import { RecordingLog, THUMB_SIZE_KEY, parseThumbSize, type ThumbSize } from './
 import { SettingsPanel } from './components/SettingsPanel'
 import { OnboardingWizard, ONBOARDING_KEY } from './components/OnboardingWizard'
 import { SongTrimModal } from './components/SongTrimModal'
+import { UpdatePrompt } from './components/UpdatePrompt'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './components/ui/tabs'
 import { Card, CardContent } from './components/ui/card'
 import { Separator } from './components/ui/separator'
@@ -239,6 +240,9 @@ export function App() {
       )}
 
       {showSilenceDialog && <SilenceDialog onDismiss={dismissSilence} />}
+
+      {/* Never over a recording or another dialog: it waits and shows when the window is free. */}
+      <UpdatePrompt suppressed={isRecording || stopPending || showOnboarding || trimEntry !== null || showSilenceDialog} />
     </div>
     </TooltipProvider>
   )

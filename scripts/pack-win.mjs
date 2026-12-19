@@ -18,13 +18,19 @@
  * - Silent failure: every step's exit code is checked, and the first failure stops the script with
  *   a non-zero exit, so a release is never uploaded from a half-finished pack.
  * - Wrong architecture: --runtime win-x64 is passed, because vpk otherwise packs for x86.
+ * - Release notes from the wrong place: they come from this version's own section in changelog.md and
+ *   are written to a temp file named for the version (not into dist/velopack, whose files are all
+ *   uploaded). A version with no changelog entry still packs, with a clear warning, because a
+ *   hotfix should not be blocked by missing notes; its update prompt then shows no notes.
  * - Tool version drift: `dotnet tool restore` installs the vpk version pinned in dotnet-tools.json,
  *   which must match the velopack package in package.json.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { extractReleaseNotes } from './release-notes.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -65,6 +71,27 @@ if (process.argv.includes('--fetch-previous')) {
   run(['vpk', 'download', 'github', '--repoUrl', pkg.homepage, '--outputDir', outputDir])
 }
 
+// The notes ride inside the package and the release feed; the app shows them before the user updates.
+let notes = null
+let notesFile = null
+try {
+  notes = extractReleaseNotes(readFileSync(join(root, 'changelog.md'), 'utf8'), pkg.version)
+  if (notes) {
+    // A directory of its own, so two packs at once never share or delete each other's file.
+    const dir = mkdtempSync(join(tmpdir(), 'autotape-notes-'))
+    notesFile = join(dir, 'notes.md')
+    writeFileSync(notesFile, notes)
+    // run() exits the process on a failure, so cleanup is tied to the exit itself.
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+  } else {
+    console.warn(`\nWarning: changelog.md has no notes for ${pkg.version} (no entry, or an empty one). The update prompt will show no release notes.\n`)
+  }
+} catch (err) {
+  notes = null
+  notesFile = null
+  console.warn(`\nWarning: could not prepare the release notes (${err instanceof Error ? err.message : err}). Packing without them.\n`)
+}
+
 run([
   'vpk', 'pack',
   '--packId', PACK_ID,
@@ -75,6 +102,7 @@ run([
   '--packTitle', 'Autotape 3000',
   '--packAuthors', pkg.author,
   '--icon', join(root, 'build', 'icon.ico'),
+  ...(notes ? ['--releaseNotes', notesFile] : []),
   '--outputDir', outputDir
 ])
 
