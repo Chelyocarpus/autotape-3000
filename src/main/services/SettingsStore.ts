@@ -18,7 +18,8 @@ const DEFAULTS: UserSettings = {
   folderTemplate: '',
   ffmpegPath: '',
   midSongStart: 'ask',
-  partialSongs: 'keep'
+  partialSongs: 'keep',
+  autoCheckUpdates: true
 }
 
 function settingsPath(): string {

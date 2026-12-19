@@ -29,6 +29,13 @@ function makeElectronApiMock(): Window['electronAPI'] {
   return {
     getAppVersion: () => Promise.resolve('0.0.0-test'),
 
+    getUpdateState: () => Promise.resolve({ kind: 'unsupported' as const, reason: 'test' }),
+    getUpdateOutcome: () => Promise.resolve(null),
+    checkForUpdates: () => Promise.resolve({ kind: 'unsupported' as const, reason: 'test' }),
+    downloadUpdate: () => Promise.resolve({ kind: 'unsupported' as const, reason: 'test' }),
+    installUpdate: () => Promise.resolve('not-ready' as const),
+    onUpdateState: () => () => {},
+
     getTheme: () => Promise.resolve('dark' as const),
     saveTheme: () => Promise.resolve(),
 
@@ -61,7 +68,7 @@ function makeElectronApiMock(): Window['electronAPI'] {
       minSaveSeconds: 0,
       folderTemplate: '',
       ffmpegPath: '',
-      midSongStart: 'ask', partialSongs: 'keep'
+      midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
     }),
     saveSettings: () => Promise.resolve(),
 

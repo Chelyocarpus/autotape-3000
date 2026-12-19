@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Late-started songs are marked** A song saved from the middle shows an hourglass in the recordings list, and its details say how much is missing.
 - **Each song says whether it was recorded in full** Every saved song has a mark in the recordings list. A green check means the whole song is there. An hourglass means the start is missing. A fast-forward means your player moved to the next song before this one ended. An octagon with an X means recording stopped before the song ended. A question mark means your player didn't report the song's length, so Autotape couldn't check. Point at a song's picture or name to see how much is missing.
 - **A setting for incomplete songs** Under **Settings → Behavior**, "Incomplete Songs" decides what happens to a song that is missing its start or end: keep it with the rest (the default), move it to a `_partial` folder, or don't save it. Without a reported length only the start can be checked, so a song you started partway through counts and one with an unknown end does not. "Don't save them" never deletes a recording you ended with stop or pause: it goes to `_partial` instead.
+- **Autotape updates itself** Open **Settings → Updates**. Autotape checks for a new version 30 seconds after it starts and every six hours, and tells you when one is ready. Press **Download**, then **Restart to update**. When it can, Autotape downloads only what changed, so an update that touches only the app's own code is a small download. It won't restart while you record or while a song saves. Switch off **Check for updates automatically** to stop the background checks.
 
 ### Changed
 
@@ -22,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The song position is current** Autotape used to read the position from the player's last update, which could be minutes old. It now adds the time since then.
 - **Saving a song takes one pass** Autotape used to save the song, then open the whole file again to add the title, artist and cover. One step does both now, so saving is quicker.
 - **The bitrate list follows the format** Changing the format moves your bitrate to the closest choice the new format offers.
+- **New installer and portable download** The installer is now `Autotape3000-win-Setup.exe`. It is about 184 MB, up from about 150 MB. The portable version is now a zip file: unzip it and open `Autotape 3000.exe`. It no longer unpacks itself into a temp folder on every launch. Earlier versions can't update themselves, so install this one by hand. With the installer, run it once and remove the old copy in Windows Settings. Your settings stay. With the portable version, copy your old `Autotape3000-data` folder next to `Autotape 3000.exe`.
 
 ### Fixed
 

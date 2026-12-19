@@ -6,7 +6,9 @@ import type {
   AudioDevice,
   SourceSessionOption,
   MidSongChoice,
-  RecorderPhase
+  RecorderPhase,
+  UpdateState,
+  UpdateOutcome
 } from '../types'
 import type { ElectronAPI } from '../../../preload'
 import { describeError } from '../../../shared/errors'
@@ -255,6 +257,32 @@ export function useAppVersion(): string {
     window.electronAPI.getAppVersion().then(setVersion).catch(() => {})
   }, [])
   return version
+}
+
+/**
+ * The app's update state, kept current by pushes from the main process.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A stale first answer overwriting a newer push: the window subscribes first and the fetched state
+ *   only fills in when no push has arrived yet.
+ * - Updating an unmounted panel: both the subscription and the fetch are dropped on unmount.
+ */
+export function useUpdates(): { state: UpdateState | null; outcome: UpdateOutcome | null } {
+  const [state, setState] = useState<UpdateState | null>(null)
+  const [outcome, setOutcome] = useState<UpdateOutcome | null>(null)
+  useEffect(() => {
+    let live = true
+    const off = window.electronAPI.onUpdateState((s) => {
+      if (live) setState(s)
+    })
+    window.electronAPI.getUpdateState().then((s) => live && setState((prev) => prev ?? s)).catch(() => {})
+    window.electronAPI.getUpdateOutcome().then((o) => live && setOutcome(o)).catch(() => {})
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+  return { state, outcome }
 }
 
 // ─── Settings store ─────────────────────────────────────────────────────────

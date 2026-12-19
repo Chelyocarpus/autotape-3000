@@ -42,8 +42,8 @@ A Windows desktop app that records system audio per track. It watches the Window
 
 ## Getting Started
 
-1. Download the latest release from the [Releases](https://github.com/Chelyocarpus/autotape-3000/releases) page: `Autotape3000-setup.exe` for the installer or `Autotape3000-portable.exe` for the portable version (no install needed).
-2. Run the installer or launch the portable executable. It doesn't need admin rights. [Installer or portable?](#installer-or-portable) compares the two.
+1. Download the latest release from the [Releases](https://github.com/Chelyocarpus/autotape-3000/releases) page: `Autotape3000-win-Setup.exe` for the installer or `Autotape3000-win-Portable.zip` for the portable version (unzip it anywhere, no install needed).
+2. Run the installer, or open `Autotape 3000.exe` in the unzipped portable folder. Neither needs admin rights. [Installer or portable?](#installer-or-portable) compares the two.
 3. On first launch, a setup wizard prompts you to choose an audio device and output folder.
 4. Hit the record button, then play music in any GSMTC-enabled app. Recordings split with each track change.
 5. To stop, click the button once to finish the current song and then stop, or click it twice to stop right away.
@@ -63,17 +63,15 @@ Under **Settings → Behavior**, **Incomplete Songs** decides what happens to a 
 
 Both downloads are the same app. They differ in where the files live.
 
-| | Installer (`Autotape3000-setup.exe`) | Portable (`Autotape3000-portable.exe`) |
+| | Installer (`Autotape3000-win-Setup.exe`) | Portable (`Autotape3000-win-Portable.zip`) |
 |---|---|---|
-| Setup | Installs for your Windows user and adds a Start menu entry | Nothing to install. Run the file from any folder |
-| Starts | Quickly | A little slower. The exe unpacks itself into a temp folder on every launch |
-| Settings, theme, window position, log | `%APPDATA%\autotape3000` | `Autotape3000-data` next to the exe |
-| Moving to another PC | Copy your settings by hand | Copy the exe and its `Autotape3000-data` folder |
-| Updating | Run the new installer. Your settings stay | Replace the exe. Keep the `Autotape3000-data` folder |
-| Removing | Uninstall in Windows Settings. Your settings stay in `%APPDATA%` until you delete them | Delete the exe and the `Autotape3000-data` folder |
-| Antivirus | ffmpeg and the helper program sit in the install folder | They appear in a temp folder on every launch, so antivirus tools may scan or block them |
+| Setup | Installs for your Windows user and adds Desktop and Start menu shortcuts | Nothing to install. Unzip it into any folder and run `Autotape 3000.exe` |
+| Settings, theme, window position, log | `%APPDATA%\autotape3000` | `Autotape3000-data` next to `Autotape 3000.exe` |
+| Moving to another PC | Copy your settings by hand | Copy the whole folder, including `Autotape3000-data` |
+| Updating | Autotape updates itself. See [Updates](#updates) | Autotape updates itself. See [Updates](#updates) |
+| Removing | Uninstall in Windows Settings. Your settings stay in `%APPDATA%` until you delete them | Delete the folder |
 
-**Pick the installer** if the app stays on one PC. It starts faster and gives you a Start menu entry and an uninstaller.
+**Pick the installer** if the app stays on one PC. You get shortcuts and an uninstaller.
 
 **Pick portable** if you can't install software, want to try the app first, or want it on a USB stick or a synced folder along with its settings.
 
@@ -82,7 +80,21 @@ Things to know about portable:
 - **Recordings are not in the data folder.** They go to the output folder you chose in Settings, which defaults to `Music\Autotape 3000` on the PC you run it on. Choose a folder on the same stick if you want them to travel with the app.
 - **It starts with fresh settings.** To bring over settings from the installed version, copy `settings.json` from `%APPDATA%\autotape3000` into `Autotape3000-data`. Pick the audio device again on a different PC, because device names differ between machines.
 - **The folder must be writable.** On a disc, a locked network share or a protected folder like `Program Files`, Autotape falls back to `%APPDATA%\autotape3000` and writes the reason to the log.
-- **You need to update it by hand.** Neither build updates itself yet.
+- **Updates keep your data.** An update replaces the `current` folder inside the portable folder. `Autotape3000-data` and the files beside it stay.
+- **Moving from the old portable exe.** Unzip the new version, then copy the old `Autotape3000-data` folder next to `Autotape 3000.exe`.
+
+---
+
+## Updates
+
+Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, **Settings → Updates** says so. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
+
+- **Recording is safe.** **Restart to update** refuses while you record, while a song saves or while a trim runs. Stop recording first.
+- **You decide.** Autotape downloads nothing until you press **Download**, and installs nothing until you press **Restart to update**.
+- **Privacy.** Each check contacts GitHub, which sees your IP address. Switch off **Check for updates automatically** to stop the background checks. **Check for updates** still works.
+- **If an update fails,** Settings says the update didn't install and keeps you on your current version. The log has the details (`[Update]` lines).
+- **Versions before this feature can't update themselves.** Install the new version once by hand. With the installer, run the new `Autotape3000-win-Setup.exe`, then remove the old copy in Windows Settings. Your settings stay, because both use the same `%APPDATA%\autotape3000` folder.
+- **Copies started from source** (`pnpm dev`) can't update. Settings → Updates says so.
 
 ---
 
@@ -130,6 +142,7 @@ All settings are in the **Settings** tab:
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
 | Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
 | When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
+| Check for updates automatically | On | Looks for a new version when Autotape starts and every six hours. Nothing downloads until you press **Download** |
 | ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
 
 ---
@@ -144,7 +157,7 @@ Autotape writes a log file you can attach to a bug report:
 
 The portable version writes it to `Autotape3000-data\logs\autotape.log` next to the exe instead.
 
-It records startup, each song that starts or stops recording, and any error with its details. The folder keeps the current file and up to three older ones (`autotape.1.log` to `autotape.3.log`), about 4 MB in total. Old lines are deleted automatically.
+It records startup, each update check, each song that starts or stops recording, and any error with its details. The folder keeps the current file and up to three older ones (`autotape.1.log` to `autotape.3.log`), about 4 MB in total. Old lines are deleted automatically.
 
 The log includes song titles and artist names, plus the folder paths Autotape saves to. Look it over before you post it.
 
@@ -153,14 +166,25 @@ The log includes song titles and artist names, plus the folder paths Autotape sa
 ## Development
 This is optional and not needed to run the app, but if you want to build from source or contribute, here are the instructions:
 
-Building needs [Node.js](https://nodejs.org/) 22 or newer, [pnpm](https://pnpm.io/) and the [.NET SDK](https://dotnet.microsoft.com/download) 9 or newer. The .NET SDK builds the small helper that reads what your player is playing.
+Building needs [Node.js](https://nodejs.org/) 22 or newer, [pnpm](https://pnpm.io/) and the [.NET SDK](https://dotnet.microsoft.com/download) 9 or newer. The .NET SDK builds the small helper that reads what your player is playing, and runs `vpk`, the Velopack packer (`dotnet tool restore` installs the pinned version).
 
 ```bash
 pnpm install              # install dependencies
 pnpm build:gsmtc-helper   # build the player helper → resources/gsmtc-helper/
 pnpm dev                  # start dev server with HMR
-pnpm build:win            # build the helper + package Windows installer → dist/
+pnpm build:win            # build the helper and the app, then pack with Velopack → dist/velopack/
 ```
+
+`pnpm build:win` packs the version in `package.json` into `dist/velopack/`: the installer, the portable zip, the full update package (`Autotape3000-<version>-full.nupkg`) and `releases.win.json`. Upload every file to one GitHub release. The updater reads `releases.win.json` and the `.nupkg` files, so a release with only the `.exe` and `.zip` files offers no updates. To also make a small delta package for people on the last release, run the steps by hand and let the pack step download that release first:
+
+```bash
+pnpm build:gsmtc-helper
+pnpm build
+pnpm exec electron-builder --win
+pnpm pack:win --fetch-previous
+```
+
+`pnpm dev` is not a Velopack install, so Settings → Updates reports that updates are off.
 
 `pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work.
 
@@ -173,5 +197,6 @@ pnpm build:win            # build the helper + package Windows installer → dis
 - [Radix UI](https://www.radix-ui.com/) + [Tailwind CSS](https://tailwindcss.com/) v4
 - [node-id3](https://github.com/Zazama/node-id3): ID3 metadata tagging
 - [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static): bundled ffmpeg binary (ffmpeg 6.1.1, GPL build)
+- [Velopack](https://velopack.io/): installer, portable build and self-updates
 - .NET 9 + WinRT: event-driven GSMTC integration
 - PowerShell: one-shot GSMTC metadata and album art extraction

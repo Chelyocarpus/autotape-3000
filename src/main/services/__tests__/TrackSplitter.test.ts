@@ -751,6 +751,79 @@ describe('TrackSplitter', () => {
     })
   })
 
+  describe('isBusy (an app update must wait for it to be false)', () => {
+    it('is false when nothing was started, true while listening, false again once stopped', async () => {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      expect(splitter.isBusy).toBe(false)
+      splitter.startListening(makeSettings())
+      expect(splitter.isBusy).toBe(true)
+      await splitter.stopListening()
+      expect(splitter.isBusy).toBe(false)
+    })
+
+    it('stays true while ffmpeg is still stopping, and while the song is being saved, and ends false', async () => {
+      vi.setSystemTime(7_000_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: 'Song A', positionMs: 0 }))
+      await flush()
+
+      // The save is held open so the test can look at each stage.
+      let finishEncode!: () => void
+      encodeMock.mockImplementation(() => new Promise<void>((resolve) => (finishEncode = resolve)))
+      try {
+        FakeRecorder.manualStop = true
+        vi.setSystemTime(7_010_000)
+        const stopping = splitter.stopListening()
+        await flush()
+
+        // Stage 1: listening is already off, ffmpeg has not exited, no save has started.
+        expect((splitter as unknown as { _active: boolean })._active).toBe(false)
+        expect(encodeMock).not.toHaveBeenCalled()
+        expect(splitter.isBusy).toBe(true)
+
+        // Stage 2: ffmpeg is done; the song is being encoded and moved into place. (Stopping also
+        // drops the idle warm recorder, which queues its own stop first, so release them all.)
+        for (let i = 0; i < 3; i++) FakeRecorder.releaseNextStop()
+        for (let i = 0; i < 20 && encodeMock.mock.calls.length === 0; i++) await flush()
+        expect(encodeMock).toHaveBeenCalledTimes(1)
+        expect(splitter.isBusy).toBe(true)
+
+        // Stage 3: the save is done.
+        finishEncode()
+        await stopping
+        await flush()
+        expect(splitter.isBusy).toBe(false)
+      } finally {
+        encodeMock.mockReset()
+        encodeMock.mockResolvedValue(undefined)
+      }
+    })
+
+    it('goes back to false when a save fails, so a failed save cannot block an update for good', async () => {
+      vi.setSystemTime(8_000_000)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.on('error', () => {})
+      splitter.startListening(makeSettings())
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), track({ title: 'Song A', positionMs: 0 }))
+      await flush()
+      encodeMock.mockRejectedValue(new Error('disk full'))
+      try {
+        vi.setSystemTime(8_010_000)
+        await splitter.stopListening()
+        await flush()
+        expect(encodeMock).toHaveBeenCalled()
+        expect(splitter.isBusy).toBe(false)
+      } finally {
+        encodeMock.mockReset()
+        encodeMock.mockResolvedValue(undefined)
+      }
+    })
+  })
+
   describe('stop after this song', () => {
     /** A splitter that is recording `songA`, started at T0. */
     async function recordingSongA(T0: number, settings: Partial<TrackSplitterSettings> = {}) {
@@ -796,6 +869,29 @@ describe('TrackSplitter', () => {
       }
       // The warm recorder was shut down and nothing keeps capturing.
       expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(0)
+    })
+
+    it('isBusy stays true while the outgoing song is still stopping after a "stop after this song" change', async () => {
+      const T0 = 8_300_000
+      const { gsmtc, splitter, finished, songA } = await recordingSongA(T0)
+      await splitter.stopAfterTrack()
+
+      // The song changes while ffmpeg takes its time to stop. The splitter has already swapped in a
+      // new recorder and ended the session, so neither `_active` nor the current recorder shows it.
+      FakeRecorder.manualStop = true
+      vi.setSystemTime(T0 + 5_000)
+      gsmtc.emit('trackChanged', songA, track({ title: 'Song B' }))
+      await flush()
+      expect((splitter as unknown as { _active: boolean })._active).toBe(false)
+      expect(finished).toHaveLength(0)
+      expect(splitter.isBusy).toBe(true)
+
+      for (let i = 0; i < 4; i++) FakeRecorder.releaseNextStop()
+      for (let i = 0; i < 20 && finished.length === 0; i++) await flush()
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+      await flush()
+      expect(splitter.isBusy).toBe(false)
     })
 
     it('does not end on a metadata refresh of the same song', async () => {

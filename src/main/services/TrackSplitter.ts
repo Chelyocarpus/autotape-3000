@@ -41,6 +41,26 @@ function nextEntryId(): string {
   return String(lastEntryId)
 }
 
+/** What _finalizeStoppedRecording needs to turn one stopped recording into a saved (or dropped) song. */
+interface FinalizeArgs {
+  settings: TrackSplitterSettings
+  track: GsmtcTrack
+  startedAt: number
+  tmpWav: string
+  durationSec: number
+  dropIfShortOnTrackChange: boolean
+  trimSec?: number
+  maxDurationSec?: number
+  /** Ms of the song's start that this recording is missing; 0 or absent when it has all of it. */
+  startedLateMs?: number
+  /** Ms of the song's start this recording is missing, however small; counted as covered by the end check. */
+  missingStartMs?: number
+  /** The song's length in ms as confirmed while recording; 0 or absent when unknown. */
+  songMs?: number
+  /** Why recording ended; only used when the end of the song is missing. */
+  endedBy?: EndedBy
+}
+
 export interface TrackSplitterSettings {
   outputDir: string
   format: MediaFormat
@@ -102,6 +122,8 @@ export class TrackSplitter extends EventEmitter {
   private _recorder = new AudioRecorder()
   private _settings: TrackSplitterSettings | null = null
   private _active = false
+  /** Saves (encode + move into place) still running, including ones finishing in the background. */
+  private _savesInFlight = 0
   private _currentTrack: GsmtcTrack | null = null
   private _recordingStartedAt = 0
   private _stopInFlight: Promise<void> | null = null
@@ -512,6 +534,35 @@ export class TrackSplitter extends EventEmitter {
     }
     await this.stopListening()
     return 'stopped'
+  }
+
+  /**
+   * True while anything could still be writing a song: listening is on, a start is being set up,
+   * ffmpeg is running or still stopping, or a stopped recording is being encoded and moved into
+   * place. Used to refuse an app update, which would quit the app and cut off a save.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The gap between "listening off" and "save started": stopListening() clears `_active` before
+   *   ffmpeg has finished stopping, and the save is counted only once ffmpeg is done. In between,
+   *   `_recorder.isRunning` (true until the process exits) and `_stopInFlight` keep this true.
+   * - The gap before listening is on: `_beginInFlight` covers a start that is still being set up.
+   */
+  get isBusy(): boolean {
+    return (
+      this._active ||
+      this._beginInFlight ||
+      this._stopInFlight !== null ||
+      this._recorder.isRunning ||
+      this._savesInFlight > 0
+    )
+  }
+
+  /** Runs one save, counting it while it runs so isBusy sees saves that finish in the background. */
+  private _finalizeStoppedRecording(args: FinalizeArgs): Promise<void> {
+    this._savesInFlight++
+    return this._finalizeStoppedRecordingCore(args).finally(() => {
+      this._savesInFlight--
+    })
   }
 
   /** True while a "stop after this song" request is waiting for the song to end. */
@@ -1379,6 +1430,12 @@ export class TrackSplitter extends EventEmitter {
   /**
    * Stop a specific recorder instance and finalize its recording independently
    * of the currently active recorder. Safe to fire-and-forget with `void`.
+   *
+   * Robustness / pitfalls guarded against:
+   * - An app update quitting while this song's ffmpeg is still stopping: the caller has already
+   *   swapped in a new recorder and cleared the open-stop marker, so neither `_recorder.isRunning` nor
+   *   `_stopInFlight` shows this stop. The save counter is raised before the wait and lowered in
+   *   `finally`, so `isBusy` stays true from the song change until the file is saved or has failed.
    */
   private async _stopAndFinalizeDetached(
     recorder: AudioRecorder,
@@ -1399,6 +1456,7 @@ export class TrackSplitter extends EventEmitter {
     if (!track) return
     const settings = this._settings!
     log(`[Splitter] _stopAndFinalizeDetached: stopping "${track.title}" fast=${options.fastStop} trimSec=${options.trimSec ?? 0}`)
+    this._savesInFlight++
     try {
       const stopRequestedAt = options.stopAt ?? Date.now()
       const tmpWav = await recorder.stop({ fast: options.fastStop === true })
@@ -1435,6 +1493,8 @@ export class TrackSplitter extends EventEmitter {
         error: e.message,
         startedAt
       } satisfies RecordingEntry)
+    } finally {
+      this._savesInFlight--
     }
   }
 
@@ -1608,24 +1668,7 @@ export class TrackSplitter extends EventEmitter {
    * - A partial copy hiding a whole one, or the reverse: duplicates are judged separately inside
    *   "_partial" (see resolveOutputPath), so replaying a song can still produce the whole version.
    */
-  private async _finalizeStoppedRecording(args: {
-    settings: TrackSplitterSettings
-    track: GsmtcTrack
-    startedAt: number
-    tmpWav: string
-    durationSec: number
-    dropIfShortOnTrackChange: boolean
-    trimSec?: number
-    maxDurationSec?: number
-    /** Ms of the song's start that this recording is missing; 0 or absent when it has all of it. */
-    startedLateMs?: number
-    /** Ms of the song's start this recording is missing, however small; counted as covered by the end check. */
-    missingStartMs?: number
-    /** The song's length in ms as confirmed while recording; 0 or absent when unknown. */
-    songMs?: number
-    /** Why recording ended; only used when the end of the song is missing. */
-    endedBy?: EndedBy
-  }): Promise<void> {
+  private async _finalizeStoppedRecordingCore(args: FinalizeArgs): Promise<void> {
     const { settings, track, startedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
     const { trimSec = 0, maxDurationSec } = args
     const startedLateSec = args.startedLateMs && args.startedLateMs > 0 ? Math.round(args.startedLateMs / 1000) : 0

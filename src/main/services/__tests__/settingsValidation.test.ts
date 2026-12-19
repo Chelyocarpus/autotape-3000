@@ -16,7 +16,8 @@ const current: UserSettings = {
   folderTemplate: '',
   ffmpegPath: '',
   midSongStart: 'ask',
-  partialSongs: 'keep'
+  partialSongs: 'keep',
+  autoCheckUpdates: true
 }
 
 describe('sanitizeSettings', () => {
@@ -32,7 +33,8 @@ describe('sanitizeSettings', () => {
       folderTemplate: '{artist}/{album}',
       ffmpegPath: 'C:\\Tools\\ffmpeg.exe',
       midSongStart: 'wait',
-      partialSongs: 'folder'
+      partialSongs: 'folder',
+      autoCheckUpdates: false
     }
     const { settings, rejected } = sanitizeSettings(input, current)
     expect(settings).toEqual(input)
@@ -166,6 +168,18 @@ describe('sanitizeSettings', () => {
   it('treats a non-object payload as "nothing sent"', () => {
     for (const input of [null, undefined, 'x', 5, [1, 2]]) {
       expect(sanitizeSettings(input, current)).toEqual({ settings: current, rejected: [] })
+    }
+  })
+
+  it('accepts only a true or false for the update check, and keeps the stored value otherwise', () => {
+    for (const ok of [true, false]) {
+      expect(sanitizeSettings({ ...current, autoCheckUpdates: ok }, current).settings.autoCheckUpdates, String(ok)).toBe(ok)
+    }
+    const stored = { ...current, autoCheckUpdates: false }
+    for (const bad of ['true', 1, 0, null, undefined, {}, []]) {
+      const { settings, rejected } = sanitizeSettings({ ...stored, autoCheckUpdates: bad }, stored)
+      expect(settings.autoCheckUpdates, String(bad)).toBe(false)
+      expect(rejected, String(bad)).toEqual(['autoCheckUpdates'])
     }
   })
 })

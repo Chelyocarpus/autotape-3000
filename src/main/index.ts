@@ -1,12 +1,14 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, net, screen, nativeTheme, Notification } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
-import { join, extname, resolve, sep } from 'path'
+import { join, dirname, extname, resolve, sep } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { pathToFileURL } from 'url'
 import { release, tmpdir } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { GithubSource, UpdateManager, VelopackApp } from 'velopack'
 import { GsmtcService } from './services/GsmtcService'
+import { UpdateService } from './services/UpdateService'
 import { TrackSplitter } from './services/TrackSplitter'
 import { AudioRecorder } from './services/AudioRecorder'
 import { retrimFile } from './services/AudioEncoder'
@@ -17,7 +19,7 @@ import { loadSettings, saveSettings } from './services/SettingsStore'
 import { setFfmpegOverride, redetectFfmpegPath, resolveFfmpegPath } from './services/FfmpegResolver'
 import { loadTheme, saveTheme, type Theme } from './services/ThemeStore'
 import { sanitizeSettings } from './services/settingsValidation'
-import { flushLog, initLogFile, log, logError, logWarn, setLogLevel } from './services/log'
+import { flushLog, initLogFile, log, logDebug, logError, logWarn, setLogLevel } from './services/log'
 import { isKnownRecording, registerRecording } from './services/RecordingRegistry'
 import {
   assertValidTrimRange,
@@ -29,6 +31,26 @@ import { isAbsoluteWindowsPath } from '../shared/paths'
 import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 import { resolvePortableDataDir } from './portableData'
 
+// Velopack's startup hook. It must run before anything else: when the installer or the updater
+// starts this exe to install, update or uninstall, it does that work here and exits. In a normal
+// start (and in `pnpm dev`, which was not installed by Velopack) it returns and does nothing.
+// Its log lines are delivered later on the event loop, so they reach the log file set up below.
+// Updating is not worth a failed start: if Velopack's native module can't load (for example a
+// security tool removed it), the app starts anyway and Settings → Updates says updates are off.
+try {
+  VelopackApp.build()
+    .setLogger((level, msg) => {
+      if (level === 'warn' || level === 'error') logWarn(`[Velopack] ${msg}`)
+      else logDebug(`[Velopack] ${msg}`)
+    })
+    // A downloaded update is installed only when the user presses "Restart to update", never by a
+    // later start on its own.
+    .setAutoApplyOnStartup(false)
+    .run()
+} catch (err) {
+  logWarn('[Velopack] The startup hook failed; updates are off for this run', err)
+}
+
 // Must be called before app.whenReady() — marks the scheme as safe for fetch() in the renderer.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'autotape-audio', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
@@ -39,10 +61,36 @@ protocol.registerSchemesAsPrivileged([
 // has no console, so this file (<userData>\logs\autotape.log) is where a bug report starts.
 setLogLevel(is.dev ? 'debug' : 'info')
 
+/** Where updates come from: the GitHub releases of this repository. */
+const RELEASES_URL = 'https://github.com/Chelyocarpus/autotape-3000'
+
+/** A Velopack manager for this copy. Throws when it was not installed by Velopack (dev run, old installer). */
+function createUpdateManager(): UpdateManager {
+  // Never go to a lower version: a retracted release must not push users backwards.
+  return new UpdateManager(new GithubSource(RELEASES_URL), { AllowVersionDowngrade: false, MaximumDeltasBeforeFallback: 10 })
+}
+
+/**
+ * The folder holding the portable download (the one with Update.exe), or undefined when this is
+ * not a portable copy. The app runs from `<root>\current\`, which an update replaces, so data kept
+ * there would be lost: it goes beside it, in `<root>`.
+ */
+function velopackPortableRoot(): string | undefined {
+  try {
+    return createUpdateManager().isPortable() ? dirname(dirname(process.execPath)) : undefined
+  } catch {
+    return undefined // not installed by Velopack: keep Electron's default data folder
+  }
+}
+
 // Portable build: keep settings, logs and browser data in a folder next to the exe instead of
 // %APPDATA%. This must run before the first app.getPath('userData') (the log file just below) and
 // before the app is ready, or part of the data lands in the default folder.
-const portableData = resolvePortableDataDir(process.env, { mkdirSync, writeFileSync, unlinkSync }, process.pid)
+const portableData = resolvePortableDataDir(
+  { PORTABLE_EXECUTABLE_DIR: velopackPortableRoot() },
+  { mkdirSync, writeFileSync, unlinkSync },
+  process.pid
+)
 if (portableData.kind === 'portable') {
   app.setPath('userData', portableData.dir)
   app.setPath('sessionData', join(portableData.dir, 'session'))
@@ -76,9 +124,29 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 let mainWindow: BrowserWindow | null = null
+/** Trims being applied right now, by file. An update must not quit the app halfway through one. */
+const trimsInFlight = new Set<string>()
 let _flushWindowState: (() => void) | null = null
 const gsmtcService = new GsmtcService()
 const trackSplitter = new TrackSplitter(gsmtcService)
+
+const updateService = new UpdateService({
+  createManager: createUpdateManager,
+  currentVersion: app.getVersion(),
+  isBusy: () => trackSplitter.isBusy || trimsInFlight.size > 0,
+  quit: () => app.quit(),
+  pending: {
+    read: () => {
+      const file = join(app.getPath('userData'), 'update-pending.json')
+      return existsSync(file) ? readFileSync(file, 'utf-8') : null
+    },
+    write: (text) => writeFileSync(join(app.getPath('userData'), 'update-pending.json'), text, 'utf-8'),
+    remove: () => {
+      const file = join(app.getPath('userData'), 'update-pending.json')
+      if (existsSync(file)) unlinkSync(file)
+    }
+  }
+})
 
 // ─── Window state persistence ──────────────────────────────────────────────
 
@@ -496,6 +564,26 @@ function registerIpcHandlers(): void {
   // App metadata
   handleTrusted('app:get-version', () => app.getVersion())
 
+  // Updates. The window shows `update:state` pushes; these calls only start a step and return the
+  // state at that moment, so a long download never holds an IPC call open.
+  handleTrusted('update:get-state', () => updateService.state)
+  handleTrusted('update:get-outcome', () => updateService.lastOutcome)
+  handleTrusted('update:check', () => {
+    void updateService.check({ manual: true })
+    return updateService.state
+  })
+  handleTrusted('update:download', () => {
+    void updateService.download()
+    return updateService.state
+  })
+  // Robustness / pitfalls guarded against (quits the app and replaces it):
+  // - Untrusted caller: no argument is read, so there is nothing to forge. The update is the one
+  //   the service downloaded, never a path or version sent from the window.
+  // - Cutting off a recording or a save: the service re-checks that nothing is being recorded,
+  //   saved or trimmed at this moment and answers 'busy' without doing anything.
+  // - Repeats: the service answers 'not-ready' once the install has started.
+  handleTrusted('update:install', () => updateService.install())
+
   // Theme — lets the renderer persist its choice so the next launch's
   // initial title bar overlay (set before any renderer JS runs) matches.
   handleTrusted('theme:get', () => resolveInitialTheme())
@@ -510,11 +598,15 @@ function registerIpcHandlers(): void {
 
   // Recording
   handleTrusted('recorder:start', async () => {
+    // The app is about to quit for an update; a recording started now would be cut off.
+    if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     // Ensure ffmpeg capability cache is warm before starting the recorder.
     // probe() returns the same singleton Promise on every call and resolves
     // instantly once the initial async detection has completed, so awaiting
     // here is non-blocking for any click that happens after startup.
     await AudioRecorder.probe()
+    // An update may have started to install while the probe was pending.
+    if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     const settings = loadSettings()
     await trackSplitter.beginRecording({
       outputDir: settings.outputDir,
@@ -651,7 +743,6 @@ function registerIpcHandlers(): void {
   //   the first's in-place replacement.
   // - Reporting success that didn't happen: the result is only returned after retrimFile resolves;
   //   a failure propagates as a rejection, and the in-flight claim is always released.
-  const trimsInFlight = new Set<string>()
   handleTrusted('trim:apply', async (_event, filePath: string, startSec: number, endSec: number) => {
     if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
       throw new Error('That file can’t be trimmed')
@@ -699,6 +790,7 @@ app.whenReady().then(() => {
   gsmtcService.setSourceFilter(settings.sessionFilter)
   wireGsmtc()
   wireSplitter()
+  updateService.onChange((state) => mainWindow?.webContents.send('update:state', state))
   createWindow()
   _flushWindowState = trackWindowState(mainWindow!)
 
@@ -708,6 +800,10 @@ app.whenReady().then(() => {
 
   // Start GSMTC polling once window is created (very fast cadence to minimize split lag)
   gsmtcService.start()
+
+  // Look for updates in the background (first check after 30 s). Read each time, so the setting
+  // takes effect without a restart.
+  updateService.start(() => loadSettings().autoCheckUpdates)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -733,6 +829,7 @@ app.on('window-all-closed', async () => {
 // a crash) since that terminates before any JS runs; only an OS-level Job Object
 // closes that gap, which is out of scope here.
 app.on('before-quit', () => {
+  updateService.stop()
   AudioRecorder.killAll()
   log('[App] Quitting')
   flushLog()

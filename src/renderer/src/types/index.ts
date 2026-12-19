@@ -9,7 +9,10 @@ export type {
   MidSongStart,
   MidSongChoice,
   MidSongPrompt,
-  RecorderPhase
+  RecorderPhase,
+  UpdateState,
+  UpdateOutcome,
+  UpdateInstallResult
 } from '../../../shared/types'
 
 export type RecordingState = 'idle' | 'recording'
