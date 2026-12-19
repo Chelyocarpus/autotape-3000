@@ -43,6 +43,15 @@ import { GsmtcService, isLikelyNextTrack, tracksEqual, type GsmtcTrack } from '.
 class FakeChildProcess extends EventEmitter {
   stdout = Object.assign(new EventEmitter(), { __stream: 'stdout' as const })
   stderr = Object.assign(new EventEmitter(), { __stream: 'stderr' as const })
+  /** What the app writes to the helper: one JSON command per line. */
+  stdin = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writable: true,
+    write: vi.fn((_data: string, cb?: (err?: Error | null) => void) => {
+      cb?.(null)
+      return true
+    })
+  })
   kill = vi.fn()
 }
 
@@ -262,7 +271,7 @@ describe('GsmtcService helper process spawn', () => {
     expect(command).toContain('GsmtcHelper.exe')
     expect(args).toEqual(['auto'])
     expect(options).toMatchObject({
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
   })
@@ -368,5 +377,314 @@ describe('GsmtcService restart backoff', () => {
     service.start()
     expect(service.isFailed).toBe(false)
     expect(spawnMock).toHaveBeenCalledTimes(11)
+  })
+})
+
+
+describe('GsmtcService position estimate', () => {
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const line = (t: Partial<GsmtcTrack>): string => JSON.stringify(track(t))
+
+  it('is null before the helper has said anything', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    expect(svc.estimatePositionMs()).toBeNull()
+  })
+
+  it('adds the time since the last line while playing, even though currentTrack was never updated', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    latestLineHandler!(line({ positionMs: 0 })) // the song starts
+    latestLineHandler!(line({ positionMs: 30_000 })) // a timeline event, same song: currentTrack is not updated
+    expect(svc.currentTrack.positionMs).toBe(0)
+    vi.advanceTimersByTime(60_000)
+    expect(svc.estimatePositionMs()).toBe(90_000)
+  })
+
+  it('does not advance while paused', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    latestLineHandler!(line({ positionMs: 42_000, isPlaying: false }))
+    vi.advanceTimersByTime(60_000)
+    expect(svc.estimatePositionMs()).toBe(42_000)
+  })
+
+  it('is held at the song length', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    latestLineHandler!(line({ positionMs: 200_000, durationMs: 240_000 }))
+    vi.advanceTimersByTime(600_000)
+    expect(svc.estimatePositionMs()).toBe(240_000)
+  })
+
+  it('is forgotten when the helper that reported it exits', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    latestLineHandler!(line({ positionMs: 5_000 }))
+    const proc = spawnMock.mock.results[0].value as FakeChildProcess
+    proc.emit('exit')
+    expect(svc.estimatePositionMs()).toBeNull()
+    svc.stop()
+  })
+})
+
+describe('GsmtcService commands to the helper', () => {
+  let svc: GsmtcService
+  let proc: FakeChildProcess
+
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+    vi.useFakeTimers()
+    svc = new GsmtcService()
+    svc.start()
+    proc = spawnMock.mock.results[0].value as FakeChildProcess
+  })
+  afterEach(() => {
+    svc.stop()
+    vi.useRealTimers()
+  })
+
+  const sent = (): Array<Record<string, unknown>> =>
+    proc.stdin.write.mock.calls.map((c) => JSON.parse(String(c[0]).trim()))
+
+  it('writes a snapshot command as one JSON line and resolves with the track from its reply', async () => {
+    const pending = svc.snapshot()
+    expect(proc.stdin.write.mock.calls[0][0]).toMatch(/\n$/)
+    const [cmd] = sent()
+    expect(cmd).toMatchObject({ cmd: 'snapshot' })
+    latestLineHandler!(JSON.stringify({ reply: cmd.id, ok: true, reason: null, track: track({ positionMs: 77_000 }) }))
+    await expect(pending).resolves.toMatchObject({ positionMs: 77_000 })
+  })
+
+  it('a reply line is never taken for a track', async () => {
+    const changed = vi.fn()
+    svc.on('trackChanged', changed)
+    const pending = svc.snapshot()
+    latestLineHandler!(JSON.stringify({ reply: sent()[0].id, ok: true, reason: null, track: track({ title: 'Other' }) }))
+    await pending
+    expect(changed).not.toHaveBeenCalled()
+    expect(svc.currentTrack.title).toBe('')
+  })
+
+  it('gives up after the timeout, resolving null instead of waiting forever', async () => {
+    const pending = svc.snapshot(1_000)
+    await vi.advanceTimersByTimeAsync(1_001)
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('a reply after the timeout is ignored, and does not settle a later command', async () => {
+    const first = svc.snapshot(500)
+    const staleId = sent()[0].id
+    await vi.advanceTimersByTimeAsync(600)
+    await expect(first).resolves.toBeNull()
+
+    const second = svc.snapshot(5_000)
+    const secondId = sent()[1].id
+    let settled = false
+    void second.then(() => { settled = true })
+    latestLineHandler!(JSON.stringify({ reply: staleId, ok: true, reason: null, track: track({ positionMs: 111 }) }))
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    latestLineHandler!(JSON.stringify({ reply: secondId, ok: true, reason: null, track: track({ positionMs: 222 }) }))
+    await expect(second).resolves.toMatchObject({ positionMs: 222 })
+  })
+
+  it('seekToStart names the song it is meant for and asks for position 0', async () => {
+    const pending = svc.seekToStart(track({ title: 'Long Song', artist: 'Band' }))
+    expect(sent()[0]).toMatchObject({ cmd: 'seek', positionMs: 0, title: 'Long Song', artist: 'Band' })
+    latestLineHandler!(JSON.stringify({ reply: sent()[0].id, ok: false, reason: 'track-changed', track: null }))
+    await expect(pending).resolves.toMatchObject({ ok: false, reason: 'track-changed' })
+  })
+
+  it('a timeout is reported as "timeout", not as a refusal', async () => {
+    const pending = svc.seekToStart(track(), 800)
+    await vi.advanceTimersByTimeAsync(900)
+    await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' })
+  })
+
+  it('settles what is waiting when the helper exits', async () => {
+    const pending = svc.snapshot(5_000)
+    proc.emit('exit')
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('answers "helper-unavailable" with no helper running', async () => {
+    svc.stop()
+    await expect(svc.seekToStart(track())).resolves.toMatchObject({ ok: false, reason: 'helper-unavailable' })
+  })
+
+  it('answers "helper-unavailable" when the write fails', async () => {
+    proc.stdin.write.mockImplementationOnce((_d: string, cb?: (err?: Error | null) => void) => {
+      cb?.(new Error('EPIPE'))
+      return false
+    })
+    await expect(svc.seekToStart(track())).resolves.toMatchObject({ ok: false, reason: 'helper-unavailable' })
+  })
+
+  it('does not let an error on the helper\'s stdin become an uncaught exception', () => {
+    expect(proc.stdin.listenerCount('error')).toBeGreaterThan(0)
+    expect(() => proc.stdin.emit('error', new Error('EPIPE'))).not.toThrow()
+  })
+
+  it('refuses to queue more than eight commands', async () => {
+    const waiting = Array.from({ length: 8 }, () => svc.snapshot(5_000))
+    await expect(svc.snapshot(5_000)).resolves.toBeNull()
+    expect(proc.stdin.write).toHaveBeenCalledTimes(8)
+    await vi.advanceTimersByTimeAsync(5_001)
+    await Promise.all(waiting)
+  })
+
+  it('a new helper process after a source change gets its own commands, unaffected by the old one exiting', async () => {
+    svc.setSourceFilter('Other.exe')
+    const newProc = spawnMock.mock.results[1].value as FakeChildProcess
+    const pending = svc.snapshot(5_000)
+    proc.emit('exit') // the old helper's exit arrives late
+    expect(newProc.stdin.write).toHaveBeenCalledTimes(1)
+    const id = JSON.parse(String(newProc.stdin.write.mock.calls[0][0]).trim()).id
+    latestLineHandler!(JSON.stringify({ reply: id, ok: true, reason: null, track: track({ positionMs: 5 }) }))
+    await expect(pending).resolves.toMatchObject({ positionMs: 5 })
+  })
+})
+
+describe('GsmtcService helper replaced by a source change', () => {
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('does not start a third helper when the replaced one finally exits', async () => {
+    const svc = new GsmtcService()
+    svc.start()
+    const oldProc = spawnMock.mock.results[0].value as FakeChildProcess
+    svc.setSourceFilter('Other.exe')
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+    oldProc.emit('exit') // the killed helper's exit arrives after the new one is already running
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+    svc.stop()
+  })
+
+  it('ignores what a replaced helper still had buffered', () => {
+    const svc = new GsmtcService()
+    const changed = vi.fn()
+    svc.on('trackChanged', changed)
+    svc.start()
+    const oldLineHandler = latestLineHandler!
+    svc.setSourceFilter('Other.exe')
+    oldLineHandler(JSON.stringify(track({ title: 'From the old source', positionMs: 5_000 })))
+    expect(changed).not.toHaveBeenCalled()
+    expect(svc.currentTrack.title).not.toBe('From the old source')
+    expect(svc.estimatePositionMs()).toBeNull()
+    // The new helper's lines still count.
+    latestLineHandler!(JSON.stringify(track({ title: 'From the new source' })))
+    expect(svc.currentTrack.title).toBe('From the new source')
+    svc.stop()
+  })
+
+  it('still restarts the current helper when it is the one that exits', async () => {
+    const svc = new GsmtcService()
+    svc.start()
+    svc.setSourceFilter('Other.exe')
+    const current = spawnMock.mock.results[1].value as FakeChildProcess
+    current.emit('exit')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+    svc.stop()
+  })
+
+  it('a clearExpectedRestart() from an older restart does not end a newer one', () => {
+    const svc = new GsmtcService()
+    const first = svc.expectRestart(5_000)
+    const second = svc.expectRestart(5_000)
+    svc.clearExpectedRestart(first)
+    expect(svc.isExpectingRestart()).toBe(true)
+    svc.clearExpectedRestart(second)
+    expect(svc.isExpectingRestart()).toBe(false)
+  })
+})
+
+describe('GsmtcService jump back to the start that this app asked for', () => {
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const line = (t: Partial<GsmtcTrack>): string => JSON.stringify(track(t))
+
+  // The player was already 1:00 in when the app first heard of the song, so a jump back to
+  // 0:00 looks like a skip or repeat to the generic position-reset detection.
+  function startedMidSong(): { svc: GsmtcService; changed: ReturnType<typeof vi.fn> } {
+    const svc = new GsmtcService()
+    const changed = vi.fn()
+    svc.on('trackChanged', changed)
+    svc.start()
+    latestLineHandler!(line({ positionMs: 60_000 }))
+    changed.mockClear()
+    return { svc, changed }
+  }
+
+  it('without a heads-up, such a jump is reported as a track change (the sentinel path)', () => {
+    const { changed } = startedMidSong()
+    latestLineHandler!(line({ positionMs: 100 }))
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('with expectRestart(), the jump is not a track change and the position is updated', () => {
+    const { svc, changed } = startedMidSong()
+    svc.expectRestart(5_000)
+    latestLineHandler!(line({ positionMs: 100 }))
+    expect(changed).not.toHaveBeenCalled()
+    expect(svc.currentTrack.positionMs).toBe(100)
+    // ...and the next ordinary updates carry on as before.
+    latestLineHandler!(line({ positionMs: 1_100 }))
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('the window ends by itself: a real repeat afterwards is reported again', () => {
+    const { svc, changed } = startedMidSong()
+    svc.expectRestart(5_000)
+    vi.advanceTimersByTime(5_001)
+    latestLineHandler!(line({ positionMs: 100 }))
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('clearExpectedRestart() ends the window early', () => {
+    const { svc, changed } = startedMidSong()
+    svc.expectRestart(5_000)
+    svc.clearExpectedRestart()
+    latestLineHandler!(line({ positionMs: 100 }))
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps the window, so a bad value cannot leave real repeats ignored for long', () => {
+    const { svc, changed } = startedMidSong()
+    svc.expectRestart(Number.MAX_SAFE_INTEGER)
+    vi.advanceTimersByTime(10_001)
+    latestLineHandler!(line({ positionMs: 100 }))
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a different song during the window is still a track change', () => {
+    const { svc, changed } = startedMidSong()
+    svc.expectRestart(5_000)
+    latestLineHandler!(line({ title: 'Other', positionMs: 100 }))
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 })

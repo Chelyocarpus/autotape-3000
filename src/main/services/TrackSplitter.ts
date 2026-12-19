@@ -8,11 +8,17 @@ import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction
 import { writeId3Tags } from './MetadataTagger'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
-import type { RecordingEntry } from '../../shared/types'
+import type { MidSongChoice, MidSongPrompt, MidSongStart, RecorderPhase, RecordingEntry } from '../../shared/types'
 
 export type { RecordingEntry } from '../../shared/types'
 
 let lastEntryId = 0
+
+// What the user is told when a restart can't happen. They must say what is actually known: a player
+// that can't seek is not the same as a helper that didn't answer.
+const CANT_RESTART_NOTE = "This player can't restart songs, so Autotape is waiting for the next song."
+const COULDNT_CHECK_NOTE = "Autotape couldn't check whether this player can restart songs, so it is waiting for the next song."
+const COULDNT_RESTART_NOTE = "Autotape couldn't restart this song, so it is waiting for the next song."
 
 /**
  * Id for a new recordings-list row. The list and the trim flow find a row by this id, so two rows
@@ -42,7 +48,12 @@ export interface TrackSplitterSettings {
   minSaveSeconds: number
   /** Subfolders to save into under outputDir (e.g. "{artist}/{album}"); empty = none. */
   folderTemplate?: string
+  /** What to do when recording is started well into a song. Anything unknown counts as 'ask'. */
+  midSongStart?: MidSongStart
 }
+
+/** The ways a song can be flagged for the user while recording is armed but not yet saving it. */
+const MID_SONG_STARTS: readonly MidSongStart[] = ['ask', 'restart', 'wait', 'here']
 
 export declare interface TrackSplitter {
   on(event: 'recordingStarted', listener: (track: GsmtcTrack) => void): this
@@ -55,12 +66,21 @@ export declare interface TrackSplitter {
   on(event: 'audioDetected', listener: () => void): this
   /** A "stop after this song" request has run its course and recording is now fully off. */
   on(event: 'sessionEnded', listener: () => void): this
+  /** The mid-song prompt, restart or wait started, changed or ended — see RecorderPhase. */
+  on(event: 'phaseChanged', listener: (phase: RecorderPhase) => void): this
 }
 
 export class TrackSplitter extends EventEmitter {
   private static readonly DEFAULT_MIN_SAVE_SECONDS = 0
   /** Extra seconds to keep at the start of a warm-promoted recording as a safety buffer. */
   private static readonly WARM_PAD_SEC = 0.1
+  /** Recording pressed further than this into a song counts as "mid-song"; under it nothing is asked. */
+  static readonly MID_SONG_THRESHOLD_MS = 5_000
+  /** How long a restart gets to show the player back near the start before it is given up on. */
+  private static readonly RESTART_VERIFY_MS = 2_000
+  private static readonly RESTART_POLL_MS = 250
+  /** "Near 0:00": the position the player must be at (or under) for the restart to count as done. */
+  private static readonly RESTART_NEAR_START_MS = 3_000
   /** resolveOutputPath() only returns null when duplicateAction is 'skip' and the file already exists. */
   private static readonly DUPLICATE_SKIP_REASON = 'A file with this name already exists (duplicate action: skip)'
 
@@ -93,6 +113,17 @@ export class TrackSplitter extends EventEmitter {
   // Output paths currently claimed by an in-flight (not-yet-on-disk) finalize —
   // see resolveOutputPath's doc comment for the race this closes.
   private _reservedOutputPaths = new Set<string>()
+  // Ms of the song's beginning that the current recording is missing (0 = none worth a mark).
+  private _startedLateMs = 0
+  // What the recorder is doing besides recording (see RecorderPhase), and the song it concerns.
+  private _phase: RecorderPhase = { phase: 'normal' }
+  private _flowTrack: GsmtcTrack | null = null
+  /** When the open prompt's position was read (epoch ms): its position is that old by the time of an answer. */
+  private _promptAt = 0
+  // Bumped whenever a prompt/restart is cancelled or finished, so an await that was in progress
+  // can tell that it has been overtaken and must not act.
+  private _flowId = 0
+  private _beginInFlight = false
 
   constructor(private readonly _gsmtc: GsmtcService) {
     super()
@@ -124,10 +155,7 @@ export class TrackSplitter extends EventEmitter {
   startListening(settings: TrackSplitterSettings): void {
     this._settings = settings
     if (this._active) return
-    this._active = true
-    this._stopAfterTrack = false
-    this._skippedDuplicate = null
-    this._skippedDuplicateAt = 0
+    this._activate()
 
     const currentTrack = this._gsmtc.currentTrack
     if (this._matchesSelectedSource(currentTrack) && currentTrack.isPlaying && currentTrack.title) {
@@ -135,6 +163,15 @@ export class TrackSplitter extends EventEmitter {
       // The loop-based currentTrack has no artwork — fetch it asynchronously.
       this._gsmtc.fetchArtworkForCurrentTrack()
     }
+  }
+
+  /** Subscribe to GSMTC events and prime the warm recorder. Recording a song is the caller's step. */
+  private _activate(): void {
+    this._active = true
+    this._stopAfterTrack = false
+    this._skippedDuplicate = null
+    this._skippedDuplicateAt = 0
+    this._resetFlow()
 
     this._gsmtc.on('trackChanged', this._onTrackChanged)
     this._gsmtc.on('trackMetadataUpdated', this._onTrackMetadataUpdated)
@@ -143,6 +180,268 @@ export class TrackSplitter extends EventEmitter {
 
     // Pre-warm a recorder so it's ready to promote on the next track change.
     this._startWarmRecorder()
+  }
+
+  /**
+   * Enable recording like startListening(), but when the song is already well into it, deal with
+   * the missing start according to the "when recording starts mid-song" setting instead of
+   * quietly saving a clipped file: ask, restart the song, wait for the next one, or record from here.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A stale position: the helper writes a line only when the player says something, so the
+   *   stored position can be minutes old. A fresh reading is asked for first; if the helper does not
+   *   answer, the last line plus the time since it arrived is used (GsmtcService.estimatePositionMs).
+   * - Called twice (double click, two windows): the second call only refreshes the settings, and
+   *   one in flight is never doubled, so no second prompt or restart.
+   * - Stopped, or the song changed, while the reading was awaited: the session id and the recording
+   *   state are re-checked after the await, and a song change already handled by the normal path
+   *   (which started its own recording) is left alone.
+   * - A song that would only be reported as "already exists": checked before anything is asked or
+   *   the player is touched, so the user's music is never jumped for a recording that won't happen.
+   * - Nothing playing yet, or paused: nothing to ask about; recording is armed and starts when music
+   *   plays, as before.
+   * - Early in the song (at most MID_SONG_THRESHOLD_MS): recording starts at once, as before.
+   */
+  async beginRecording(settings: TrackSplitterSettings): Promise<void> {
+    this._settings = settings
+    if (this._active || this._beginInFlight) return
+    this._beginInFlight = true
+    try {
+      this._activate()
+      const flow = this._flowId
+      const live = this._gsmtc.currentTrack
+      if (!(this._matchesSelectedSource(live) && live.isPlaying && live.title)) return
+
+      // A reading with no title could be of anything (a player still loading): it says nothing
+      // about the song we know, so it is not used for the position or for "can it seek".
+      const reading = await this._gsmtc.snapshot()
+      const snap = reading && reading.title ? reading : null
+      if (!this._active || flow !== this._flowId) return
+      // A track change handled while waiting has already started its own recording, or is paused.
+      if (this._currentTrack || this._recorder.isRunning || this._phase.phase !== 'normal') return
+      const current = this._gsmtc.currentTrack
+      if (!(this._matchesSelectedSource(current) && current.isPlaying && current.title)) return
+      if (snap && !this._isSameSong(snap, current)) {
+        // The reading is of another song than the one we know: let the track-changed handler decide.
+        return
+      }
+      if (snap && !snap.isPlaying) return
+
+      const positionMs = snap?.positionMs ?? this._gsmtc.estimatePositionMs() ?? current.positionMs ?? 0
+      if (positionMs <= TrackSplitter.MID_SONG_THRESHOLD_MS || this._isStillDuplicate(current)) {
+        this._startRecording(current)
+        this._gsmtc.fetchArtworkForCurrentTrack()
+        return
+      }
+
+      const canRestart = snap?.canSeek === true
+      const setting = MID_SONG_STARTS.find((m) => m === this._settings?.midSongStart) ?? 'ask'
+      log(`[Splitter] begin: "${current.title}" is ${Math.round(positionMs / 1000)}s in — setting=${setting} canRestart=${canRestart}`)
+
+      if (setting === 'here') {
+        this._startMidSong(current, positionMs)
+      } else if (setting === 'wait') {
+        this._waitForNextSong(current)
+      } else if (setting === 'restart') {
+        if (canRestart) void this._restartSong(current)
+        else this._waitForNextSong(current, snap ? CANT_RESTART_NOTE : COULDNT_CHECK_NOTE)
+      } else {
+        const prompt: MidSongPrompt = {
+          title: current.title,
+          artist: current.artist,
+          positionMs,
+          canRestart
+        }
+        this._flowTrack = current
+        this._promptAt = Date.now()
+        this._setPhase({ phase: 'choosing', prompt })
+      }
+    } finally {
+      this._beginInFlight = false
+    }
+  }
+
+  /**
+   * The user's answer to the mid-song prompt. Returns 'stale' when there is no prompt open any more
+   * (the song changed, the music paused, recording was stopped, a second click): nothing is done.
+   *
+   * Robustness / pitfalls guarded against:
+   * - An answer for a prompt that is already gone: the phase is checked here, so a late click can
+   *   never start a recording, restart a song or wait for something nobody is waiting for.
+   * - An unexpected value (this arrives over IPC): only the three known answers are acted on.
+   * - Double answers: the first one leaves the 'choosing' phase, so the second finds it closed.
+   * - "Restart" for a player that can't: the prompt does not offer it; if it is sent anyway, it is
+   *   treated as waiting for the next song instead of jumping a player that refuses.
+   */
+  resolveMidSong(choice: MidSongChoice): 'ok' | 'stale' {
+    const prompt = this._phase.prompt
+    const flowTrack = this._flowTrack
+    if (!this._active || this._phase.phase !== 'choosing' || !prompt || !flowTrack) return 'stale'
+    if (choice !== 'restart' && choice !== 'wait' && choice !== 'here') return 'stale'
+    // Late album or artwork may have arrived while the prompt was open.
+    const live = this._gsmtc.currentTrack
+    const track = this._isSameSong(flowTrack, live) ? live : flowTrack
+    this._flowId++
+    this._setPhase({ phase: 'normal' })
+    if (choice === 'here') {
+      // With no live estimate (the helper is down), the position at the prompt plus the time the
+      // song has played since, so the missing start is not understated.
+      const pos = this._gsmtc.estimatePositionMs() ?? prompt.positionMs + Math.max(0, Date.now() - this._promptAt)
+      this._startMidSong(track, pos)
+    } else if (choice === 'wait') {
+      this._waitForNextSong(track)
+    } else if (prompt.canRestart) {
+      void this._restartSong(track)
+    } else {
+      this._waitForNextSong(track, CANT_RESTART_NOTE)
+    }
+    return 'ok'
+  }
+
+  /** What the recorder is doing besides recording; 'normal' when nothing special. */
+  get phase(): RecorderPhase {
+    return this._phase
+  }
+
+  private _setPhase(next: RecorderPhase): void {
+    const prev = this._phase
+    if (prev.phase === next.phase && prev.note === next.note && prev.prompt === next.prompt) return
+    this._phase = next
+    if (next.phase === 'normal') this._flowTrack = null
+    this.emit('phaseChanged', next)
+  }
+
+  /** Cancel any prompt, restart or wait: whatever is awaiting finds its flow id gone and stops. */
+  private _resetFlow(): void {
+    this._flowId++
+    this._flowTrack = null
+    if (this._phase.phase !== 'normal') this._setPhase({ phase: 'normal' })
+  }
+
+  /**
+   * "Record from here": today's behaviour, but the row and the file say the start is missing.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A position that is past its date: the caller passes the position it measured just now (fresh
+   *   snapshot, else extrapolated); this only converts it to a start time, clamped so a negative
+   *   position cannot place the song's start in the future.
+   * - A second recording started on top of the first: _startRecording() refuses while a recorder
+   *   is running, so a repeated call changes nothing.
+   * - The late mark lying: it is not set here. _startRecording() sets it only when the missing
+   *   part is over MID_SONG_THRESHOLD_MS, so a song that is a moment in is not marked.
+   */
+  private _startMidSong(track: GsmtcTrack, positionMs: number): void {
+    this._startRecording(track, { songStartedAt: Date.now() - Math.max(0, positionMs) })
+    this._gsmtc.fetchArtworkForCurrentTrack()
+  }
+
+  /**
+   * Let this song go: it is not saved, and recording starts cleanly at the next song.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The same song resuming (a pause, or a late album or artwork update) would otherwise be
+   *   recorded from the middle: while waiting, _startRecording() refuses that song, and
+   *   _onTrackChanged() ignores its metadata updates.
+   * - A song or a position reset that really is new (the next track, or this one repeating from the
+   *   start) ends the wait and is recorded in full by the normal track-change path.
+   * - Stop: the stop button ends the session like any other idle state (see stopAfterTrack).
+   */
+  private _waitForNextSong(track: GsmtcTrack, note?: string): void {
+    log(`[Splitter] waiting for the next song instead of recording "${track.title}" from the middle`)
+    this._flowId++
+    this._flowTrack = track
+    this._setPhase(note ? { phase: 'waiting', note } : { phase: 'waiting' })
+  }
+
+  /**
+   * Ask the player to jump back to 0:00, check that it did, and record the whole song.
+   *
+   * Robustness / pitfalls guarded against (it changes what the user hears, and writes to another app):
+   * - Assuming the jump worked: the player's "accepted" reply is not trusted. The position is read
+   *   again until it is near 0:00 or RESTART_VERIFY_MS has passed; if it never is (a player that
+   *   ignores the request, an advert playing), this falls back to waiting for the next song and says
+   *   so in the phase note. Recording never starts on the hope that it worked.
+   * - A reply that was lost or late (timeout): not taken as failure either; the same position check
+   *   decides, so a seek that did happen is still used.
+   * - A definite refusal (not seekable, a different song, no helper): no wait; straight to the fallback.
+   * - Unbounded polling: at most one reading per RESTART_POLL_MS (each one bounded) until the deadline.
+   * - The song changing, the music pausing for good, or stopping while waiting: the flow id is checked
+   *   after every await; a cancelled flow does nothing. A pause that is gone again by the end of the
+   *   check (a player briefly reports "paused" while seeking) is not a pause; one that stays ends
+   *   the session, the same rule as "stop after this song".
+   * - The jump being read as a track change: GsmtcService.expectRestart() covers the window, and is
+   *   always cleared again in `finally`.
+   * - Keeping the old audio: the whole song is taken from the warm recorder, trimmed to start at the
+   *   moment the position was 0:00 (position read minus time since), so what played before the jump
+   *   is thrown away. Without a warm recorder it starts now, and a start later than that is marked.
+   */
+  private async _restartSong(track: GsmtcTrack): Promise<void> {
+    const flow = ++this._flowId
+    const alive = (): boolean => this._active && this._flowId === flow
+    this._flowTrack = track
+    this._setPhase({ phase: 'restarting' })
+    const restartWindow = this._gsmtc.expectRestart(TrackSplitter.RESTART_VERIFY_MS + 3_000)
+    try {
+      const reply = await this._gsmtc.seekToStart(track)
+      if (!alive()) return
+      const refused = !reply.ok && reply.reason !== 'timeout'
+      if (refused) log(`[Splitter] restart: the player did not take the request (${reply.reason})`)
+
+      let verified: GsmtcTrack | null = null
+      let verifiedAt = 0
+      let lastSeen: GsmtcTrack | null = null
+      // The window to see the player go back starts when the request has been answered (or given up
+      // on), not when it was sent: a slow answer must not use up the time meant for checking.
+      const deadline = Date.now() + TrackSplitter.RESTART_VERIFY_MS
+      while (!refused && alive()) {
+        const snap = await this._gsmtc.snapshot(500)
+        if (!alive()) return
+        if (snap) lastSeen = snap
+        if (
+          snap && snap.isPlaying && this._isSameSong(snap, track) &&
+          (snap.positionMs ?? Number.POSITIVE_INFINITY) <= TrackSplitter.RESTART_NEAR_START_MS
+        ) {
+          verified = snap
+          verifiedAt = Date.now()
+          break
+        }
+        if (Date.now() >= deadline) break
+        await new Promise((r) => setTimeout(r, Math.min(TrackSplitter.RESTART_POLL_MS, Math.max(0, deadline - Date.now()))))
+      }
+      if (!alive()) return
+
+      if (!verified) {
+        if (lastSeen && !lastSeen.isPlaying) {
+          log('[Splitter] restart: the music is paused — ending the session')
+          this._endSession()
+          return
+        }
+        log('[Splitter] restart: the song did not go back to the start — waiting for the next one')
+        this._waitForNextSong(
+          track,
+          refused
+            ? reply.reason === 'not-seekable'
+              ? CANT_RESTART_NOTE
+              : COULDNT_RESTART_NOTE
+            : "The player didn't go back to the start, so Autotape is waiting for the next song."
+        )
+        return
+      }
+
+      this._flowId++
+      this._setPhase({ phase: 'normal' })
+      const live = this._gsmtc.currentTrack
+      const songTrack = this._isSameSong(track, live) ? live : track
+      this._startRecording(songTrack, { songStartedAt: verifiedAt - (verified.positionMs ?? 0) })
+      this._gsmtc.fetchArtworkForCurrentTrack()
+    } catch (err) {
+      // Nothing here is expected to throw. If something does, the phase must not stay on
+      // "restarting" for good (which also makes a pause look like nothing): fall back to waiting.
+      logError('[Splitter] restart failed unexpectedly', err)
+      if (alive()) this._waitForNextSong(track, COULDNT_RESTART_NOTE)
+    } finally {
+      this._gsmtc.clearExpectedRestart(restartWindow)
+    }
   }
 
   /**
@@ -156,6 +455,7 @@ export class TrackSplitter extends EventEmitter {
   /** Stop listening for track changes and drop the warm recorder; leaves any running recording alone. */
   private _detach(): void {
     this._active = false
+    this._resetFlow()
     this._stopAfterTrack = false
     this._skippedDuplicate = null
     this._skippedDuplicateAt = 0
@@ -228,6 +528,22 @@ export class TrackSplitter extends EventEmitter {
     // Capture exact event timestamp — this is when position 0:00 of the new track
     // was reported, which is the hard cut point for the outgoing recording.
     const trackChangedAt = Date.now()
+
+    // A prompt, a restart or a wait is open. The same song with late metadata (album, artwork) is
+    // not a change; the helper's reading of our own jump to the start is not one either. Anything
+    // else — another song, or this one starting over — closes it, and the song is recorded normally.
+    if (this._phase.phase !== 'normal' && this._flowTrack) {
+      const sameSong = !!newTrack.title && this._isSameSong(this._flowTrack, newTrack)
+      const farIn = (newTrack.positionMs ?? Number.POSITIVE_INFINITY) > TrackSplitter.MID_SONG_THRESHOLD_MS
+      const ownJump = this._phase.phase === 'restarting' && !newTrack.title
+      if ((sameSong && (farIn || this._phase.phase === 'restarting')) || ownJump) {
+        log(`[Splitter] trackChanged: ${this._phase.phase} — same song, keeping it`)
+        if (sameSong) this._flowTrack = newTrack
+        return
+      }
+      log(`[Splitter] trackChanged: ${this._phase.phase} closed by a song change`)
+      this._resetFlow()
+    }
     log(`[Splitter] trackChanged → title="${newTrack.title}" isPlaying=${newTrack.isPlaying} source="${newTrack.sourceAppId}" recorderRunning=${this._recorder.isRunning}`)
 
     // Sentinel recording is already capturing and the real title just arrived via
@@ -280,9 +596,11 @@ export class TrackSplitter extends EventEmitter {
     const outgoingTrack = this._currentTrack
     const outgoingStartedAt = this._recordingStartedAt
     const outgoingTrimSec = this._trimSec
+    const outgoingLateMs = this._startedLateMs
     this._currentTrack = null
     this._recordingStartedAt = 0
     this._trimSec = 0
+    this._startedLateMs = 0
     this._pendingMetadataUpdate = false
     this._stopInFlight = null
 
@@ -296,6 +614,7 @@ export class TrackSplitter extends EventEmitter {
         dropIfShortOnTrackChange: true,
         fastStop: false,
         trimSec: outgoingTrimSec,
+        startedLateMs: outgoingLateMs,
         // Back-date by the new song's position only when it is actually playing: a paused song's
         // position is where it was left, not time that has passed since the switch, and
         // subtracting it would cut the end off the song being saved.
@@ -371,6 +690,7 @@ export class TrackSplitter extends EventEmitter {
       dropIfShortOnTrackChange: true,
       fastStop: false,
       trimSec: outgoingTrimSec,
+      startedLateMs: outgoingLateMs,
       stopAt: actualSwitchAt
     })
   }
@@ -421,6 +741,7 @@ export class TrackSplitter extends EventEmitter {
     this._currentTrack = null
     this._recordingStartedAt = 0
     this._trimSec = 0
+    this._startedLateMs = 0
     this._pendingMetadataUpdate = false
     this._releasePowerSaveBlocker()
     if (tmpWav) {
@@ -471,6 +792,18 @@ export class TrackSplitter extends EventEmitter {
   private _onPlayStateChanged = async (isPlaying: boolean): Promise<void> => {
     if (!this._active) return
     log(`[Splitter] playStateChanged → ${isPlaying} recorderRunning=${this._recorder.isRunning}`)
+
+    // A prompt or restart is open and nothing is being recorded. A restart checks the player itself
+    // (a player can report "paused" for a moment while it jumps); a prompt that is open when the
+    // music pauses has nothing left to ask about, so the session ends like a stop-after-song one.
+    if (this._phase.phase === 'restarting') return
+    if (this._phase.phase === 'choosing') {
+      if (!isPlaying) {
+        log('[Splitter] playStateChanged: paused while the prompt was open — ending the session')
+        this._endSession()
+      }
+      return
+    }
 
     const t = this._gsmtc.currentTrack
     const sourceMatches = this._matchesSelectedSource(t)
@@ -584,10 +917,36 @@ export class TrackSplitter extends EventEmitter {
     }
   }
 
-  private _startRecording(track: GsmtcTrack): void {
+  /**
+   * Begin saving `track`. With `songStartedAt` (when 0:00 of the song was heard, epoch ms) the warm
+   * recorder is used if it is running, trimmed to start there; whatever of the song's start is then
+   * still missing is recorded on the file and the row ("Started late") when it is over
+   * MID_SONG_THRESHOLD_MS.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A second recorder over a running one: returns at once while `_recorder.isRunning`.
+   * - Recording the song we chose to skip: while the phase is 'waiting', the same song (even with
+   *   a late-arriving album) is refused, so waiting cannot turn into a mid-song recording.
+   * - An unreachable output folder: the path check is inside try/catch and reported as a failed
+   *   row instead of throwing into the track-changed handler.
+   * - Overwriting or doubling a file: resolveOutputPath() applies the duplicate rule and the
+   *   reserved paths before anything starts; a duplicate becomes one "skipped" row, not two.
+   * - Trim past the start of the warm recording: the trim is clamped at 0, and a start time
+   *   before the warm recorder began is treated as "the audio is missing", which is what the late
+   *   mark then reports.
+   * - A false "started late": the mark needs a missing part over the threshold, measured from the
+   *   audio that was really captured, not from the position that was reported.
+   */
+  private _startRecording(track: GsmtcTrack, opts?: { songStartedAt?: number }): void {
     if (!this._settings) return
     if (this._recorder.isRunning) {
       log(`[Splitter] _startRecording: SKIPPED — recorder already running (title="${track.title}")`)
+      return
+    }
+    // Waiting for the next song: this song resuming (or learning its album) must not be recorded
+    // from the middle.
+    if (this._phase.phase === 'waiting' && this._flowTrack && this._isSameSong(this._flowTrack, track)) {
+      log(`[Splitter] _startRecording: SKIPPED — waiting for the next song (title="${track.title}")`)
       return
     }
     this._pendingMetadataUpdate = false
@@ -655,9 +1014,30 @@ export class TrackSplitter extends EventEmitter {
 
     log(`[Splitter] _startRecording: START "${track.title}" by "${track.artist}"`)
     this._currentTrack = track
-    this._recordingStartedAt = Date.now()
     this._acquirePowerSaveBlocker()
-    this._recorder.start(this._settings.deviceId)
+    const warm = opts?.songStartedAt !== undefined && this._warmRecorder?.isRunning ? this._warmRecorder : null
+    let capturedFromAt: number
+    if (warm) {
+      // Promote the recorder that has been capturing since before this song was decided on: keep
+      // the audio from the song's start (when that is inside the file) and drop what came before.
+      const warmStartedAt = this._warmStartedAt
+      this._warmRecorder = null
+      const trimSec = Math.max(0, ((opts?.songStartedAt ?? warmStartedAt) - warmStartedAt) / 1000 - TrackSplitter.WARM_PAD_SEC)
+      this._recorder = warm
+      this._wireRecorderToSplitter(this._recorder)
+      this._recordingStartedAt = warmStartedAt
+      this._trimSec = trimSec
+      capturedFromAt = warmStartedAt + trimSec * 1000
+      log(`[Splitter] _startRecording: warm recorder promoted (pre-roll trimmed=${(trimSec * 1000).toFixed(0)}ms)`)
+      this._startWarmRecorder()
+    } else {
+      this._recordingStartedAt = Date.now()
+      capturedFromAt = this._recordingStartedAt
+      this._recorder.start(this._settings.deviceId)
+    }
+    const missingMs = opts?.songStartedAt === undefined ? 0 : Math.max(0, capturedFromAt - opts.songStartedAt)
+    this._startedLateMs = missingMs > TrackSplitter.MID_SONG_THRESHOLD_MS ? missingMs : 0
+    if (this._startedLateMs > 0) log(`[Splitter] _startRecording: the first ${Math.round(missingMs / 1000)}s of the song are missing`)
     this.emit('recordingStarted', track)
   }
 
@@ -753,6 +1133,8 @@ export class TrackSplitter extends EventEmitter {
       this._currentTrack = track
       this.emit('recordingStarted', track)
       this.emit('recordingTrackUpdated', track)
+    } else if (this._phase.phase === 'choosing' || this._phase.phase === 'restarting') {
+      log(`[Splitter] trackMetadataUpdated: IGNORED — ${this._phase.phase}`)
     } else if (!this._recorder.isRunning && !this._pendingMetadataUpdate) {
       // The recording being waited on is gone (the recorder died): the wait is over, and a pending
       // stop must not quietly start a new recording.
@@ -852,7 +1234,7 @@ export class TrackSplitter extends EventEmitter {
     recorder: AudioRecorder,
     track: GsmtcTrack | null,
     startedAt: number,
-    options: { dropIfShortOnTrackChange?: boolean; fastStop?: boolean; trimSec?: number; stopAt?: number }
+    options: { dropIfShortOnTrackChange?: boolean; fastStop?: boolean; trimSec?: number; stopAt?: number; startedLateMs?: number }
   ): Promise<void> {
     if (!recorder.isRunning) return
     if (!track) return
@@ -872,7 +1254,8 @@ export class TrackSplitter extends EventEmitter {
         durationSec,
         dropIfShortOnTrackChange: options.dropIfShortOnTrackChange === true,
         trimSec,
-        maxDurationSec: preciseDurationSec
+        maxDurationSec: preciseDurationSec,
+        startedLateMs: options.startedLateMs
       })
     } catch (err) {
       const e = err instanceof Error && err.message.trim() ? err : new Error(describeError(err))
@@ -910,6 +1293,7 @@ export class TrackSplitter extends EventEmitter {
         this._currentTrack = null
         this._recordingStartedAt = 0
         this._trimSec = 0
+        this._startedLateMs = 0
         this._pendingMetadataUpdate = false
       }
       // Nothing is capturing, so nothing needs the machine kept awake — even when the blocker
@@ -940,12 +1324,14 @@ export class TrackSplitter extends EventEmitter {
     }
     const startedAt = this._recordingStartedAt
     const trimSec = this._trimSec
+    const startedLateMs = this._startedLateMs
     log(`[Splitter] _stopRecordingCore: stopping "${track.title}" fast=${options?.fastStop} finalizeBg=${options?.finalizeInBackground}`)
 
     // Clear current state immediately so a new track can start right after stop().
     this._currentTrack = null
     this._recordingStartedAt = 0
     this._trimSec = 0
+    this._startedLateMs = 0
 
     try {
       const stopRequestedAt = Date.now()
@@ -962,7 +1348,8 @@ export class TrackSplitter extends EventEmitter {
         durationSec,
         dropIfShortOnTrackChange: options?.dropIfShortOnTrackChange === true,
         trimSec,
-        maxDurationSec: preciseDurationSec
+        maxDurationSec: preciseDurationSec,
+        startedLateMs
       })
 
       if (options?.finalizeInBackground) {
@@ -1026,9 +1413,13 @@ export class TrackSplitter extends EventEmitter {
     dropIfShortOnTrackChange: boolean
     trimSec?: number
     maxDurationSec?: number
+    /** Ms of the song's start that this recording is missing; 0 or absent when it has all of it. */
+    startedLateMs?: number
   }): Promise<void> {
     const { settings, track, startedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
     const { trimSec = 0, maxDurationSec } = args
+    const startedLateSec = args.startedLateMs && args.startedLateMs > 0 ? Math.round(args.startedLateMs / 1000) : 0
+    const lateField = startedLateSec > 0 ? { startedLateSec } : {}
 
       log(`[Splitter] _finalize: "${track.title}" durationSec=${durationSec} minSave=${settings.minSaveSeconds} hasTitle=${!!track.title}`)
 
@@ -1162,7 +1553,7 @@ export class TrackSplitter extends EventEmitter {
           try {
             await AudioRecorder.encodeToMp3(tmpWav, mp3Path, settings.bitrate, trimSec, maxDurationSec)
             LosslessSourceCache.register(mp3Path, tmpWav)
-            await writeId3Tags(mp3Path, track)
+            await writeId3Tags(mp3Path, track, { startedLateSec })
             this.emit('recordingFinished', {
               id: nextEntryId(),
               artist: track.artist,
@@ -1173,7 +1564,8 @@ export class TrackSplitter extends EventEmitter {
               albumArtMime: track.albumArtMime,
               durationSec,
               status: 'ok',
-              startedAt
+              startedAt,
+              ...lateField
             } satisfies RecordingEntry)
           } catch (encErr) {
             logError(`[Splitter] _finalize: mp3 encode FAILED for "${track.title}"`, encErr)
@@ -1217,7 +1609,8 @@ export class TrackSplitter extends EventEmitter {
             albumArtMime: track.albumArtMime,
             durationSec,
             status: 'ok',
-            startedAt
+            startedAt,
+            ...lateField
           } satisfies RecordingEntry)
         }
       } finally {

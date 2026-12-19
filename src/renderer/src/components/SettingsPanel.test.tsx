@@ -44,7 +44,7 @@ describe('SettingsPanel', () => {
       .mockRejectedValueOnce(new Error('ipc down'))
       .mockResolvedValue({
         outputDir: 'C:\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
-        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
       })
     renderPanel()
 
@@ -70,7 +70,7 @@ describe('SettingsPanel', () => {
   describe('values the app will not accept', () => {
     const settingsWith = (patch: Partial<UserSettings>): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', ...patch
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', ...patch
     })
 
     it('shows no warning for a full output folder and an empty or full .exe ffmpeg path', async () => {
@@ -98,7 +98,7 @@ describe('SettingsPanel', () => {
   describe('Save Into Folders', () => {
     const settingsWith = (folderTemplate: string): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: ''
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask'
     })
 
     it('defaults to one folder, with a preview showing the plain file path', async () => {
@@ -148,7 +148,7 @@ describe('SettingsPanel', () => {
 describe('SettingsPanel saving', () => {
   const stored: UserSettings = {
     outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
   }
   beforeEach(() => {
     resetSettingsCache()
@@ -192,5 +192,39 @@ describe('SettingsPanel saving', () => {
     await waitFor(() => expect(screen.queryByText(/couldn.t save your last change/i)).not.toBeInTheDocument(), {
       timeout: 2000
     })
+  })
+})
+
+
+describe('SettingsPanel: when recording starts mid-song', () => {
+  const stored = (midSongStart?: UserSettings['midSongStart']): UserSettings =>
+    ({
+      outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '',
+      ...(midSongStart ? { midSongStart } : {})
+    }) as UserSettings
+
+  beforeEach(() => resetSettingsCache())
+
+  it('shows the stored choice', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('restart')))
+    renderPanel()
+    expect(await screen.findByText('When Recording Starts Mid-Song')).toBeInTheDocument()
+    expect(screen.getByText('Restart the song')).toBeInTheDocument()
+  })
+
+  it('shows "Ask me" for settings saved before this option existed', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
+    renderPanel()
+    await screen.findByText('When Recording Starts Mid-Song')
+    expect(screen.getByText('Ask me')).toBeInTheDocument()
+  })
+
+  it('warns that restarting is audible, and that "from here" files are marked', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('ask')))
+    renderPanel()
+    await screen.findByText('When Recording Starts Mid-Song')
+    expect(screen.getByText(/you will hear it/i)).toBeInTheDocument()
+    expect(screen.getByText(/marked\s+as started late/i)).toBeInTheDocument()
   })
 })

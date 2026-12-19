@@ -15,7 +15,8 @@ const DEFAULTS: UserSettings = {
   sessionFilter: 'auto',
   minSaveSeconds: 0,
   folderTemplate: '',
-  ffmpegPath: ''
+  ffmpegPath: '',
+  midSongStart: 'ask'
 }
 
 function settingsPath(): string {

@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.2] - 2026-12-19
+
+### Added
+
+- **A choice when you press record partway through a song** Before, Autotape saved only the rest of the song under its full title and cover, and nothing said the start was missing. Now it asks you. **Restart this song** jumps your player back to 0:00 and records the whole song. **Wait for the next song** skips this one and records from the next track change. **Record from here** saves the rest, as before. In the first few seconds of a song nothing is asked.
+- **A setting for that choice** Under **Settings → Behavior**, "When Recording Starts Mid-Song" can ask every time (the default), always restart, always wait, or always record from here. Restarting makes your music jump, so it only happens when you pick it.
+- **Late-started songs are marked** A song saved from the middle shows an hourglass in the recordings list, and its details say how much is missing. MP3 files also get a comment with the same note.
+
+### Changed
+
+- **Restart needs a player that can jump back** Live radio and some browser players can't, so the choice isn't offered there. If a player ignores the request, Autotape waits for the next song and tells you why. It never assumes the restart worked.
+- **The song position is current** Autotape used to read the position from the player's last update, which could be minutes old. It now adds the time since then.
+
+### Fixed
+
+- **Extra background helpers after changing the audio source** Switching the source in Settings could leave a second media helper running. Only one runs now.
+- **The record button said "after this song" while it was only waiting for you** It now says it stops right away.
+- **Keyboard focus is kept when you answer the question** The question no longer takes focus while you type elsewhere, and focus goes back to the record button once you answer.
+
 ## [2.7.1] - 2026-12-18
 
 ### Changed

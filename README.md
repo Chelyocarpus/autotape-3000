@@ -25,6 +25,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
+- **Mid-song start**: press record partway into a song and choose to restart it, wait for the next one, or record from here. Songs saved from the middle are marked as started late
 
 ---
 
@@ -44,6 +45,8 @@ A Windows desktop app that records system audio per track. It watches the Window
 3. On first launch, a setup wizard prompts you to choose an audio device and output folder.
 4. Hit the record button, then play music in any GSMTC-enabled app. Recordings split with each track change.
 5. To stop, click the button once to finish the current song and then stop, or click it twice to stop right away.
+
+If you press record more than a few seconds into a song, Autotape asks what to do. **Restart this song** jumps your player back to 0:00 and records the whole song, **Wait for the next song** skips this one, and **Record from here** saves the rest and marks it as started late. Restart only shows for players that allow jumping to a position, so live radio and some browser players don't offer it. Settings has a default if you don't want to be asked.
 
 > [!NOTE]
 > ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → ffmpeg Binary**.
@@ -119,6 +122,7 @@ All settings are in the **Settings** tab:
 | Session filter | `auto` | Lock to one source or follow active media |
 | Min save duration | `0 s` | Discard clips shorter than this |
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
+| When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
 | ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
 
 ---

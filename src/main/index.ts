@@ -403,6 +403,11 @@ function wireSplitter(): void {
     mainWindow?.webContents.send('recorder:finished', entry)
   })
 
+  // The prompt / restart / wait state, so the window always shows what the recorder is doing.
+  trackSplitter.on('phaseChanged', (phase) => {
+    mainWindow?.webContents.send('recorder:phase', phase)
+  })
+
   trackSplitter.on('recordingFinalizing', (track) => {
     mainWindow?.webContents.send('recorder:finalizing', track)
   })
@@ -509,7 +514,7 @@ function registerIpcHandlers(): void {
     // here is non-blocking for any click that happens after startup.
     await AudioRecorder.probe()
     const settings = loadSettings()
-    trackSplitter.startListening({
+    await trackSplitter.beginRecording({
       outputDir: settings.outputDir,
       format: settings.format,
       bitrate: settings.bitrate,
@@ -517,8 +522,21 @@ function registerIpcHandlers(): void {
       duplicateAction: settings.duplicateAction,
       sessionFilter: settings.sessionFilter,
       minSaveSeconds: settings.minSaveSeconds,
-      folderTemplate: settings.folderTemplate
+      folderTemplate: settings.folderTemplate,
+      midSongStart: settings.midSongStart
     })
+  })
+
+  // The answer to the "recording started mid-song" prompt.
+  //
+  // Robustness / pitfalls guarded against:
+  // - Untrusted payload: only the three known answers are passed on; anything else is 'stale'
+  //   (nothing happens), never a guess.
+  // - A late or repeated click: the splitter answers 'stale' when no prompt is open any more
+  //   (song changed, music paused, stopped), so it can't start or restart anything.
+  handleTrusted('recorder:resolve-mid-song', (_event, choice: unknown): 'ok' | 'stale' => {
+    if (choice !== 'restart' && choice !== 'wait' && choice !== 'here') return 'stale'
+    return trackSplitter.resolveMidSong(choice)
   })
 
   // Robustness / pitfalls guarded against:

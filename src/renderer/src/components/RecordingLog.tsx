@@ -9,7 +9,8 @@ import {
   Loader2,
   Search,
   X,
-  Clock
+  Clock,
+  Hourglass
 } from 'lucide-react'
 import { ScrollArea } from './ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
@@ -100,9 +101,40 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
 /** What a screen reader hears when a recording lands in the list. */
 function describeArrival(entry: RecordingEntry, trackNumber: number): string {
   const name = entry.artist ? `${entry.title || 'Unknown'} by ${entry.artist}` : entry.title || 'Unknown'
-  if (entry.status === 'ok') return `Track ${trackNumber} saved: ${name}`
+  if (entry.status === 'ok') {
+    const late = entry.startedLateSec ? `. Started late: the first ${formatMissing(entry.startedLateSec)} is missing` : ''
+    return `Track ${trackNumber} saved: ${name}${late}`
+  }
   if (entry.status === 'skipped') return `Track ${trackNumber} skipped: ${name}${entry.error ? `. ${entry.error}` : ''}`
   return `Track ${trackNumber} failed: ${name}${entry.error ? `. ${entry.error}` : ''}`
+}
+
+/** "1:30" for 90 seconds: how much of a song's start a late-started recording is missing. */
+function formatMissing(sec: number): string {
+  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
+}
+
+/**
+ * Marks a recording that began part-way into its song. A small amber hourglass with the same
+ * focus-and-tooltip behaviour as the Skipped/Error labels, plus the text for screen readers.
+ */
+function StartedLateMark({ sec }: { sec: number }) {
+  const text = `Started late: the first ${formatMissing(sec)} of this song is missing`
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          data-testid="started-late"
+          className="inline-flex shrink-0 cursor-default rounded-sm text-amber-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500"
+        >
+          <Hourglass className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="sr-only">{text}</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="select-text">{text}</TooltipContent>
+    </Tooltip>
+  )
 }
 
 function StatusIcon({ status }: { status: RecordingEntry['status'] }) {
@@ -184,6 +216,9 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
           <DetailRow label="Length">{formatDuration(entry.durationSec)}</DetailRow>
         )}
         {file?.format && <DetailRow label="Format">{file.format}</DetailRow>}
+        {entry.status === 'ok' && entry.startedLateSec ? (
+          <DetailRow label="Started late">The first {formatMissing(entry.startedLateSec)} of the song is missing</DetailRow>
+        ) : null}
         {entry.startedAt > 0 && (
           <DetailRow label="Recorded">{new Date(entry.startedAt).toLocaleString()}</DetailRow>
         )}
@@ -386,6 +421,7 @@ function RecordingRow({
               on the same edge as a plain duration on the other rows. */}
           <div className="w-24 flex items-center justify-end gap-1.5">
           <StatusIcon status={entry.status} />
+          {entry.status === 'ok' && entry.startedLateSec ? <StartedLateMark sec={entry.startedLateSec} /> : null}
           {entry.status === 'ok' && entry.durationSec > 0 && (
             <span className="text-[11px] text-zinc-400 font-mono tabular-nums">
               {formatDuration(entry.durationSec)}

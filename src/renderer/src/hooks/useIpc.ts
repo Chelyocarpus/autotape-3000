@@ -1,5 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import type { GsmtcTrack, UserSettings, RecordingEntry, AudioDevice, SourceSessionOption } from '../types'
+import type {
+  GsmtcTrack,
+  UserSettings,
+  RecordingEntry,
+  AudioDevice,
+  SourceSessionOption,
+  MidSongChoice,
+  RecorderPhase
+} from '../types'
 import type { ElectronAPI } from '../../../preload'
 import { describeError } from '../../../shared/errors'
 
@@ -51,6 +59,9 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
   const [currentTrack, setCurrentTrack] = useState<GsmtcTrack | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [silenceWarning, setSilenceWarning] = useState(false)
+  // What the recorder is doing besides recording: the mid-song prompt, a restart, a wait. Pushed by
+  // the main process, so the window shows the real state rather than a guess.
+  const [phase, setPhase] = useState<RecorderPhase>({ phase: 'normal' })
   // A first click on Stop is waiting for the current song to finish; a second click stops now.
   const [stopPending, setStopPendingState] = useState(false)
   // The same value, readable by a click handler that React has not re-rendered yet (see stop()).
@@ -144,6 +155,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
       setCurrentTrack(null)
       setElapsed(0)
       setSilenceWarning(false)
+      setPhase({ phase: 'normal' })
     } catch (err) {
       reportFailure('Couldn’t stop recording', err)
     } finally {
@@ -151,7 +163,34 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     }
   }, [reportFailure, setStopPending])
 
+  /**
+   * Answer the "recording started mid-song" prompt.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A second click while the answer is in flight: ignored (the same busy flag as start/stop), so
+   *   one answer is sent.
+   * - A prompt that is already gone ('stale': the song changed, the music paused): nothing to do;
+   *   the phase the main process pushes is what the window follows, not this reply.
+   * - A rejected request: reported in the list like a failed start, and the prompt stays up so the
+   *   user can answer again.
+   */
+  const chooseMidSong = useCallback(
+    async (choice: MidSongChoice) => {
+      if (busyRef.current) return
+      busyRef.current = true
+      try {
+        await window.electronAPI.resolveMidSong(choice)
+      } catch (err) {
+        reportFailure('Couldn’t apply that choice', err)
+      } finally {
+        busyRef.current = false
+      }
+    },
+    [reportFailure]
+  )
+
   useEffect(() => {
+    const unsubPhase = window.electronAPI.onRecorderPhase((next) => setPhase(next))
     const unsubStarted = window.electronAPI.onRecordingStarted((track) => {
       setCurrentTrack(track)
       setSilenceWarning(false)
@@ -172,10 +211,12 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
       setCurrentTrack(null)
       setElapsed(0)
       setSilenceWarning(false)
+      setPhase({ phase: 'normal' })
     })
     const unsubSilence = window.electronAPI.onSilenceWarning(() => setSilenceWarning(true))
     const unsubAudio = window.electronAPI.onAudioDetected(() => setSilenceWarning(false))
     return () => {
+      unsubPhase()
       unsubStarted()
       unsubFinished()
       unsubFinalizing()
@@ -192,7 +233,19 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     return () => clearInterval(id)
   }, [isRecording])
 
-  return { isRecording, stopPending: isRecording && stopPending, currentTrack, elapsed, silenceWarning, finalizingTrack, start, stop }
+  return {
+    isRecording,
+    stopPending: isRecording && stopPending,
+    // Only meaningful while recording; a stale phase can't show on an idle button.
+    phase: isRecording ? phase : ({ phase: 'normal' } as RecorderPhase),
+    currentTrack,
+    elapsed,
+    silenceWarning,
+    finalizingTrack,
+    start,
+    stop,
+    chooseMidSong
+  }
 }
 
 /** Read the running app's version (from package.json via Electron) */

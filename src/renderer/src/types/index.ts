@@ -5,7 +5,11 @@ export type {
   UserSettings,
   SourceSessionOption,
   AudioDevice,
-  RecordingEntry
+  RecordingEntry,
+  MidSongStart,
+  MidSongChoice,
+  MidSongPrompt,
+  RecorderPhase
 } from '../../../shared/types'
 
 export type RecordingState = 'idle' | 'recording'

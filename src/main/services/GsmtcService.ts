@@ -8,6 +8,18 @@ import type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
 
 export type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
 
+/** One reply from the helper to a command written to its stdin (see native/gsmtc-helper/Program.cs). */
+export interface HelperReply {
+  ok: boolean
+  /** Why it was not ok: the helper's reason, or one made here ('timeout', 'helper-unavailable', ...). */
+  reason: string | null
+  track: GsmtcTrack | null
+}
+
+interface HelperReplyLine extends HelperReply {
+  reply: number
+}
+
 const EMPTY_TRACK: GsmtcTrack = {
   artist: '',
   title: '',
@@ -64,6 +76,8 @@ export declare interface GsmtcService {
 
 export class GsmtcService extends EventEmitter {
   private static readonly MAX_PENDING_POLLS = 30
+  /** Commands to the helper that may be waiting for a reply at once. */
+  private static readonly MAX_PENDING_COMMANDS = 8
   /** Consecutive immediate-exit restarts tolerated before giving up on the loop entirely. */
   private static readonly MAX_CONSECUTIVE_FAILURES = 10
   /** A process that stays up at least this long is treated as a working run, resetting backoff. */
@@ -87,6 +101,19 @@ export class GsmtcService extends EventEmitter {
   private _pendingPreviewSent = false
   private _consecutiveFailures = 0
   private _failed = false
+  // Commands written to the helper that are still waiting for their reply line.
+  private _pendingCommands = new Map<
+    number,
+    { proc: ChildProcess; resolve: (r: HelperReply) => void; timer: ReturnType<typeof setTimeout> }
+  >()
+  private _nextCommandId = 1
+  // The newest line the helper wrote and when it arrived. `_currentTrack` only changes on song and
+  // play-state changes, so it can be minutes old; this is what the position estimate is based on.
+  private _latest: { track: GsmtcTrack; at: number } | null = null
+  // While set (an epoch ms deadline), a jump back to the start of the same song is something this
+  // app asked for, not a repeat or a skip, and must not be reported as a track change.
+  private _expectRestartUntil = 0
+  private _expectRestartToken = 0
 
   get currentTrack(): GsmtcTrack {
     return this._currentTrack
@@ -96,6 +123,130 @@ export class GsmtcService extends EventEmitter {
    *  permanent failure from an explicit stop() or an in-progress backoff retry. Cleared by start(). */
   get isFailed(): boolean {
     return this._failed
+  }
+
+  /**
+   * Where the player is now, in ms: the helper's last reported position plus the time since that
+   * line arrived while the song is playing. The helper only writes a line when the player says
+   * something, so without the addition a song 90 s in can still read as it did at its start.
+   * Returns null when nothing has been reported. Held at the song length when that is known.
+   */
+  estimatePositionMs(now: number = Date.now()): number | null {
+    const latest = this._latest
+    if (!latest) return null
+    const base = Math.max(0, latest.track.positionMs ?? 0)
+    const sinceMs = latest.track.isPlaying ? Math.max(0, now - latest.at) : 0
+    const pos = base + sinceMs
+    const dur = latest.track.durationMs ?? 0
+    return dur > 0 ? Math.min(pos, dur) : pos
+  }
+
+  /**
+   * Ask the helper for the player's state right now, instead of the last line it happened to send.
+   * Resolves to null if the helper doesn't answer in time or has no session; never rejects.
+   */
+  async snapshot(timeoutMs = 1_000): Promise<GsmtcTrack | null> {
+    const reply = await this._sendCommand({ cmd: 'snapshot' }, timeoutMs)
+    if (!reply.ok || !reply.track) return null
+    this._latest = { track: reply.track, at: Date.now() }
+    return reply.track
+  }
+
+  /**
+   * Ask the player to jump back to the start of `track`. `ok` means only that the player accepted
+   * the request, not that the position moved: callers check with snapshot() afterwards.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Seeking a song other than the one the caller decided about: the helper compares title and
+   *   artist with the player's right before it acts and refuses ('track-changed') on a mismatch.
+   * - A player that can't jump (live radio, some browsers): refused by the helper ('not-seekable').
+   * - A helper that is down, stuck or answers late: the result is ok=false with a reason
+   *   ('helper-unavailable', 'timeout') after at most `timeoutMs`. A timeout is not a failure
+   *   report: the seek may still have happened, so callers verify by position.
+   * - The jump being mistaken for a skip or repeat: see expectRestart().
+   */
+  async seekToStart(track: GsmtcTrack, timeoutMs = 3_000): Promise<HelperReply> {
+    return this._sendCommand({ cmd: 'seek', positionMs: 0, title: track.title, artist: track.artist }, timeoutMs)
+  }
+
+  /**
+   * Tell the service that a jump back to the start of the current song is coming from this app, for
+   * the next `forMs` ms (clamped to 10 s). The jump is then not treated as a new track. The window
+   * ends by itself, so a restart that never happens can't leave real repeats ignored.
+   */
+  expectRestart(forMs: number): number {
+    const bounded = Math.min(10_000, Math.max(0, Math.floor(forMs)))
+    this._expectRestartUntil = Date.now() + bounded
+    return ++this._expectRestartToken
+  }
+
+  /**
+   * End the window opened by expectRestart() early. With the token that call returned, only that
+   * window is ended: a restart that was cancelled and has since been followed by a new one can't
+   * end the new one's window.
+   */
+  clearExpectedRestart(token?: number): void {
+    if (token !== undefined && token !== this._expectRestartToken) return
+    this._expectRestartUntil = 0
+  }
+
+  /** True while a window opened by expectRestart() is still running. */
+  isExpectingRestart(): boolean {
+    return this._expectRestartUntil > Date.now()
+  }
+
+  /**
+   * Write one command to the helper and wait for its reply line.
+   *
+   * Robustness / pitfalls guarded against:
+   * - Never rejects and never waits forever: no helper, a write error, an exit while waiting and a
+   *   late reply all resolve to ok=false with a reason, within `timeoutMs` (clamped to 1 ms..10 s).
+   * - Unbounded growth: at most MAX_PENDING_COMMANDS wait at once; more get 'busy'.
+   * - A reply arriving after its timeout: the entry is gone, so it is ignored.
+   * - A process that is replaced (restart, filter change): replies go to the entry by id, and the
+   *   old process's exit resolves everything still waiting.
+   */
+  private _sendCommand(command: Record<string, unknown>, timeoutMs: number): Promise<HelperReply> {
+    const proc = this._process
+    const stdin = proc?.stdin
+    if (!proc || !stdin || stdin.destroyed || !stdin.writable) {
+      return Promise.resolve({ ok: false, reason: 'helper-unavailable', track: null })
+    }
+    if (this._pendingCommands.size >= GsmtcService.MAX_PENDING_COMMANDS) {
+      return Promise.resolve({ ok: false, reason: 'busy', track: null })
+    }
+    const id = this._nextCommandId++
+    const wait = Math.min(10_000, Math.max(1, Math.floor(timeoutMs)))
+    return new Promise<HelperReply>((resolve) => {
+      const timer = setTimeout(() => {
+        this._pendingCommands.delete(id)
+        resolve({ ok: false, reason: 'timeout', track: null })
+      }, wait)
+      this._pendingCommands.set(id, { proc, resolve, timer })
+      try {
+        stdin.write(`${JSON.stringify({ id, ...command })}\n`, (err) => {
+          if (err) this._settleCommand(id, { ok: false, reason: 'helper-unavailable', track: null })
+        })
+      } catch {
+        this._settleCommand(id, { ok: false, reason: 'helper-unavailable', track: null })
+      }
+    })
+  }
+
+  private _settleCommand(id: number, reply: HelperReply): void {
+    const entry = this._pendingCommands.get(id)
+    if (!entry) return
+    this._pendingCommands.delete(id)
+    clearTimeout(entry.timer)
+    entry.resolve(reply)
+  }
+
+  /** Settle what is waiting on `proc` (a process that exited), or on every process when omitted. */
+  private _settleAllCommands(reason: string, proc?: ChildProcess): void {
+    for (const [id, entry] of [...this._pendingCommands]) {
+      if (proc && entry.proc !== proc) continue
+      this._settleCommand(id, { ok: false, reason, track: null })
+    }
   }
 
   setSourceFilter(sourceFilter: string): void {
@@ -187,6 +338,7 @@ export class GsmtcService extends EventEmitter {
   stop(): void {
     this._stopped = true
     this._clearRestartTimer()
+    this._settleAllCommands('helper-unavailable')
     if (this._readline) {
       this._readline.close()
       this._readline = null
@@ -203,7 +355,7 @@ export class GsmtcService extends EventEmitter {
 
   private _spawnLoop(): void {
     const proc = spawn(this._helperPath, [this._sourceFilter || 'auto'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     })
 
@@ -213,11 +365,20 @@ export class GsmtcService extends EventEmitter {
     const rl = createInterface({ input: proc.stdout!, crlfDelay: Infinity })
     this._readline = rl
     rl.on('line', (raw) => {
+      // A helper that was replaced (source filter change) can still have output buffered: that is
+      // not about the player the app is following now.
+      if (this._process !== proc) return
       const line = raw.trim()
       if (!line) return
       try {
-        const track = JSON.parse(line) as GsmtcTrack
-        this._handleTrack(track)
+        const parsed = JSON.parse(line) as GsmtcTrack | HelperReplyLine
+        // A reply to a command has a numeric "reply" id; a track line never does.
+        if (typeof (parsed as HelperReplyLine).reply === 'number') {
+          const r = parsed as HelperReplyLine
+          this._settleCommand(r.reply, { ok: r.ok === true, reason: r.reason ?? null, track: r.track ?? null })
+          return
+        }
+        this._handleTrack(parsed as GsmtcTrack)
       } catch (parseErr) {
         const msg = parseErr instanceof Error ? parseErr.message : 'Unknown parse error'
         this.emit('error', new Error(`Failed to parse GSMTC loop output: ${msg}. Output: ${line.slice(0, 200)}`))
@@ -234,7 +395,19 @@ export class GsmtcService extends EventEmitter {
       if (line) log(`[GsmtcHelper] ${line}`)
     })
 
+    // Writing to a helper that has just died raises EPIPE on stdin; the exit handler below
+    // settles whatever was waiting, so this only has to keep it from becoming an uncaught error.
+    proc.stdin?.on('error', () => {})
+
     proc.on('exit', () => {
+      // A helper that was replaced on purpose (the source filter changed) exits after its successor
+      // is already running: it must not schedule a restart of its own, or a third helper starts and
+      // the second one is left running with nothing tracking it.
+      const superseded = this._process !== proc
+      this._settleAllCommands('helper-exited', proc)
+      // The last line came from this process: once it is gone it says nothing about where the
+      // player is now.
+      if (this._process === proc) this._latest = null
       if (this._readline === rl) {
         this._readline.close()
         this._readline = null
@@ -244,7 +417,7 @@ export class GsmtcService extends EventEmitter {
         this._stderrReadline = null
       }
       if (this._process === proc) this._process = null
-      if (this._stopped) return
+      if (this._stopped || superseded) return
 
       // A process that ran for a while before exiting was working; treat it as
       // healthy and reset backoff instead of penalizing an unrelated later failure.
@@ -333,6 +506,7 @@ export class GsmtcService extends EventEmitter {
   private _handleTrack(track: GsmtcTrack): void {
     const prev = this._currentTrack
     const pos = (track.positionMs ?? 0)
+    this._latest = { track, at: Date.now() }
     logDebug(`[GSMTC] update pos=${pos}ms isPlaying=${track.isPlaying} title="${track.title}" artist="${track.artist}" pending=${this._metadataPending}`)
 
     // Waiting for real metadata after a position-reset early-stop sentinel.
@@ -381,6 +555,20 @@ export class GsmtcService extends EventEmitter {
           albumArtFile: this._prevTrackBeforeReset.albumArtFile,
           albumArtMime: this._prevTrackBeforeReset.albumArtMime
         })
+      }
+      return
+    }
+
+    // A jump back to the start that this app asked for (restart of the song being recorded). The
+    // song is the same and still playing, so it is not a new track: just note the new position.
+    if (this._expectRestartUntil > Date.now() && tracksEqual(prev, track) && isLikelyNextTrack(prev, track)) {
+      log(`[GSMTC] position reset to ${pos}ms is the restart this app asked for — not a track change`)
+      this._currentTrack = {
+        ...prev,
+        positionMs: track.positionMs,
+        durationMs: track.durationMs,
+        canSeek: track.canSeek,
+        isPlaying: track.isPlaying
       }
       return
     }

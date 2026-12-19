@@ -84,7 +84,7 @@ describe('OnboardingWizard save location step', () => {
     resetSettingsCache() // settings are cached app-wide; don't inherit another test's
     vi.spyOn(window.electronAPI, 'getSettings').mockResolvedValue({
       outputDir, format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
     })
     vi.spyOn(window.electronAPI, 'getAudioDevices').mockResolvedValue([{ id: 'default', name: 'Automatic' }])
     render(<OnboardingWizard onComplete={vi.fn()} />)
@@ -110,7 +110,7 @@ describe('OnboardingWizard save location step', () => {
 describe('OnboardingWizard when settings cannot be loaded or saved', () => {
   const stored = {
     outputDir: 'D:\\Tapes', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: ''
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask'
   } as const
 
   beforeEach(() => {

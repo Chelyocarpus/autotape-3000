@@ -14,7 +14,8 @@ const current: UserSettings = {
   sessionFilter: 'auto',
   minSaveSeconds: 0,
   folderTemplate: '',
-  ffmpegPath: ''
+  ffmpegPath: '',
+  midSongStart: 'ask'
 }
 
 describe('sanitizeSettings', () => {
@@ -28,7 +29,8 @@ describe('sanitizeSettings', () => {
       sessionFilter: 'Spotify.exe',
       minSaveSeconds: 30,
       folderTemplate: '{artist}/{album}',
-      ffmpegPath: 'C:\\Tools\\ffmpeg.exe'
+      ffmpegPath: 'C:\\Tools\\ffmpeg.exe',
+      midSongStart: 'wait'
     }
     const { settings, rejected } = sanitizeSettings(input, current)
     expect(settings).toEqual(input)
@@ -40,6 +42,18 @@ describe('sanitizeSettings', () => {
     expect(settings.bitrate).toBe(128) // the valid change still lands
     expect(settings.ffmpegPath).toBe('') // the invalid one does not
     expect(rejected).toEqual(['ffmpegPath'])
+  })
+
+  it('only accepts the four known mid-song choices, keeping the stored one otherwise', () => {
+    for (const ok of ['ask', 'restart', 'wait', 'here'] as const) {
+      expect(sanitizeSettings({ ...current, midSongStart: ok }, current).settings.midSongStart, ok).toBe(ok)
+    }
+    const stored = { ...current, midSongStart: 'wait' as const }
+    for (const bad of ['', 'ASK', 'restart ', 'skip', 7, null, {}, ['ask']]) {
+      const { settings, rejected } = sanitizeSettings({ ...stored, midSongStart: bad }, stored)
+      expect(settings.midSongStart, String(bad)).toBe('wait')
+      expect(rejected, String(bad)).toEqual(['midSongStart'])
+    }
   })
 
   it('only lets an .exe full path (or empty = auto-detect) through as ffmpegPath', () => {

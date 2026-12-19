@@ -97,6 +97,8 @@ import { AudioRecorder } from '../AudioRecorder'
 import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
+import { writeId3Tags } from '../MetadataTagger'
+import type { RecorderPhase } from '../../../shared/types'
 
 type FakeAudioRecorderCtor = typeof AudioRecorder & {
   instances: Array<{ isRunning: boolean; startCalls: string[]; stopCalls: Array<{ fast?: boolean } | undefined> }>
@@ -110,6 +112,18 @@ const FakeRecorder = AudioRecorder as unknown as FakeAudioRecorderCtor
 
 class FakeGsmtc extends EventEmitter {
   fetchArtworkForCurrentTrack = vi.fn()
+  // The helper commands used when recording starts mid-song (see the "mid-song" describe below).
+  snapshot = vi.fn(async (): Promise<GsmtcTrack | null> => null)
+  estimatePositionMs = vi.fn((): number | null => null)
+  seekToStart = vi.fn(
+    async (): Promise<{ ok: boolean; reason: string | null; track: GsmtcTrack | null }> => ({
+      ok: true,
+      reason: null,
+      track: null
+    })
+  )
+  expectRestart = vi.fn()
+  clearExpectedRestart = vi.fn()
   constructor(public currentTrack: GsmtcTrack) {
     super()
   }
@@ -1428,4 +1442,555 @@ describe('TrackSplitter', () => {
     })
   })
 
+})
+
+
+// ─── Recording started in the middle of a song ────────────────────────────────
+//
+// Each test models what the real helper does wrong or late: the stored position of the current
+// song is stale (it still says 0:00 while the song is 90 s in), and only a fresh snapshot() knows.
+describe('TrackSplitter: recording started mid-song', () => {
+  const T0 = 5_000_000
+  const SONG = { title: 'Long Song', artist: 'Band', album: 'Album' }
+
+  /** A playing song whose *stored* position is stale (0) while snapshot() says `positionMs`. */
+  function setup(opts: {
+    positionMs: number
+    canSeek?: boolean
+    midSongStart?: TrackSplitterSettings['midSongStart']
+    settings?: Partial<TrackSplitterSettings>
+  }) {
+    vi.setSystemTime(T0)
+    const gsmtc = new FakeGsmtc(track({ ...SONG, positionMs: 0 }))
+    gsmtc.snapshot.mockResolvedValue(
+      track({ ...SONG, positionMs: opts.positionMs, durationMs: 240_000, canSeek: opts.canSeek ?? true })
+    )
+    gsmtc.estimatePositionMs.mockReturnValue(opts.positionMs)
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const phases: RecorderPhase[] = []
+    const started: GsmtcTrack[] = []
+    const finished: RecordingEntry[] = []
+    const ended = vi.fn()
+    splitter.on('phaseChanged', (p) => phases.push(p))
+    splitter.on('recordingStarted', (t) => started.push(t))
+    splitter.on('recordingFinished', (e) => finished.push(e))
+    splitter.on('sessionEnded', ended)
+    const begin = (): Promise<void> =>
+      splitter.beginRecording(makeSettings({ midSongStart: opts.midSongStart ?? 'ask', ...opts.settings }))
+    return { gsmtc, splitter, phases, started, finished, ended, begin }
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.useFakeTimers()
+    FakeRecorder.instances.length = 0
+    FakeRecorder.encodeToMp3.mockClear()
+    FakeRecorder.manualStop = false
+    vi.mocked(resolveOutputPath).mockReset()
+    vi.mocked(resolveOutputPath).mockImplementation(
+      ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
+    )
+    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(unlinkSync).mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(console.log).mockRestore()
+  })
+
+  it('does not ask, and starts at once, in the first seconds of a song', async () => {
+    const { gsmtc, splitter, started, begin } = setup({ positionMs: 3_000 })
+    await begin()
+    expect(splitter.phase.phase).toBe('normal')
+    expect(started).toHaveLength(1)
+    expect(gsmtc.seekToStart).not.toHaveBeenCalled()
+  })
+
+  it('uses a fresh reading, not the stale stored position, to decide a song is mid-song', async () => {
+    // The stored position says 0:00, which alone would mean "just started" and silently clip the file.
+    const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+    expect(gsmtc.currentTrack.positionMs).toBe(0)
+    await begin()
+    expect(splitter.phase).toMatchObject({ phase: 'choosing', prompt: { positionMs: 90_000, canRestart: true } })
+    expect(started).toHaveLength(0)
+    // Armed and listening, but nothing is saving this song yet: only the warm recorder is capturing.
+    expect(FakeRecorder.instances.filter((r) => r.isRunning)).toHaveLength(1)
+    expect(splitter.isStopPending).toBe(false)
+  })
+
+  it('falls back to the estimate when the helper does not answer, and still asks', async () => {
+    const { gsmtc, splitter, begin } = setup({ positionMs: 90_000 })
+    gsmtc.snapshot.mockResolvedValue(null)
+    await begin()
+    expect(splitter.phase).toMatchObject({ phase: 'choosing', prompt: { positionMs: 90_000, canRestart: false } })
+  })
+
+  it('records as before when there is no reading at all (unknown position)', async () => {
+    const { gsmtc, splitter, started, begin } = setup({ positionMs: 0 })
+    gsmtc.snapshot.mockResolvedValue(null)
+    gsmtc.estimatePositionMs.mockReturnValue(null)
+    await begin()
+    expect(splitter.phase.phase).toBe('normal')
+    expect(started).toHaveLength(1)
+  })
+
+  it('"record from here" keeps the audio from the REC press and marks the song as started late', async () => {
+    const { gsmtc, splitter, started, finished, begin } = setup({ positionMs: 90_000 })
+    await begin()
+    await vi.advanceTimersByTimeAsync(1_000)
+    gsmtc.estimatePositionMs.mockReturnValue(91_000)
+    expect(splitter.resolveMidSong('here')).toBe('ok')
+    expect(splitter.phase.phase).toBe('normal')
+    expect(started).toHaveLength(1)
+    // The warm recorder that has been capturing since the press became the recording: [0] is the
+    // idle recorder that was never started, [1] the promoted warm one, [2] the new warm one.
+    expect(FakeRecorder.instances).toHaveLength(3)
+    expect(FakeRecorder.instances[0].startCalls).toHaveLength(0)
+    expect(FakeRecorder.instances[1].startCalls).toHaveLength(1)
+    expect(FakeRecorder.instances[1].isRunning).toBe(true)
+
+    await splitter.stopListening()
+    await flush()
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 90 })
+    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 90 })
+  })
+
+  it('does not mark a song that began from its start', async () => {
+    const { splitter, finished, begin } = setup({ positionMs: 3_000 })
+    await begin()
+    await splitter.stopListening()
+    await flush()
+    expect(finished[0].startedLateSec).toBeUndefined()
+    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
+  })
+
+  it('"here" as the setting starts without asking, and marks it', async () => {
+    const { splitter, started, finished, begin } = setup({ positionMs: 90_000, midSongStart: 'here' })
+    await begin()
+    expect(splitter.phase.phase).toBe('normal')
+    expect(started).toHaveLength(1)
+    await splitter.stopListening()
+    await flush()
+    expect(finished[0].startedLateSec).toBe(90)
+  })
+
+  it('an unknown setting value is treated as ask', async () => {
+    const { splitter, begin } = setup({
+      positionMs: 90_000,
+      midSongStart: 'sometimes' as unknown as TrackSplitterSettings['midSongStart']
+    })
+    await begin()
+    expect(splitter.phase.phase).toBe('choosing')
+  })
+
+  describe('wait for the next song', () => {
+    it('does not save this song, even when it is paused and resumed or learns its album', async () => {
+      const { gsmtc, splitter, started, phases, begin } = setup({ positionMs: 90_000 })
+      // The source had not reported the album yet when recording was pressed.
+      gsmtc.currentTrack = track({ ...SONG, album: '', positionMs: 0 })
+      await begin()
+      expect(splitter.resolveMidSong('wait')).toBe('ok')
+      expect(splitter.phase.phase).toBe('waiting')
+
+      // Paused, then resumed: the same song from the middle must not be recorded.
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+      // The album arrives late: same song, far in.
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ ...SONG, album: 'Deluxe', positionMs: 95_000 }))
+      await flush()
+      expect(started).toHaveLength(0)
+      expect(splitter.phase.phase).toBe('waiting')
+      expect(phases.map((p) => p.phase)).toEqual(['choosing', 'normal', 'waiting'])
+    })
+
+    it('records the next song in full and leaves the waiting state', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      splitter.resolveMidSong('wait')
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ title: 'Next', artist: 'Band', positionMs: 400 }))
+      await flush()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started.map((t) => t.title)).toEqual(['Next'])
+    })
+
+    it('the song starting over (a repeat) ends the wait and is recorded', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      splitter.resolveMidSong('wait')
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ ...SONG, positionMs: 300 }))
+      await flush()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+    })
+
+    it('the stop button ends the session while waiting', async () => {
+      const { splitter, begin } = setup({ positionMs: 90_000, midSongStart: 'wait' })
+      await begin()
+      expect(splitter.phase.phase).toBe('waiting')
+      await expect(splitter.stopAfterTrack()).resolves.toBe('stopped')
+      expect(splitter.phase.phase).toBe('normal')
+    })
+  })
+
+  describe('restart this song', () => {
+    it('jumps the player back, checks it, and records the whole song from the warm recorder', async () => {
+      const { gsmtc, splitter, started, finished, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      await vi.advanceTimersByTimeAsync(5_000) // the user thinks it over; the warm recorder keeps capturing
+      // The player went back: 0.4 s into the song, read right now.
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 400, canSeek: true }))
+      expect(splitter.resolveMidSong('restart')).toBe('ok')
+      await flush()
+
+      expect(gsmtc.seekToStart).toHaveBeenCalledTimes(1)
+      expect(gsmtc.seekToStart.mock.calls[0]).toEqual([expect.objectContaining({ title: SONG.title })])
+      expect(gsmtc.expectRestart).toHaveBeenCalled()
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+
+      await splitter.stopListening()
+      await flush()
+      // Audio from before the jump is thrown away: 5 s of the warm file, less the 0.4 s of song already
+      // played and the safety pad.
+      const trimSec = FakeRecorder.encodeToMp3.mock.calls[0][3] as number
+      expect(trimSec).toBeCloseTo(5 - 0.4 - 0.1, 1)
+      expect(finished[0].startedLateSec).toBeUndefined()
+    })
+
+    it('does not trust "accepted": a player that ignores the jump leaves the song unsaved and says so', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      // seekToStart answers ok, but every reading says the song is still deep in.
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 95_000, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      await vi.advanceTimersByTimeAsync(3_000)
+
+      expect(started).toHaveLength(0)
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("didn't go back") })
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
+      // Bounded: one reading per 250 ms at most inside the 2 s window, never an open-ended loop.
+      expect(gsmtc.snapshot.mock.calls.length).toBeLessThanOrEqual(12)
+      // ...and the song stays unsaved when it carries on playing.
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+      expect(started).toHaveLength(0)
+    })
+
+    it('a definite refusal falls back to waiting at once, without polling', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.snapshot.mockClear()
+      gsmtc.seekToStart.mockResolvedValue({ ok: false, reason: 'not-seekable', track: null })
+      splitter.resolveMidSong('restart')
+      await flush()
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("can't restart") })
+      expect(gsmtc.snapshot).not.toHaveBeenCalled()
+      expect(started).toHaveLength(0)
+    })
+
+    it('a lost reply (timeout) is not a failure: the position decides', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.seekToStart.mockResolvedValue({ ok: false, reason: 'timeout', track: null })
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 300, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      await flush()
+      expect(started).toHaveLength(1)
+    })
+
+    it('a player that briefly reports "paused" while it jumps is not a pause', async () => {
+      const { gsmtc, splitter, started, ended, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 200, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      expect(ended).not.toHaveBeenCalled()
+      expect(started).toHaveLength(1)
+    })
+
+    it('music that stays paused ends the session, like "stop after this song"', async () => {
+      const { gsmtc, splitter, started, ended, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 90_000, isPlaying: false, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      gsmtc.emit('playStateChanged', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(0)
+    })
+
+    it('a song change during the restart wins: the new song is recorded and the old flow does nothing', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      let release!: (r: { ok: boolean; reason: string | null; track: GsmtcTrack | null }) => void
+      gsmtc.seekToStart.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      splitter.resolveMidSong('restart')
+      expect(splitter.phase.phase).toBe('restarting')
+
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ title: 'Other', artist: 'Band', positionMs: 200 }))
+      await flush()
+      expect(started.map((t) => t.title)).toEqual(['Other'])
+
+      gsmtc.snapshot.mockClear()
+      release({ ok: true, reason: null, track: null })
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(started.map((t) => t.title)).toEqual(['Other']) // not a second recording
+      expect(gsmtc.snapshot).not.toHaveBeenCalled()
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
+    })
+
+    it('stopping during the restart cancels it', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      let release!: (r: { ok: boolean; reason: string | null; track: GsmtcTrack | null }) => void
+      gsmtc.seekToStart.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      splitter.resolveMidSong('restart')
+      await splitter.stopListening()
+      release({ ok: true, reason: null, track: null })
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(started).toHaveLength(0)
+      expect(splitter.phase.phase).toBe('normal')
+    })
+
+    it('the setting "restart" on a player that cannot seek waits, with a note, and never touches the player', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000, midSongStart: 'restart', canSeek: false })
+      await begin()
+      expect(gsmtc.seekToStart).not.toHaveBeenCalled()
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("can't restart") })
+    })
+
+    it('the setting "restart" restarts without asking', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000, midSongStart: 'restart' })
+      gsmtc.seekToStart.mockImplementation(async () => {
+        gsmtc.snapshot.mockResolvedValue(track({ ...SONG, positionMs: 150, canSeek: true }))
+        return { ok: true, reason: null, track: null }
+      })
+      await begin()
+      await flush()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+    })
+  })
+
+  describe('what the user is told, and what is believed, when the helper cannot say', () => {
+    it('does not call a helper that is down a player that cannot restart', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.seekToStart.mockResolvedValue({ ok: false, reason: 'helper-unavailable', track: null })
+      splitter.resolveMidSong('restart')
+      await flush()
+      expect(splitter.phase.phase).toBe('waiting')
+      expect(splitter.phase.note).toContain("couldn't restart this song")
+      expect(splitter.phase.note).not.toContain("can't restart songs")
+    })
+
+    it('says it could not check, not "cannot restart", when the reading never came', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000, midSongStart: 'restart' })
+      gsmtc.snapshot.mockResolvedValue(null)
+      await begin()
+      expect(gsmtc.seekToStart).not.toHaveBeenCalled()
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("couldn't check") })
+    })
+
+    it('ignores a reading with no title: it may be of anything, so its position is not used', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 0 })
+      gsmtc.estimatePositionMs.mockReturnValue(null)
+      gsmtc.snapshot.mockResolvedValue(track({ title: '', artist: '', album: '', positionMs: 200_000, canSeek: true }))
+      await begin()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+    })
+
+    it('"record from here" counts the time spent in the prompt when the helper has gone away', async () => {
+      const { gsmtc, splitter, finished, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.estimatePositionMs.mockReturnValue(null) // the helper died while the prompt was open
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(splitter.resolveMidSong('here')).toBe('ok')
+      await splitter.stopListening()
+      await flush()
+      // The warm recorder has captured the 20 s in the prompt, so what is missing is the 90 s before
+      // the press. Without the elapsed time it would have said 70 s.
+      expect(finished[0].startedLateSec).toBe(90)
+    })
+
+    it('a cancelled restart cannot end the window of the restart that followed it', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000 })
+      gsmtc.expectRestart.mockReturnValueOnce(1).mockReturnValueOnce(2)
+      await begin()
+      let release!: (r: { ok: boolean; reason: string | null; track: GsmtcTrack | null }) => void
+      gsmtc.seekToStart.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      splitter.resolveMidSong('restart')
+      await splitter.stopListening()
+      release({ ok: true, reason: null, track: null })
+      await flush()
+      // The finishing flow clears only the window it opened.
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalledWith(1)
+    })
+  })
+
+  describe('restart: timing and unexpected errors', () => {
+    it('a slow answer to the jump does not use up the time for checking that it happened', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      // The helper takes 2.5 s to answer. The first reading after that still shows the old position;
+      // the player is back at the start by the second.
+      gsmtc.seekToStart.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 2_500))
+        return { ok: true, reason: null, track: null }
+      })
+      gsmtc.snapshot
+        .mockResolvedValueOnce(track({ ...SONG, positionMs: 95_000, canSeek: true }))
+        .mockResolvedValue(track({ ...SONG, positionMs: 300, canSeek: true }))
+      splitter.resolveMidSong('restart')
+      await vi.advanceTimersByTimeAsync(3_500)
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(1)
+    })
+
+    it('does not stay on "restarting" when something unexpected throws', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.seekToStart.mockRejectedValue(new Error('boom'))
+      splitter.resolveMidSong('restart')
+      await flush()
+      expect(splitter.phase).toMatchObject({ phase: 'waiting', note: expect.stringContaining("couldn't restart") })
+      expect(started).toHaveLength(0)
+      expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
+    })
+  })
+
+  describe('stopping while a choice is open', () => {
+    it('the stop button ends the session at once, with nothing to wait for', async () => {
+      const { splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      expect(await splitter.stopAfterTrack()).toBe('stopped')
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started).toHaveLength(0)
+      expect(splitter.resolveMidSong('here')).toBe('stale')
+    })
+  })
+
+  describe('the prompt', () => {
+    it('is closed by a different song, which is recorded normally; a late answer then does nothing', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ title: 'Other', artist: 'Band', positionMs: 150 }))
+      await flush()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started.map((t) => t.title)).toEqual(['Other'])
+      expect(splitter.resolveMidSong('here')).toBe('stale')
+      expect(started).toHaveLength(1)
+    })
+
+    it('the same song with a late album does not close it', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000 })
+      gsmtc.currentTrack = track({ ...SONG, album: '', positionMs: 0 })
+      await begin()
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ ...SONG, album: 'Deluxe', positionMs: 91_000 }))
+      await flush()
+      expect(splitter.phase.phase).toBe('choosing')
+    })
+
+    it('ends the session when the music pauses while it is open', async () => {
+      const { gsmtc, splitter, ended, begin } = setup({ positionMs: 90_000 })
+      await begin()
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.phase.phase).toBe('normal')
+    })
+
+    it('ignores answers when there is no prompt, answers twice, or garbage', async () => {
+      const { splitter, started, begin } = setup({ positionMs: 90_000 })
+      expect(splitter.resolveMidSong('here')).toBe('stale') // not even listening
+      await begin()
+      expect(splitter.resolveMidSong('later' as never)).toBe('stale')
+      expect(splitter.phase.phase).toBe('choosing')
+      expect(splitter.resolveMidSong('here')).toBe('ok')
+      expect(splitter.resolveMidSong('here')).toBe('stale')
+      expect(started).toHaveLength(1)
+    })
+
+    it('"restart" for a player that cannot seek is treated as waiting, not sent to the player', async () => {
+      const { gsmtc, splitter, begin } = setup({ positionMs: 90_000, canSeek: false })
+      await begin()
+      expect(splitter.phase.prompt?.canRestart).toBe(false)
+      expect(splitter.resolveMidSong('restart')).toBe('ok')
+      expect(gsmtc.seekToStart).not.toHaveBeenCalled()
+      expect(splitter.phase.phase).toBe('waiting')
+    })
+
+    it('never opens for a song that would only be reported as "already exists"', async () => {
+      vi.mocked(resolveOutputPath).mockReturnValue(null)
+      const { gsmtc, splitter, finished, begin } = setup({
+        positionMs: 90_000,
+        settings: { duplicateAction: 'skip' }
+      })
+      await begin()
+      expect(splitter.phase.phase).toBe('normal')
+      expect(gsmtc.seekToStart).not.toHaveBeenCalled()
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ status: 'skipped' })
+    })
+  })
+
+  describe('races at the start', () => {
+    it('a second call while the reading is awaited does not ask twice', async () => {
+      const { gsmtc, splitter, phases, begin } = setup({ positionMs: 90_000 })
+      let release!: (t: GsmtcTrack | null) => void
+      gsmtc.snapshot.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      const first = begin()
+      const second = begin()
+      release(track({ ...SONG, positionMs: 90_000, canSeek: true }))
+      await Promise.all([first, second])
+      expect(phases.filter((p) => p.phase === 'choosing')).toHaveLength(1)
+      expect(gsmtc.snapshot).toHaveBeenCalledTimes(1)
+      expect(splitter.phase.phase).toBe('choosing')
+    })
+
+    it('stopping while the reading is awaited leaves nothing behind', async () => {
+      const { gsmtc, splitter, started, phases, begin } = setup({ positionMs: 90_000 })
+      let release!: (t: GsmtcTrack | null) => void
+      gsmtc.snapshot.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      const pending = begin()
+      await splitter.stopListening()
+      release(track({ ...SONG, positionMs: 90_000, canSeek: true }))
+      await pending
+      expect(phases).toHaveLength(0)
+      expect(started).toHaveLength(0)
+      expect(gsmtc.listenerCount('trackChanged')).toBe(0)
+    })
+
+    it('a song change while the reading is awaited is recorded by the normal path, with no prompt', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      let release!: (t: GsmtcTrack | null) => void
+      gsmtc.snapshot.mockImplementationOnce(() => new Promise((res) => { release = res }))
+      const pending = begin()
+      gsmtc.emit('trackChanged', gsmtc.currentTrack, track({ title: 'Other', artist: 'Band', positionMs: 100 }))
+      await flush()
+      gsmtc.currentTrack = track({ title: 'Other', artist: 'Band', positionMs: 100 })
+      release(track({ title: 'Other', artist: 'Band', positionMs: 150, canSeek: true }))
+      await pending
+      expect(splitter.phase.phase).toBe('normal')
+      expect(started.map((t) => t.title)).toEqual(['Other'])
+    })
+
+    it('nothing playing yet: arms and waits, as before', async () => {
+      const { gsmtc, splitter, started, begin } = setup({ positionMs: 90_000 })
+      gsmtc.currentTrack = track({ ...SONG, isPlaying: false })
+      await begin()
+      expect(gsmtc.snapshot).not.toHaveBeenCalled()
+      expect(started).toHaveLength(0)
+      expect(splitter.phase.phase).toBe('normal')
+      expect(gsmtc.listenerCount('trackChanged')).toBe(1)
+    })
+  })
 })
