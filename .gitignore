@@ -51,3 +51,6 @@ dev-app-update.yml
 DESIGN.md
 PRODUCT.md
 /.playwright-mcp
+/.claude/skills
+/.claude/rules
+/.claude/agents
