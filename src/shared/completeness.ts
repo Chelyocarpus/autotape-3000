@@ -81,6 +81,15 @@ export interface Completeness {
   cutOffSec?: number
 }
 
+/**
+ * True when the song's length is a usable number, so its end could be checked. One rule for the
+ * splitter's output, the mark and the log: a missing, zero, negative, NaN or infinite length is "unknown".
+ */
+export function hasKnownLength(entry: { songDurationSec?: number }): boolean {
+  const sec = entry.songDurationSec
+  return typeof sec === 'number' && Number.isFinite(sec) && sec > 0
+}
+
 /** What to tell the user about a row. A missing start is known even when the song's length is not. */
 export function completenessOf(entry: CompletenessFields): Completeness {
   if (entry.status !== 'ok') return { state: 'none' }
@@ -92,7 +101,7 @@ export function completenessOf(entry: CompletenessFields): Completeness {
   }
   if (out.startedLateSec || out.skippedEarlySec || out.cutOffSec) {
     out.state = 'partial'
-  } else if (!(entry.songDurationSec && entry.songDurationSec > 0)) {
+  } else if (!hasKnownLength(entry)) {
     out.state = 'not-checked'
   }
   return out

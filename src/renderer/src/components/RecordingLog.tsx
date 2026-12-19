@@ -23,7 +23,7 @@ import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
 import { orderByStart } from '@/lib/entryOrder'
 import { describeFile } from '@/lib/entryDetails'
-import { completenessOf, formatMissing } from '../../../shared/completeness'
+import { completenessOf, formatMissing, hasKnownLength } from '../../../shared/completeness'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
@@ -102,11 +102,6 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
       <TooltipContent side="top" className="select-text">{reason || label}</TooltipContent>
     </Tooltip>
   )
-}
-
-/** True when the player told us how long the song is, so its end could be checked. */
-function hasKnownLength(entry: RecordingEntry): boolean {
-  return !!entry.songDurationSec && entry.songDurationSec > 0
 }
 
 /** What a screen reader hears when a recording lands in the list. */

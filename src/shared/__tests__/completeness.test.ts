@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assessEnd, completenessOf, formatMissing } from '../completeness'
+import { assessEnd, completenessOf, formatMissing, hasKnownLength } from '../completeness'
 
 describe('assessEnd', () => {
   const SONG = 240_000
@@ -129,6 +129,21 @@ describe('completenessOf', () => {
         endedBy: 'stopped'
       })
     ).toEqual({ state: 'partial', startedLateSec: 60, cutOffSec: 30 })
+  })
+})
+
+describe('hasKnownLength', () => {
+  it('is true only for a positive, finite length', () => {
+    expect(hasKnownLength({ songDurationSec: 240 })).toBe(true)
+    for (const songDurationSec of [undefined, 0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(hasKnownLength({ songDurationSec }), String(songDurationSec)).toBe(false)
+    }
+  })
+
+  it('is what completenessOf uses, so an impossible length is never "complete"', () => {
+    const row = { status: 'ok' as const, songDurationSec: Number.POSITIVE_INFINITY }
+    expect(completenessOf(row).state).toBe('not-checked')
+    expect(completenessOf({ ...row, songDurationSec: Number.NaN }).state).toBe('not-checked')
   })
 })
 

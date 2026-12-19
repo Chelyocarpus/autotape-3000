@@ -1598,6 +1598,11 @@ export class TrackSplitter extends EventEmitter {
    *   exactly 'folder' or 'skip' counts as 'keep'.
    * - What 'skip' removes: only this recording's own temporary file, never a file already saved. The
    *   row says "Not saved" and why, so nothing disappears silently.
+   * - Losing music to a normal action: a recording the user ended with stop or pause is moved to
+   *   _partial under 'skip' instead of deleted, so pausing 60 s into a song never destroys the first half.
+   * - Duplicate checks at the start of a recording look at the normal folder only (they cannot know
+   *   yet whether the song will end up partial), so with duplicateAction 'skip' a whole copy that
+   *   already exists also stops a partial recording of the same song from starting.
    * - A partial copy hiding a whole one, or the reverse: duplicates are judged separately inside
    *   "_partial" (see resolveOutputPath), so replaying a song can still produce the whole version.
    */
@@ -1689,7 +1694,13 @@ export class TrackSplitter extends EventEmitter {
       const missingStart = startedLateSec > 0
       const missingEnd = endedEarlySec > 0
       const isPartial = missingStart || missingEnd
-      const partialChoice = isPartial ? settings.partialSongs : undefined
+      // A recording that ended because the user stopped or paused is never thrown away by 'skip':
+      // that would turn a normal pause into the loss of the first half of a song. It is moved to
+      // _partial instead, where it can still be found. 'skip' drops what the player moved past and
+      // songs that start partway through.
+      const endedByUser = endedEarlySec > 0 && (args.endedBy ?? 'stopped') === 'stopped'
+      const partialChoice =
+        isPartial ? (settings.partialSongs === 'skip' && endedByUser ? 'folder' : settings.partialSongs) : undefined
 
       if (partialChoice === 'skip') {
         const what =

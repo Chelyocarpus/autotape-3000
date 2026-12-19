@@ -232,7 +232,7 @@ describe('SettingsPanel: incomplete songs', () => {
     renderPanel()
     await screen.findByText('Incomplete Songs')
     expect(screen.getByText(/no known length is judged by its start alone/i)).toBeInTheDocument()
-    expect(screen.getByText(/parts of a\s+song you pause/i)).toBeInTheDocument()
+    expect(screen.getByText(/stop or pause yourself goes to the _partial folder/i)).toBeInTheDocument()
   })
 })
 

@@ -411,8 +411,8 @@ export function SettingsPanel({
           <p className="text-xs text-zinc-500">
             A song is incomplete when its start or end is missing. Autotape checks the end only when your
             player reports the song's length, so a song with no known length is judged by its start alone.
-            "Don't save them" also drops a song you start recording partway through, and the parts of a
-            song you pause that miss their start or end.
+            "Don't save them" drops songs your player skipped past and songs you start recording
+            partway through. A recording you stop or pause yourself goes to the _partial folder instead.
           </p>
         </div>
 
