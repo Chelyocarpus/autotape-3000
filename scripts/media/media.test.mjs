@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { MEDIA_DIR, PLACEMENTS, SHOTS } from './manifest.mjs'
 import { applyMedia, findMarkers, renderPlacement } from './readme.mjs'
@@ -147,6 +148,28 @@ describe('the stand-in API', () => {
   it('remembers the track an event announced, so a window opened later sees it', async () => {
     emit('gsmtc:track-changed', { ...fixtures.nowPlaying, title: 'Next' })
     expect((await api.getCurrentTrack()).title).toBe('Next')
+  })
+})
+
+describe('scene helpers that build page code', () => {
+  const { jsString, tab, trimButtonOf } = require('./host/scenes.cjs')
+  const awkward = ['plain', 'a</script>b', 'line\u2028break\u2029here', `it's "quoted" \\ back`, '`${x}`', '']
+
+  it.each(awkward)('writes %j as a literal that reads back as the same text', (value) => {
+    expect(runInNewContext(jsString(value))).toBe(value)
+  })
+
+  it.each(awkward)('leaves no character in %j that can end a script or a line', (value) => {
+    expect(jsString(value)).not.toMatch(/[<>/\u2028\u2029]/)
+  })
+
+  it('puts the name of a tab and the title of a song into the code only as such literals', () => {
+    const hostile = 'x"</script>\u2028'
+    for (const code of [tab(hostile), trimButtonOf(hostile)]) {
+      expect(code).toContain(jsString(hostile))
+      expect(code).not.toContain('</script>')
+      expect(code).not.toMatch(/[\u2028\u2029]/)
+    }
   })
 })
 

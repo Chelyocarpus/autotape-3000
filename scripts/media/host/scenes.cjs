@@ -6,11 +6,20 @@
 
 const ON_RECORD = `document.querySelector('[aria-label="Start recording"]')`
 const ON_STOP = `document.querySelector('[aria-label^="Stop recording"]')`
+/**
+ * A value as a JavaScript string literal, for code that is built as text and run in the window.
+ * JSON.stringify leaves `<`, `>`, `/` and the line separators U+2028/U+2029 as they are, which is not
+ * enough once the text is pasted into code (CodeQL js/bad-code-sanitization). Those are written as
+ * \uXXXX, which a literal reads back as the same character.
+ */
+const jsString = (value) =>
+  JSON.stringify(String(value)).replace(/[<>/\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+
 /** The window's visible text contains this, ignoring case (many labels are drawn in capitals). */
-const hasText = (text) => `document.body.innerText.toLowerCase().includes(${JSON.stringify(text.toLowerCase())})`
-const tab = (name) => `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === ${JSON.stringify(name)})`
+const hasText = (text) => `document.body.innerText.toLowerCase().includes(${jsString(text.toLowerCase())})`
+const tab = (name) => `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === ${jsString(name)})`
 const trimButtonOf = (title) =>
-  `[...document.querySelectorAll('[data-track-row]')].find((r) => r.textContent.includes(${JSON.stringify(title)}))?.querySelector('[aria-label="Trim recording"]')`
+  `[...document.querySelectorAll('[data-track-row]')].find((r) => r.textContent.includes(${jsString(title)}))?.querySelector('[aria-label="Trim recording"]')`
 
 async function runScenes(ctx) {
   const { fixtures: fx } = ctx
@@ -104,4 +113,4 @@ async function runScenes(ctx) {
   await ctx.frame(3000)
 }
 
-module.exports = { runScenes }
+module.exports = { runScenes, jsString, tab, trimButtonOf }
