@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Download, RefreshCw } from 'lucide-react'
 import { Button } from './ui/button'
 import { Label } from './ui/label'
@@ -61,8 +61,15 @@ export function UpdateSection({
   const { state, outcome } = useUpdates()
   // Why the last "Restart to update" did nothing, so the user knows what to do.
   const [installNote, setInstallNote] = useState<string | null>(null)
+  // True from the click until the main process has answered. The ref blocks a second click that lands
+  // before the next render; the state disables the button so the user can see it was taken.
+  const installPending = useRef(false)
+  const [installBusy, setInstallBusy] = useState(false)
 
   async function install() {
+    if (installPending.current) return
+    installPending.current = true
+    setInstallBusy(true)
     setInstallNote(null)
     try {
       const result = await window.electronAPI.installUpdate()
@@ -70,6 +77,9 @@ export function UpdateSection({
       else if (result === 'not-ready') setInstallNote('The update isn’t ready yet.')
     } catch {
       setInstallNote('Couldn’t start the update. Try again.')
+    } finally {
+      installPending.current = false
+      setInstallBusy(false)
     }
   }
 
@@ -86,10 +96,10 @@ export function UpdateSection({
       case 'checking':
         return { label: 'Checking…', run: () => {}, disabled: true }
       case 'ready':
-        return { label: 'Restart to update', run: () => void install() }
+        return { label: 'Restart to update', run: () => void install(), disabled: installBusy }
       case 'error':
         if (state.during === 'download') return { label: 'Try again', run: () => void window.electronAPI.downloadUpdate() }
-        if (state.during === 'install') return { label: 'Try again', run: () => void install() }
+        if (state.during === 'install') return { label: 'Try again', run: () => void install(), disabled: installBusy }
         return { label: 'Check again', run: () => void window.electronAPI.checkForUpdates() }
       default:
         return { label: 'Check for updates', run: () => void window.electronAPI.checkForUpdates() }

@@ -716,7 +716,7 @@ export class TrackSplitter extends EventEmitter {
     // Each instance writes to a unique temp file so they can overlap safely.
     if (!this._matchesSelectedSource(newTrack)) {
       log('[Splitter] trackChanged: source does not match filter — not starting new recording')
-      warm && void warm.stop({ fast: true }).catch(() => {})
+      warm && this._stopWarmRecorder(warm)
     } else if (!newTrack.title && newTrack.isPlaying) {
       log('[Splitter] sentinel — starting immediate capture (no title yet)')
       if (warm?.isRunning) {
@@ -760,7 +760,7 @@ export class TrackSplitter extends EventEmitter {
       }
     } else {
       log(`[Splitter] not starting: isPlaying=${newTrack.isPlaying} title="${newTrack.title}"`)
-      warm && void warm.stop({ fast: true }).catch(() => {})
+      warm && this._stopWarmRecorder(warm)
     }
 
     // Stop and finalize the outgoing recorder in the background.
@@ -1401,7 +1401,10 @@ export class TrackSplitter extends EventEmitter {
     this._powerSaveBlockerId = null
   }
 
-  /** Cancel any pending warm-recorder restart timer and stop the current warm recorder. */
+  /**
+   * Cancel any pending warm-recorder restart timer and stop the current warm recorder. The stop is
+   * counted by `isBusy` (see `_stopWarmRecorder`).
+   */
   private _killWarmRecorder(): void {
     if (this._warmRestartTimer !== null) {
       clearTimeout(this._warmRestartTimer)
@@ -1410,9 +1413,31 @@ export class TrackSplitter extends EventEmitter {
     const warm = this._warmRecorder
     if (!warm) return
     this._warmRecorder = null
-    if (warm.isRunning) {
-      warm.stop({ fast: true }).catch(() => {})
-    }
+    if (warm.isRunning) this._stopWarmRecorder(warm)
+  }
+
+  /**
+   * Stop a warm recorder that is no longer wanted, without making the caller wait.
+   *
+   * Robustness / pitfalls guarded against:
+   * - An app update quitting while the idle recorder's ffmpeg is still exiting: the recorder has
+   *   already been dropped from `_warmRecorder`, so nothing else shows the stop. The counter that
+   *   `isBusy` reads is raised before the stop and lowered in `finally`, so it is true until the stop
+   *   has settled: ffmpeg has exited, or AudioRecorder killed it after its 120 ms limit.
+   * - A stop that fails (for example the recorder was not running): the error is swallowed on purpose
+   *   (the file is a throwaway pre-roll), and the counter is still lowered, so a failed stop can't hold
+   *   an update back for good.
+   * - Stopping the same recorder twice: callers clear `_warmRecorder` before calling this, so each
+   *   recorder is stopped once.
+   */
+  private _stopWarmRecorder(warm: AudioRecorder): void {
+    this._savesInFlight++
+    warm
+      .stop({ fast: true })
+      .catch(() => {})
+      .finally(() => {
+        this._savesInFlight--
+      })
   }
 
   /**

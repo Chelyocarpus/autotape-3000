@@ -26,6 +26,8 @@ vi.mock('../AudioRecorder', async () => {
     // stop() until ffmpeg's process actually exits, so tests can exercise races
     // that land in that window.
     static manualStop = false
+    // When true, stop() rejects, like the real recorder does when it is not running.
+    static failStop = false
     private static _pendingStopResolvers: Array<() => void> = []
 
     static releaseNextStop(): void {
@@ -52,6 +54,7 @@ vi.mock('../AudioRecorder', async () => {
 
     stop(options?: { fast?: boolean }): Promise<string> {
       this.stopCalls.push(options)
+      if (FakeAudioRecorder.failStop) return Promise.reject(new Error('Recorder not running'))
       if (FakeAudioRecorder.manualStop) {
         return new Promise((resolve) => {
           FakeAudioRecorder._pendingStopResolvers.push(() => {
@@ -110,6 +113,7 @@ type FakeAudioRecorderCtor = typeof AudioRecorder & {
   instances: Array<{ isRunning: boolean; startCalls: string[]; stopCalls: Array<{ fast?: boolean } | undefined> }>
   trimWav: ReturnType<typeof vi.fn>
   manualStop: boolean
+  failStop: boolean
   releaseNextStop: () => void
 }
 
@@ -173,6 +177,7 @@ describe('TrackSplitter', () => {
     encodeMock.mockClear()
     FakeRecorder.trimWav.mockClear()
     FakeRecorder.manualStop = false
+    FakeRecorder.failStop = false
     vi.mocked(resolveOutputPath).mockClear()
     vi.mocked(resolveOutputPath).mockImplementation(
       ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
@@ -800,6 +805,39 @@ describe('TrackSplitter', () => {
         encodeMock.mockReset()
         encodeMock.mockResolvedValue(undefined)
       }
+    })
+
+    it('stays true while the idle warm recorder is still stopping after listening ends', async () => {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      const warm = FakeRecorder.instances[FakeRecorder.instances.length - 1]
+      expect(warm.isRunning).toBe(true)
+
+      // stopListening() does not wait for the warm recorder: it only asks it to stop.
+      FakeRecorder.manualStop = true
+      await splitter.stopListening()
+      await flush()
+      expect(warm.isRunning).toBe(true)
+      expect(splitter.isBusy).toBe(true)
+
+      for (let i = 0; i < 3; i++) FakeRecorder.releaseNextStop()
+      await flush()
+      expect(warm.isRunning).toBe(false)
+      expect(splitter.isBusy).toBe(false)
+    })
+
+    it('goes back to false when the idle warm recorder fails to stop, so it cannot block an update for good', async () => {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      const warm = FakeRecorder.instances[FakeRecorder.instances.length - 1]
+
+      FakeRecorder.failStop = true
+      await splitter.stopListening()
+      await flush()
+      expect(warm.stopCalls).toEqual([{ fast: true }])
+      expect(splitter.isBusy).toBe(false)
     })
 
     it('goes back to false when a save fails, so a failed save cannot block an update for good', async () => {

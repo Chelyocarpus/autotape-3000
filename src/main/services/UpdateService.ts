@@ -229,8 +229,9 @@ export class UpdateService {
    *   failed download of that same update), using the update check() stored, never anything a caller sends.
    * - Two downloads at once: the state moves to 'downloading' before the first await; Velopack also
    *   takes its own lock, so a clash would fail rather than corrupt.
-   * - Progress that jumps around or repeats: the percent is clamped to 0–100, rounded, and only a
-   *   change is passed on, so the window is not flooded.
+   * - Progress that jumps around, repeats or is not a number: the percent is clamped to 0–100 and
+   *   rounded, a value that is not a number is ignored, and only an increase is passed on, so the bar
+   *   never goes backwards and the window is not flooded.
    * - A late progress report after the download ended, or from an earlier attempt that failed: it is
    *   ignored once the state has moved on or a newer attempt has started.
    * - Reporting success too early: 'ready' is set only after Velopack's call resolves.
@@ -251,8 +252,9 @@ export class UpdateService {
     try {
       await manager.downloadUpdateAsync(info, (perc) => {
         if (attempt !== this._downloadAttempt || this._state.kind !== 'downloading') return
-        const percent = Number.isFinite(perc) ? Math.min(100, Math.max(0, Math.round(perc))) : 0
-        if (percent === lastPercent) return
+        if (!Number.isFinite(perc)) return
+        const percent = Math.min(100, Math.max(0, Math.round(perc)))
+        if (percent <= lastPercent) return
         lastPercent = percent
         this._set({ kind: 'downloading', version, percent })
       })
@@ -274,7 +276,8 @@ export class UpdateService {
    *   failed to start, when the same package is still on disk), and only the update check() stored;
    *   any other state answers 'not-ready'.
    * - A second click or call: the state moves to 'installing' before the updater is started, so a
-   *   repeat gets 'not-ready' and a second updater is never launched.
+   *   repeat is answered 'started' (the install is under way, which is true) and a second updater is
+   *   never launched. Answering 'not-ready' would show the user a failure while the app restarts.
    * - Not knowing how it ended: the app quits, so the result can't be seen from here. A note with the
    *   old and new version is written first; the next start compares it with the version that runs
    *   (see lastOutcome). If the note can't be written the update still goes ahead, and the outcome
@@ -286,6 +289,7 @@ export class UpdateService {
   install(): UpdateInstallResult {
     const manager = this._manager
     const info = this._info
+    if (this._state.kind === 'installing') return 'started'
     const retry = this._state.kind === 'error' && this._state.during === 'install'
     if (!manager || !info || (this._state.kind !== 'ready' && !retry)) return 'not-ready'
     if (this._deps.isBusy()) return 'busy'

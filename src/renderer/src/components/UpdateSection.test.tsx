@@ -81,6 +81,59 @@ describe('UpdateSection', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Stop recording and wait for saving to finish')
   })
 
+  it('says the update is not ready when the install is answered not-ready', async () => {
+    renderSection({ kind: 'ready', version: '2.8.0' })
+    vi.spyOn(window.electronAPI, 'installUpdate').mockResolvedValue('not-ready')
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart to update' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The update isn’t ready yet.')
+  })
+
+  it('shows no note when the updater failed to start: the error state and its retry button say it', async () => {
+    const ctx = renderSection({ kind: 'ready', version: '2.8.0' })
+    vi.spyOn(window.electronAPI, 'installUpdate').mockResolvedValue('failed')
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(window.electronAPI.installUpdate).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    ctx.push({ kind: 'error', during: 'install', message: 'Couldn’t start the update. Try again.' })
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+  })
+
+  it('shows a note when the install call itself fails', async () => {
+    renderSection({ kind: 'ready', version: '2.8.0' })
+    vi.spyOn(window.electronAPI, 'installUpdate').mockRejectedValue(new Error('ipc closed'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart to update' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t start the update. Try again.')
+  })
+
+  it('sends one install for a double click, and the button comes back once the answer is in', async () => {
+    renderSection({ kind: 'ready', version: '2.8.0' })
+    let answer!: (r: 'busy') => void
+    const install = vi.spyOn(window.electronAPI, 'installUpdate').mockImplementation(
+      () => new Promise((resolve) => (answer = resolve as (r: 'busy') => void))
+    )
+    const button = await screen.findByRole('button', { name: 'Restart to update' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(install).toHaveBeenCalledTimes(1)
+    expect(button).toBeDisabled()
+
+    await act(async () => answer('busy'))
+    expect(screen.getByRole('button', { name: 'Restart to update' })).toBeEnabled()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stop recording')
+  })
+
+  it('sends one install for two clicks that land before the window has redrawn', async () => {
+    renderSection({ kind: 'ready', version: '2.8.0' })
+    const install = vi.spyOn(window.electronAPI, 'installUpdate').mockImplementation(() => new Promise(() => {}))
+    const button = await screen.findByRole('button', { name: 'Restart to update' })
+    // Both clicks run inside one batch, so the disabled state has not been drawn between them.
+    act(() => {
+      button.click()
+      button.click()
+    })
+    expect(install).toHaveBeenCalledTimes(1)
+  })
+
   it('shows no restart button once the update is installing', async () => {
     renderSection({ kind: 'installing', version: '2.8.0' })
     expect(await screen.findByText('Restarting to install version 2.8.0…')).toBeInTheDocument()

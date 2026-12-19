@@ -206,7 +206,7 @@ describe('download', () => {
     expect(service.state.kind).toBe('idle')
   })
 
-  it('reports clamped, de-duplicated progress and ends ready', async () => {
+  it('reports clamped progress that only goes forward, ignoring values that are not numbers, and ends ready', async () => {
     const { service, manager, states } = setup()
     await service.check({ manual: false })
     manager.downloadUpdateAsync.mockImplementation(async (_u, progress) => {
@@ -214,7 +214,28 @@ describe('download', () => {
     })
     await service.download()
     const percents = states.filter((s) => s.kind === 'downloading').map((s) => (s as { percent: number }).percent)
-    expect(percents).toEqual([0, 10, 55, 100, 0, 100])
+    // 10.2 repeats 10, -5 would go back, NaN is not a number: none of them reach the window.
+    expect(percents).toEqual([0, 10, 55, 100])
+    expect(service.state).toEqual({ kind: 'ready', version: '2.8.0' })
+  })
+
+  it('starts a retried download from its own progress, not from where the failed attempt stopped', async () => {
+    const { service, manager, states } = setup()
+    await service.check({ manual: false })
+    manager.downloadUpdateAsync.mockImplementationOnce(async (_u, progress) => {
+      progress?.(60)
+      throw new Error('connection lost')
+    })
+    await service.download()
+    expect(service.state).toMatchObject({ kind: 'error', during: 'download' })
+
+    manager.downloadUpdateAsync.mockImplementationOnce(async (_u, progress) => {
+      for (const p of [5, 30]) progress?.(p)
+    })
+    const before = states.length
+    await service.download()
+    const retry = states.slice(before).filter((s) => s.kind === 'downloading').map((s) => (s as { percent: number }).percent)
+    expect(retry).toEqual([0, 5, 30])
     expect(service.state).toEqual({ kind: 'ready', version: '2.8.0' })
   })
 
@@ -315,12 +336,16 @@ describe('install', () => {
     expect(ctx.service.isInstalling).toBe(true)
   })
 
-  it('never starts a second updater on a repeated call', async () => {
+  it('never starts a second updater on a repeated call, and answers it as already started', async () => {
     const ctx = await ready()
     expect(ctx.service.install()).toBe('started')
-    expect(ctx.service.install()).toBe('not-ready')
+    // A double click reaches here before the window knows the update is installing. The answer
+    // must not read as a failure: the window would show "isn't ready" while the app restarts.
+    expect(ctx.service.install()).toBe('started')
     expect(ctx.manager.waitExitThenApplyUpdate).toHaveBeenCalledTimes(1)
     expect(ctx.quit).toHaveBeenCalledTimes(1)
+    expect(ctx.store.write).toHaveBeenCalledTimes(1)
+    expect(ctx.service.state).toEqual({ kind: 'installing', version: '2.8.0' })
   })
 
   it('stays open, removes the note and shows an error when the updater cannot start', async () => {

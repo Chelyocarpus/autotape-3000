@@ -581,7 +581,8 @@ function registerIpcHandlers(): void {
   //   the service downloaded, never a path or version sent from the window.
   // - Cutting off a recording or a save: the service re-checks that nothing is being recorded,
   //   saved or trimmed at this moment and answers 'busy' without doing anything.
-  // - Repeats: the service answers 'not-ready' once the install has started.
+  // - Repeats: the service answers 'started' while the install is under way and never launches a
+  //   second updater.
   handleTrusted('update:install', () => updateService.install())
 
   // Theme — lets the renderer persist its choice so the next launch's
