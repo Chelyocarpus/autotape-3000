@@ -13,7 +13,7 @@ const baseSettings: UserSettings = {
   minSaveSeconds: 0,
   folderTemplate: '',
   ffmpegPath: '',
-  midSongStart: 'ask'
+  midSongStart: 'ask', partialSongs: 'keep'
 }
 
 describe('useSettings', () => {

@@ -61,7 +61,7 @@ function makeElectronApiMock(): Window['electronAPI'] {
       minSaveSeconds: 0,
       folderTemplate: '',
       ffmpegPath: '',
-      midSongStart: 'ask'
+      midSongStart: 'ask', partialSongs: 'keep'
     }),
     saveSettings: () => Promise.resolve(),
 

@@ -15,7 +15,8 @@ const current: UserSettings = {
   minSaveSeconds: 0,
   folderTemplate: '',
   ffmpegPath: '',
-  midSongStart: 'ask'
+  midSongStart: 'ask',
+  partialSongs: 'keep'
 }
 
 describe('sanitizeSettings', () => {
@@ -30,7 +31,8 @@ describe('sanitizeSettings', () => {
       minSaveSeconds: 30,
       folderTemplate: '{artist}/{album}',
       ffmpegPath: 'C:\\Tools\\ffmpeg.exe',
-      midSongStart: 'wait'
+      midSongStart: 'wait',
+      partialSongs: 'folder'
     }
     const { settings, rejected } = sanitizeSettings(input, current)
     expect(settings).toEqual(input)
@@ -54,6 +56,26 @@ describe('sanitizeSettings', () => {
       expect(settings.midSongStart, String(bad)).toBe('wait')
       expect(rejected, String(bad)).toEqual(['midSongStart'])
     }
+  })
+
+  it('only accepts the three known choices for incomplete songs, keeping the stored one otherwise', () => {
+    for (const ok of ['keep', 'folder', 'skip'] as const) {
+      expect(sanitizeSettings({ ...current, partialSongs: ok }, current).settings.partialSongs, ok).toBe(ok)
+    }
+    const stored = { ...current, partialSongs: 'folder' as const }
+    for (const bad of ['', 'KEEP', 'skip ', 'delete', 'discard', 7, null, {}, ['skip']]) {
+      const { settings, rejected } = sanitizeSettings({ ...stored, partialSongs: bad }, stored)
+      expect(settings.partialSongs, String(bad)).toBe('folder')
+      expect(rejected, String(bad)).toEqual(['partialSongs'])
+    }
+  })
+
+  it('keeps the stored choice for incomplete songs when the renderer does not send one', () => {
+    const stored = { ...current, partialSongs: 'skip' as const }
+    const { partialSongs: _omitted, ...withoutIt } = stored
+    const { settings, rejected } = sanitizeSettings(withoutIt, stored)
+    expect(settings.partialSongs).toBe('skip')
+    expect(rejected).toEqual([])
   })
 
   it('only lets an .exe full path (or empty = auto-detect) through as ffmpegPath', () => {

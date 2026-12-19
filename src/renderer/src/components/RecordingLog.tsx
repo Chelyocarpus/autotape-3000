@@ -10,7 +10,12 @@ import {
   Search,
   X,
   Clock,
-  Hourglass
+  Hourglass,
+  FastForward,
+  OctagonX,
+  CircleCheck,
+  CircleHelp,
+  type LucideIcon
 } from 'lucide-react'
 import { ScrollArea } from './ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
@@ -18,6 +23,7 @@ import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
 import { orderByStart } from '@/lib/entryOrder'
 import { describeFile } from '@/lib/entryDetails'
+import { completenessOf, formatMissing } from '../../../shared/completeness'
 import type { GsmtcTrack, RecordingEntry } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
@@ -98,42 +104,111 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
   )
 }
 
+/** True when the player told us how long the song is, so its end could be checked. */
+function hasKnownLength(entry: RecordingEntry): boolean {
+  return !!entry.songDurationSec && entry.songDurationSec > 0
+}
+
 /** What a screen reader hears when a recording lands in the list. */
 function describeArrival(entry: RecordingEntry, trackNumber: number): string {
   const name = entry.artist ? `${entry.title || 'Unknown'} by ${entry.artist}` : entry.title || 'Unknown'
   if (entry.status === 'ok') {
-    const late = entry.startedLateSec ? `. Started late: the first ${formatMissing(entry.startedLateSec)} is missing` : ''
-    return `Track ${trackNumber} saved: ${name}${late}`
+    const c = completenessOf(entry)
+    const notes = [
+      c.startedLateSec ? `. Started late: the first ${formatMissing(c.startedLateSec)} is missing` : '',
+      c.skippedEarlySec ? `. Skipped early: the last ${formatMissing(c.skippedEarlySec)} is missing` : '',
+      c.cutOffSec ? `. Cut off: the last ${formatMissing(c.cutOffSec)} is missing` : '',
+      c.state === 'complete' ? '. Whole song recorded' : '',
+      hasKnownLength(entry) ? '' : ". Not checked: the player didn't say how long the song is"
+    ].join('')
+    return `Track ${trackNumber} saved: ${name}${notes}`
   }
   if (entry.status === 'skipped') return `Track ${trackNumber} skipped: ${name}${entry.error ? `. ${entry.error}` : ''}`
   return `Track ${trackNumber} failed: ${name}${entry.error ? `. ${entry.error}` : ''}`
 }
 
-/** "1:30" for 90 seconds: how much of a song's start a late-started recording is missing. */
-function formatMissing(sec: number): string {
-  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
-}
-
 /**
- * Marks a recording that began part-way into its song. A small amber hourglass with the same
+ * One small icon that says something about whether a recording holds the whole song. It has the same
  * focus-and-tooltip behaviour as the Skipped/Error labels, plus the text for screen readers.
  */
-function StartedLateMark({ sec }: { sec: number }) {
-  const text = `Started late: the first ${formatMissing(sec)} of this song is missing`
+function CompletenessMark({
+  icon: Icon,
+  tone,
+  text,
+  testId
+}: {
+  icon: LucideIcon
+  tone: string
+  text: string
+  testId: string
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span
           tabIndex={0}
-          data-testid="started-late"
-          className="inline-flex shrink-0 cursor-default rounded-sm text-amber-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500"
+          data-testid={testId}
+          className={cn(
+            'inline-flex shrink-0 cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500',
+            tone
+          )}
         >
-          <Hourglass className="w-3.5 h-3.5" aria-hidden="true" />
+          <Icon className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="sr-only">{text}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="select-text">{text}</TooltipContent>
     </Tooltip>
+  )
+}
+
+/** The marks for one saved row: what is missing from the song, or that nothing is. */
+function CompletenessMarks({ entry }: { entry: RecordingEntry }) {
+  const c = completenessOf(entry)
+  if (c.state === 'none') return null
+  if (c.state === 'complete') {
+    return (
+      <CompletenessMark icon={CircleCheck} tone="text-[color:var(--ok-500)]" testId="complete" text="Complete: the whole song was recorded" />
+    )
+  }
+  const notChecked = (
+    <CompletenessMark
+      icon={CircleHelp}
+      tone="text-zinc-600"
+      testId="not-checked"
+      text="Not checked: the player didn't say how long this song is"
+    />
+  )
+  if (c.state === 'not-checked') return notChecked
+  return (
+    <>
+      {c.startedLateSec ? (
+        <CompletenessMark
+          icon={Hourglass}
+          tone="text-amber-500"
+          testId="started-late"
+          text={`Started late: the first ${formatMissing(c.startedLateSec)} of this song is missing`}
+        />
+      ) : null}
+      {c.skippedEarlySec ? (
+        <CompletenessMark
+          icon={FastForward}
+          tone="text-amber-500"
+          testId="skipped-early"
+          text={`Skipped early: the player moved on and the last ${formatMissing(c.skippedEarlySec)} of this song is missing`}
+        />
+      ) : null}
+      {c.cutOffSec ? (
+        <CompletenessMark
+          icon={OctagonX}
+          tone="text-amber-500"
+          testId="cut-off"
+          text={`Cut off: recording stopped and the last ${formatMissing(c.cutOffSec)} of this song is missing`}
+        />
+      ) : null}
+      {/* A missing start is known without the length, but the end is not: say so next to it. */}
+      {hasKnownLength(entry) ? null : notChecked}
+    </>
   )
 }
 
@@ -191,6 +266,33 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
+/** The completeness lines of the details card: what is missing from the song, or that nothing is. */
+function CompletenessRows({ entry }: { entry: RecordingEntry }) {
+  const c = completenessOf(entry)
+  return (
+    <>
+      {c.state === 'complete' && <DetailRow label="Complete">The whole song was recorded</DetailRow>}
+      {c.state === 'not-checked' && (
+        <DetailRow label="Not checked">The player didn't say how long the song is</DetailRow>
+      )}
+      {c.startedLateSec ? (
+        <DetailRow label="Started late">The first {formatMissing(c.startedLateSec)} of the song is missing</DetailRow>
+      ) : null}
+      {c.skippedEarlySec ? (
+        <DetailRow label="Skipped early">
+          The player moved on; the last {formatMissing(c.skippedEarlySec)} of the song is missing
+        </DetailRow>
+      ) : null}
+      {c.cutOffSec ? (
+        <DetailRow label="Cut off">Recording stopped; the last {formatMissing(c.cutOffSec)} of the song is missing</DetailRow>
+      ) : null}
+      {c.state === 'partial' && !hasKnownLength(entry) && (
+        <DetailRow label="End not checked">The player didn't say how long the song is</DetailRow>
+      )}
+    </>
+  )
+}
+
 /**
  * The fuller picture of one track, shown after the pointer has been on its thumbnail or name for the delay:
  * the untruncated title, artist and album, plus what only the file knows (format, name,
@@ -216,9 +318,7 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
           <DetailRow label="Length">{formatDuration(entry.durationSec)}</DetailRow>
         )}
         {file?.format && <DetailRow label="Format">{file.format}</DetailRow>}
-        {entry.status === 'ok' && entry.startedLateSec ? (
-          <DetailRow label="Started late">The first {formatMissing(entry.startedLateSec)} of the song is missing</DetailRow>
-        ) : null}
+        <CompletenessRows entry={entry} />
         {entry.startedAt > 0 && (
           <DetailRow label="Recorded">{new Date(entry.startedAt).toLocaleString()}</DetailRow>
         )}
@@ -421,7 +521,7 @@ function RecordingRow({
               on the same edge as a plain duration on the other rows. */}
           <div className="w-24 flex items-center justify-end gap-1.5">
           <StatusIcon status={entry.status} />
-          {entry.status === 'ok' && entry.startedLateSec ? <StartedLateMark sec={entry.startedLateSec} /> : null}
+          <CompletenessMarks entry={entry} />
           {entry.status === 'ok' && entry.durationSec > 0 && (
             <span className="text-[11px] text-zinc-400 font-mono tabular-nums">
               {formatDuration(entry.durationSec)}

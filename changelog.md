@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A choice when you press record partway through a song** Before, Autotape saved only the rest of the song under its full title and cover, and nothing said the start was missing. Now it asks you. **Restart this song** jumps your player back to 0:00 and records the whole song. **Wait for the next song** skips this one and records from the next track change. **Record from here** saves the rest, as before. In the first few seconds of a song nothing is asked.
 - **A setting for that choice** Under **Settings → Behavior**, "When Recording Starts Mid-Song" can ask every time (the default), always restart, always wait, or always record from here. Restarting makes your music jump, so it only happens when you pick it.
 - **Late-started songs are marked** A song saved from the middle shows an hourglass in the recordings list, and its details say how much is missing. MP3 files also get a comment with the same note.
+- **Each song says whether it was recorded in full** Every saved song has a mark in the recordings list. A green check means the whole song is there. An hourglass means the start is missing. A fast-forward means your player moved to the next song before this one ended. An octagon with an X means recording stopped before the song ended. A question mark means your player didn't report the song's length, so Autotape couldn't check. Point at a song's picture or name to see how much is missing. MP3 files get a comment when the end is missing.
+- **A setting for incomplete songs** Under **Settings → Behavior**, "Incomplete Songs" decides what happens to a song that is missing its start or end: keep it with the rest (the default), move it to a `_partial` folder, or don't save it. Without a reported length only the start can be checked, so a song you started partway through counts and one with an unknown end does not.
 
 ### Changed
 
@@ -20,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A song you paused and resumed was saved as if it were whole** The part recorded after the resume now shows as started late. The part before the pause shows as cut off when its end is missing.
+- **A resume after pausing twice could go unrecorded** If you paused, the player moved to the next song, and you paused again within a moment, the next time you pressed play nothing was recorded. It records now.
+- **A song could be saved too short when the next song started paused** If your player loaded the next song paused, partway in, the end of the song before it was cut off. It is saved whole now.
+- **A wrong song length no longer gives a wrong mark** If a player reports a length that doesn't fit the song (for example an old song's timeline), the song shows "not checked" instead of a made-up mark.
+- **"Overwrite existing" no longer deletes the old file too early** The old file used to be deleted as soon as a recording of the same song began. If that recording was then dropped (too short, or incomplete), the old song was gone. It now stays until a new file is saved.
 - **Extra background helpers after changing the audio source** Switching the source in Settings could leave a second media helper running. Only one runs now.
 - **The record button said "after this song" while it was only waiting for you** It now says it stops right away.
 - **Keyboard focus is kept when you answer the question** The question no longer takes focus while you type elsewhere, and focus goes back to the record button once you answer.

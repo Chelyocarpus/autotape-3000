@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { DETAILS_HOVER_DELAY_MS, RecordingLog, parseThumbSize } from './RecordingLog'
@@ -422,6 +422,37 @@ describe('RecordingLog track details card', () => {
     }
   })
 
+  it('says whether the whole song was recorded, and what is missing', () => {
+    const open = (e: RecordingEntry): HTMLElement => {
+      renderWithTooltip(<RecordingLog entries={[e]} onTrimEntry={vi.fn()} />)
+      fireEvent.focus(screen.getByText(e.title).closest('[tabindex="0"]') as HTMLElement)
+      return document.querySelector('.tooltip-content') as HTMLElement
+    }
+
+    const whole = open({ ...full, songDurationSec: 320 })
+    expect(whole).toHaveTextContent('The whole song was recorded')
+    cleanup()
+
+    const unknown = open({ ...full })
+    expect(unknown).toHaveTextContent("The player didn't say how long the song is")
+    expect(unknown).not.toHaveTextContent('The whole song was recorded')
+    cleanup()
+
+    // A known late start with no length: the start is reported, and the end is said to be unchecked.
+    const lateOnly = open({ ...full, startedLateSec: 30 })
+    expect(lateOnly).toHaveTextContent('The first 0:30 of the song is missing')
+    expect(lateOnly).toHaveTextContent('End not checked')
+    cleanup()
+
+    const cutOff = open({ ...full, songDurationSec: 320, endedEarlySec: 100, endedBy: 'stopped' })
+    expect(cutOff).toHaveTextContent('Recording stopped; the last 1:40 of the song is missing')
+    expect(cutOff).not.toHaveTextContent('End not checked')
+    cleanup()
+
+    const skippedEarly = open({ ...full, songDurationSec: 320, endedEarlySec: 100, endedBy: 'next-song' })
+    expect(skippedEarly).toHaveTextContent('The player moved on; the last 1:40 of the song is missing')
+  })
+
   it('shows why a song was skipped, and no file rows', () => {
     vi.useFakeTimers()
     try {
@@ -508,5 +539,139 @@ describe('RecordingLog: songs that started late', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Track 1 saved: Late One by Band. Started late: the first 1:05 is missing'
     )
+  })
+})
+
+describe('RecordingLog: was the whole song recorded', () => {
+  const saved = { filePath: 'C:\\a.mp3', durationSec: 150 }
+
+  it('says a song is complete only when its length was known and nothing is missing', () => {
+    renderWithTooltip(
+      <RecordingLog entries={[entry({ id: '1', ...saved, songDurationSec: 150 })]} onTrimEntry={vi.fn()} />
+    )
+    expect(screen.getByTestId('complete')).toHaveTextContent('Complete: the whole song was recorded')
+    expect(screen.queryByTestId('not-checked')).not.toBeInTheDocument()
+  })
+
+  it('does not claim a song is complete when the player gave no length', () => {
+    renderWithTooltip(<RecordingLog entries={[entry({ id: '1', ...saved })]} onTrimEntry={vi.fn()} />)
+    expect(screen.getByTestId('not-checked')).toHaveTextContent("Not checked: the player didn't say how long this song is")
+    expect(screen.queryByTestId('complete')).not.toBeInTheDocument()
+  })
+
+  it('marks a song the player skipped past, with how much of the end is missing', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[entry({ id: '1', ...saved, songDurationSec: 240, endedEarlySec: 100, endedBy: 'next-song' })]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('skipped-early')).toHaveTextContent('the last 1:40 of this song is missing')
+    expect(screen.queryByTestId('cut-off')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('complete')).not.toBeInTheDocument()
+  })
+
+  it('marks a song that recording stopped in the middle of', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[entry({ id: '1', ...saved, songDurationSec: 240, endedEarlySec: 100, endedBy: 'stopped' })]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('cut-off')).toHaveTextContent('the last 1:40 of this song is missing')
+    expect(screen.queryByTestId('skipped-early')).not.toBeInTheDocument()
+  })
+
+  it('shows a late start and an early end together, and no "complete"', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[
+          entry({ id: '1', ...saved, songDurationSec: 240, startedLateSec: 60, endedEarlySec: 30, endedBy: 'stopped' })
+        ]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('started-late')).toBeInTheDocument()
+    expect(screen.getByTestId('cut-off')).toBeInTheDocument()
+    expect(screen.queryByTestId('complete')).not.toBeInTheDocument()
+  })
+
+  it('still shows the question mark next to a late start when the player gave no length', () => {
+    renderWithTooltip(
+      <RecordingLog entries={[entry({ id: '1', ...saved, startedLateSec: 90 })]} onTrimEntry={vi.fn()} />
+    )
+    expect(screen.getByTestId('started-late')).toBeInTheDocument()
+    expect(screen.getByTestId('not-checked')).toBeInTheDocument()
+    expect(screen.queryByTestId('complete')).not.toBeInTheDocument()
+  })
+
+  it('shows no question mark next to a late start when the length is known', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[entry({ id: '1', ...saved, songDurationSec: 240, startedLateSec: 90 })]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('started-late')).toBeInTheDocument()
+    expect(screen.queryByTestId('not-checked')).not.toBeInTheDocument()
+  })
+
+  it('announces a song whose length is unknown, alone or with a late start', () => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    const unknown = entry({ id: '1', title: 'Unknown', artist: 'Band', ...saved })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[unknown]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Track 1 saved: Unknown by Band. Not checked: the player didn't say how long the song is"
+    )
+
+    const late = entry({ id: '2', title: 'Late', artist: 'Band', ...saved, startedLateSec: 65, startedAt: Date.now() + 1 })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[unknown, late]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Track 2 saved: Late by Band. Started late: the first 1:05 is missing. Not checked: the player didn't say how long the song is"
+    )
+  })
+
+  it('shows nothing about completeness on a row that was not saved', () => {
+    renderWithTooltip(
+      <RecordingLog
+        entries={[
+          entry({ id: '1', title: 'Skipped', status: 'skipped', endedEarlySec: 50, songDurationSec: 200 }),
+          entry({ id: '2', title: 'Broken', status: 'error', songDurationSec: 200 })
+        ]}
+        onTrimEntry={vi.fn()}
+      />
+    )
+    for (const id of ['complete', 'not-checked', 'started-late', 'skipped-early', 'cut-off']) {
+      expect(screen.queryByTestId(id)).not.toBeInTheDocument()
+    }
+  })
+
+  it('announces what is missing, or that the whole song is there, when a row lands', () => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    const cut = entry({
+      id: '1', title: 'Cut', artist: 'Band', ...saved, songDurationSec: 240, endedEarlySec: 100, endedBy: 'stopped'
+    })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[cut]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Track 1 saved: Cut by Band. Cut off: the last 1:40 is missing')
+
+    const whole = entry({ id: '2', title: 'Whole', artist: 'Band', ...saved, songDurationSec: 150, startedAt: Date.now() + 1 })
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[cut, whole]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Track 2 saved: Whole by Band. Whole song recorded')
   })
 })

@@ -16,7 +16,8 @@ const DEFAULTS: UserSettings = {
   minSaveSeconds: 0,
   folderTemplate: '',
   ffmpegPath: '',
-  midSongStart: 'ask'
+  midSongStart: 'ask',
+  partialSongs: 'keep'
 }
 
 function settingsPath(): string {

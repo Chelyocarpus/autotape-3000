@@ -358,6 +358,58 @@ describe('TrackSplitter', () => {
     expect(FakeRecorder.instances[0].isRunning).toBe(true)
   })
 
+  it('does not drop a resume when an older stop finishes after a newer stop has begun', async () => {
+    const T0 = 5_500_000
+    vi.setSystemTime(T0)
+
+    const songA = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
+    const songB = track({ artist: 'Artist', title: 'Song B', positionMs: 0, isPlaying: true })
+    const gsmtc = new FakeGsmtc(songA)
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const started: GsmtcTrack[] = []
+    splitter.on('recordingStarted', (t) => started.push(t))
+    splitter.startListening(makeSettings())
+    started.length = 0
+
+    // Every graceful stop from here on stays open until the test releases it, in the order begun.
+    FakeRecorder.manualStop = true
+
+    // Pause during song A: stop 1 begins and is still closing ffmpeg.
+    gsmtc.currentTrack = { ...songA, isPlaying: false }
+    gsmtc.emit('playStateChanged', false)
+    await flush()
+
+    // The player moves on to song B while stop 1 is still open; song B starts recording.
+    vi.setSystemTime(T0 + 200)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('trackChanged', songA, songB)
+    await flush()
+    expect(started.map((t) => t.title)).toEqual(['Song B'])
+
+    // Pause again during song B: stop 2 begins, while stop 1 has still not finished.
+    vi.setSystemTime(T0 + 300)
+    gsmtc.currentTrack = { ...songB, isPlaying: false }
+    gsmtc.emit('playStateChanged', false)
+    await flush()
+
+    // Stop 1 finishes first. It must not clear the marker that now belongs to stop 2.
+    FakeRecorder.releaseNextStop()
+    await flush()
+
+    // Resume while stop 2 is still open: it has to wait for it, not give up because the recorder
+    // is still (briefly) running.
+    vi.setSystemTime(T0 + 400)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('playStateChanged', true)
+    await flush()
+    expect(started.map((t) => t.title)).toEqual(['Song B'])
+
+    // Stop 2 finishes; the resume that waited for it now records song B again.
+    FakeRecorder.releaseNextStop()
+    await flush()
+    expect(started.map((t) => t.title)).toEqual(['Song B', 'Song B'])
+  })
+
   it('emits recordingFinalizing (for a "processing" UI indicator) before recordingFinished on a successful save', async () => {
     const T0 = 6_000_000
     vi.setSystemTime(T0)
@@ -1742,7 +1794,9 @@ describe('TrackSplitter: recording started mid-song', () => {
       release({ ok: true, reason: null, track: null })
       await vi.advanceTimersByTimeAsync(3_000)
       expect(started.map((t) => t.title)).toEqual(['Other']) // not a second recording
-      expect(gsmtc.snapshot).not.toHaveBeenCalled()
+      // The old flow's check of "is the song back at the start" (snapshot(500)) must not run. The
+      // recording of "Other" reads its own song length with snapshot(1000), which is a different call.
+      expect(gsmtc.snapshot).not.toHaveBeenCalledWith(500)
       expect(gsmtc.clearExpectedRestart).toHaveBeenCalled()
     })
 
@@ -1992,5 +2046,518 @@ describe('TrackSplitter: recording started mid-song', () => {
       expect(splitter.phase.phase).toBe('normal')
       expect(gsmtc.listenerCount('trackChanged')).toBe(1)
     })
+  })
+})
+
+
+// ─── Was the whole song recorded ──────────────────────────────────────────────
+//
+// Song A is detected 2 s after the warm recorder started, with the player 50 ms in, so the trim is
+// 2 - 0.05 - 0.1 = 1.85 s and the recorded length is (end - T0) / 1000 - 1.85. A 240 s song that
+// is cut at T0 + 62 s therefore has 60.15 s recorded and 179.85 s missing.
+describe('TrackSplitter: was the whole song recorded', () => {
+  const T0 = 9_000_000
+  const SONG_A = { artist: 'Artist A', title: 'Song A' }
+
+  function setup(opts: { durationMs?: number | null } = {}) {
+    vi.setSystemTime(T0)
+    const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+    gsmtc.snapshot.mockResolvedValue(
+      opts.durationMs === null ? null : track({ ...SONG_A, durationMs: opts.durationMs ?? 240_000 })
+    )
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const finished: RecordingEntry[] = []
+    splitter.on('recordingFinished', (e) => finished.push(e))
+    splitter.startListening(makeSettings())
+    const songA = track({ ...SONG_A, positionMs: 50 })
+    const songB = track({ artist: 'Artist B', title: 'Song B', positionMs: 0 })
+    /** Song A starts, and three seconds pass: the length is read then. */
+    const startA = async (): Promise<void> => {
+      vi.setSystemTime(T0 + 2_000)
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+      await vi.advanceTimersByTimeAsync(3_000)
+    }
+    const changeToB = async (at: number): Promise<void> => {
+      vi.setSystemTime(at)
+      gsmtc.currentTrack = songB
+      gsmtc.emit('trackChanged', songA, songB)
+      await flush()
+    }
+    return { gsmtc, splitter, finished, songA, songB, startA, changeToB }
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.useFakeTimers()
+    FakeRecorder.instances.length = 0
+    FakeRecorder.encodeToMp3.mockClear()
+    FakeRecorder.manualStop = false
+    vi.mocked(resolveOutputPath).mockReset()
+    vi.mocked(resolveOutputPath).mockImplementation(
+      ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
+    )
+    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(unlinkSync).mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(console.log).mockRestore()
+  })
+
+  it('says a song that played to its end is complete, with the length the player gave', async () => {
+    const { finished, startA, changeToB } = setup()
+    await startA()
+    await changeToB(T0 + 241_000)
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'ok', songDurationSec: 240 })
+    expect(finished[0].endedEarlySec).toBeUndefined()
+    expect(finished[0].endedBy).toBeUndefined()
+    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
+  })
+
+  it('says the player skipped early when the next song came before the end', async () => {
+    const { finished, startA, changeToB } = setup()
+    await startA()
+    await changeToB(T0 + 62_000)
+    expect(finished[0]).toMatchObject({ status: 'ok', durationSec: 60, songDurationSec: 240, endedEarlySec: 180, endedBy: 'next-song' })
+    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), {
+      startedLateSec: 0,
+      endedEarlySec: 180
+    })
+  })
+
+  it('says it was cut off when recording was stopped before the song ended', async () => {
+    const { splitter, finished, startA } = setup()
+    await startA()
+    vi.setSystemTime(T0 + 62_000)
+    await splitter.stopListening()
+    await flush()
+    expect(finished[0]).toMatchObject({ songDurationSec: 240, endedEarlySec: 180, endedBy: 'stopped' })
+  })
+
+  it('says nothing about the end when the player gave no length', async () => {
+    for (const durationMs of [0, null]) {
+      FakeRecorder.instances.length = 0
+      vi.mocked(writeId3Tags).mockClear()
+      const { finished, startA, changeToB } = setup({ durationMs })
+      await startA()
+      await changeToB(T0 + 62_000)
+      expect(finished[0].status).toBe('ok')
+      expect(finished[0].songDurationSec).toBeUndefined()
+      expect(finished[0].endedEarlySec).toBeUndefined()
+      expect(vi.mocked(writeId3Tags)).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
+    }
+  })
+
+  it('does not use a length that belongs to another song', async () => {
+    const { gsmtc, finished, startA, changeToB } = setup()
+    // The player is still reporting the previous song's timeline.
+    gsmtc.snapshot.mockResolvedValue(track({ artist: 'Artist B', title: 'Song B', durationMs: 100_000 }))
+    await startA()
+    await changeToB(T0 + 62_000)
+    expect(finished[0].songDurationSec).toBeUndefined()
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+
+  it('does not use a length from a stale timeline of the same song, which is already near its end', async () => {
+    const { gsmtc, finished, startA, changeToB } = setup()
+    // Same title, but the position says 95 s in while only 3 s have been recorded: the timeline was
+    // not updated for this play, so its length cannot be trusted either.
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 100_000, positionMs: 95_000 }))
+    await startA()
+    await changeToB(T0 + 62_000)
+    expect(finished[0].status).toBe('ok')
+    expect(finished[0].songDurationSec).toBeUndefined()
+    expect(finished[0].endedEarlySec).toBeUndefined()
+    expect(vi.mocked(writeId3Tags)).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
+  })
+
+  it('still uses the length when the song was already 90 s in at the start and the position matches', async () => {
+    const { gsmtc, finished, songB } = setup()
+    // The recording starts with the song 90 s in; the 3 s read then sees it about 93 s in.
+    const midSong = track({ ...SONG_A, positionMs: 90_000 })
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 240_000, positionMs: 93_000 }))
+    vi.setSystemTime(T0 + 2_000)
+    gsmtc.currentTrack = midSong
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), midSong)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 62_000)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('trackChanged', midSong, songB)
+    await flush()
+    expect(finished[0]).toMatchObject({ status: 'ok', songDurationSec: 240 })
+  })
+
+  it('does not cut the end off a song when the next one arrives paused part-way in', async () => {
+    const { gsmtc, finished, songA, startA } = setup()
+    await startA()
+    // A paused song's position is where it was left, not time that has passed since the switch.
+    const pausedB = track({ artist: 'Artist B', title: 'Song B', isPlaying: false, positionMs: 30_000 })
+    vi.setSystemTime(T0 + 62_000)
+    gsmtc.currentTrack = pausedB
+    gsmtc.emit('trackChanged', songA, pausedB)
+    await flush()
+    expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok', durationSec: 60, songDurationSec: 240, endedEarlySec: 180 })
+  })
+
+  it('ignores an answer that arrives after the recording it was asked for has ended', async () => {
+    const { gsmtc, splitter, finished, startA, changeToB } = setup({ durationMs: null })
+    let release!: (t: GsmtcTrack | null) => void
+    gsmtc.snapshot.mockImplementationOnce(() => new Promise((res) => { release = res }))
+    await startA() // the read for song A is now waiting for the helper
+    await changeToB(T0 + 62_000) // song A is saved and song B is being recorded
+    release(track({ ...SONG_A, durationMs: 240_000 }))
+    await flush()
+    vi.setSystemTime(T0 + 70_000)
+    await splitter.stopListening()
+    await flush()
+    expect(finished).toHaveLength(2)
+    // Song A was saved before its length was confirmed, and song B must not inherit A's late answer.
+    for (const e of finished) {
+      expect(e.songDurationSec).toBeUndefined()
+      expect(e.endedEarlySec).toBeUndefined()
+    }
+  })
+
+  it('does not ask for the length once recording has stopped', async () => {
+    const { gsmtc, splitter, songA } = setup()
+    vi.setSystemTime(T0 + 2_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    gsmtc.snapshot.mockClear()
+    await splitter.stopListening()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(gsmtc.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('marks the second half of a paused song as started late, and the first half as cut off', async () => {
+    const { gsmtc, splitter, finished, songA, startA } = setup()
+    await startA()
+
+    // Paused 62 s in: what was recorded so far is saved, and the song's end is missing from it.
+    vi.setSystemTime(T0 + 62_000)
+    gsmtc.currentTrack = { ...songA, isPlaying: false }
+    gsmtc.emit('playStateChanged', false)
+    await flush()
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ songDurationSec: 240, endedEarlySec: 180, endedBy: 'stopped' })
+
+    // Resumed at 62 s: the new file is missing the first 62 s, and covers the rest.
+    vi.setSystemTime(T0 + 100_000)
+    gsmtc.currentTrack = { ...songA, isPlaying: true, positionMs: 62_000 }
+    gsmtc.estimatePositionMs.mockReturnValue(62_000)
+    gsmtc.emit('playStateChanged', true)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 100_000 + 178_000)
+    await splitter.stopListening()
+    await flush()
+
+    expect(finished).toHaveLength(2)
+    expect(finished[1]).toMatchObject({ status: 'ok', startedLateSec: 62, songDurationSec: 240 })
+    // The missing start is accounted for, so the end is not blamed for it.
+    expect(finished[1].endedEarlySec).toBeUndefined()
+  })
+
+  it('counts a start the warm recorder could not capture, instead of blaming the end for it', async () => {
+    // The song is reported 8 s in, but the warm recorder has only been running for 1 s: 7 s of the
+    // start were never captured.
+    const { gsmtc, finished, songB } = setup()
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 1_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    // 7 s missing + 233 s recorded = the whole 240 s song.
+    vi.setSystemTime(T0 + 233_000)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('trackChanged', songA, songB)
+    await flush()
+    expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 7, songDurationSec: 240 })
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+
+  it('counts the start when there is no warm recorder and the song is reported part-way in', async () => {
+    const { gsmtc, finished, songB } = setup()
+    // The warm recorder is not running, so this song starts capturing only now.
+    FakeRecorder.instances[1].isRunning = false
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 2_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    // 8 s missing + 232 s recorded = the whole song.
+    vi.setSystemTime(T0 + 2_000 + 232_000)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('trackChanged', songA, songB)
+    await flush()
+    expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 8, songDurationSec: 240 })
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+
+  it('counts the start when a song is first reported without its title, part-way in', async () => {
+    const { gsmtc, finished, songB } = setup()
+    FakeRecorder.instances[1].isRunning = false
+    // Position reset detected before the title arrives: capture starts at once under a placeholder.
+    const placeholder = track({ title: '', artist: '', album: '', positionMs: 8_000 })
+    vi.setSystemTime(T0 + 2_000)
+    gsmtc.currentTrack = placeholder
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), placeholder)
+    await flush()
+    const real = track({ ...SONG_A, positionMs: 8_000 })
+    gsmtc.currentTrack = real
+    gsmtc.emit('trackMetadataUpdated', real)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 2_000 + 232_000)
+    gsmtc.currentTrack = songB
+    gsmtc.emit('trackChanged', real, songB)
+    await flush()
+    expect(finished[0]).toMatchObject({ status: 'ok', title: 'Song A', startedLateSec: 8, songDurationSec: 240 })
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+})
+
+// What to do with a song that is missing its start or end. Same timing as the block above: song A
+// starts 2 s after T0 (position 50 ms) and its length is read 3 s later; the recorded length is
+// (change - T0) / 1000 - 1.85 s.
+describe('TrackSplitter: incomplete songs', () => {
+  const T0 = 9_500_000
+  const SONG_A = { artist: 'Artist A', title: 'Song A' }
+  type Kind = 'complete' | 'skipped-early' | 'late-start' | 'unknown-length' | 'late-start-unknown-length'
+
+  function setup(
+    partialSongs: TrackSplitterSettings['partialSongs'],
+    opts: { format?: 'mp3' | 'wav'; duplicateAction?: TrackSplitterSettings['duplicateAction'] } = {}
+  ) {
+    vi.setSystemTime(T0)
+    const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const finished: RecordingEntry[] = []
+    splitter.on('recordingFinished', (e) => finished.push(e))
+    splitter.startListening(
+      makeSettings({ partialSongs, format: opts.format ?? 'mp3', duplicateAction: opts.duplicateAction ?? 'increment' })
+    )
+    const songB = track({ artist: 'Artist B', title: 'Song B', positionMs: 0 })
+    /** Play song A in one of four ways and change to song B; resolves once A has been saved or dropped. */
+    const playSongA = async (kind: Kind): Promise<void> => {
+      const length = kind === 'unknown-length' || kind === 'late-start-unknown-length' ? 0 : 240_000
+      gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: length }))
+      if (kind === 'late-start' || kind === 'late-start-unknown-length') {
+        const songA = track({ ...SONG_A, positionMs: 8_000 })
+        vi.setSystemTime(T0 + 1_000)
+        gsmtc.currentTrack = songA
+        gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+        await flush()
+        await vi.advanceTimersByTimeAsync(3_000)
+        vi.setSystemTime(T0 + 233_000) // 7 s missing + 233 s recorded = the whole song
+        gsmtc.currentTrack = songB
+        gsmtc.emit('trackChanged', songA, songB)
+        await flush()
+        return
+      }
+      const songA = track({ ...SONG_A, positionMs: 50 })
+      vi.setSystemTime(T0 + 2_000)
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+      await vi.advanceTimersByTimeAsync(3_000)
+      vi.setSystemTime(kind === 'complete' ? T0 + 241_000 : T0 + 62_000)
+      gsmtc.currentTrack = songB
+      gsmtc.emit('trackChanged', songA, songB)
+      await flush()
+    }
+    return { gsmtc, splitter, finished, playSongA }
+  }
+
+  const lastResolveArgs = (): { partial?: boolean } | undefined =>
+    vi.mocked(resolveOutputPath).mock.calls.at(-1)?.[0] as { partial?: boolean } | undefined
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.useFakeTimers()
+    FakeRecorder.instances.length = 0
+    FakeRecorder.encodeToMp3.mockClear()
+    FakeRecorder.manualStop = false
+    vi.mocked(resolveOutputPath).mockReset()
+    vi.mocked(resolveOutputPath).mockImplementation(
+      ({ outputDir, artist, title, format, partial }) =>
+        `${outputDir}${partial ? '\\_partial' : ''}\\${artist} - ${title}.${format}`
+    )
+    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(unlinkSync).mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(console.log).mockRestore()
+  })
+
+  it('saves an incomplete song like any other when the choice is "keep", and when none is set', async () => {
+    for (const choice of ['keep', undefined] as const) {
+      FakeRecorder.instances.length = 0
+      const { finished, playSongA } = setup(choice)
+      await playSongA('skipped-early')
+      expect(finished[0], String(choice)).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3', endedEarlySec: 180 })
+      expect(lastResolveArgs()?.partial, String(choice)).toBeFalsy()
+    }
+  })
+
+  it('puts a song the player skipped past in the _partial folder', async () => {
+    const { finished, playSongA } = setup('folder')
+    await playSongA('skipped-early')
+    expect(finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3', endedEarlySec: 180, endedBy: 'next-song' })
+    expect(lastResolveArgs()?.partial).toBe(true)
+  })
+
+  it('puts a song that started late in the _partial folder, even when its end is fine', async () => {
+    const { finished, playSongA } = setup('folder')
+    await playSongA('late-start')
+    expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 7, filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3' })
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+
+  it('puts a song that recording stopped in the middle of in the _partial folder too', async () => {
+    const { gsmtc, splitter, finished } = setup('folder')
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 240_000 }))
+    const songA = track({ ...SONG_A, positionMs: 50 })
+    vi.setSystemTime(T0 + 2_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 62_000)
+    await splitter.stopListening()
+    await flush()
+    expect(finished[0]).toMatchObject({
+      status: 'ok', endedBy: 'stopped', endedEarlySec: 180, filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3'
+    })
+  })
+
+  it('leaves a whole song where it always went', async () => {
+    const { finished, playSongA } = setup('folder')
+    await playSongA('complete')
+    expect(finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+    expect(lastResolveArgs()?.partial).toBeFalsy()
+  })
+
+  it('never moves a song whose length is unknown: nothing says it is incomplete', async () => {
+    const { finished, playSongA } = setup('folder')
+    await playSongA('unknown-length')
+    expect(finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+    expect(lastResolveArgs()?.partial).toBeFalsy()
+  })
+
+  it('does not save an incomplete song when the choice is "skip", and says why', async () => {
+    const { finished, playSongA } = setup('skip')
+    await playSongA('skipped-early')
+    expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'skipped', filePath: '', title: 'Song A' })
+    expect(finished[0].error).toMatch(/^Not saved: the end of the song is missing/)
+    // Only the temporary recording of the song that was stopped is removed, and nothing else.
+    const stoppedIndex = FakeRecorder.instances.findIndex((r) => r.stopCalls.length > 0)
+    expect(stoppedIndex).toBeGreaterThanOrEqual(0)
+    const removed = vi.mocked(unlinkSync).mock.calls.map(([p]) => String(p))
+    expect(removed).toEqual([`C:\\tmp\\rec-${stoppedIndex}.wav`])
+    expect(vi.mocked(writeId3Tags)).not.toHaveBeenCalled()
+  })
+
+  it('names what is missing when a song is not saved: the start, or both', async () => {
+    const late = setup('skip')
+    await late.playSongA('late-start')
+    expect(late.finished[0].error).toMatch(/^Not saved: the start of the song is missing/)
+    FakeRecorder.instances.length = 0
+    vi.mocked(resolveOutputPath).mockClear()
+    const both = setup('skip')
+    // 8 s in at the start, and the song change comes long before its end.
+    both.gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 240_000 }))
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 1_000)
+    both.gsmtc.currentTrack = songA
+    both.gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 62_000)
+    both.gsmtc.currentTrack = track({ artist: 'Artist B', title: 'Song B' })
+    both.gsmtc.emit('trackChanged', songA, both.gsmtc.currentTrack)
+    await flush()
+    expect(both.finished[0].error).toMatch(/^Not saved: the start and the end of the song are missing/)
+  })
+
+  it('still saves a whole song, and a song of unknown length, when the choice is "skip"', async () => {
+    const whole = setup('skip')
+    await whole.playSongA('complete')
+    expect(whole.finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+
+    FakeRecorder.instances.length = 0
+    const unknown = setup('skip')
+    await unknown.playSongA('unknown-length')
+    expect(unknown.finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+  })
+
+  it('treats a value it does not know as "keep": it never deletes on a guess', async () => {
+    for (const bad of ['delete', 'SKIP', 'discard', '', 7, null]) {
+      FakeRecorder.instances.length = 0
+      FakeRecorder.encodeToMp3.mockClear()
+      const { finished, playSongA } = setup(bad as unknown as TrackSplitterSettings['partialSongs'])
+      await playSongA('skipped-early')
+      expect(finished[0], String(bad)).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+      expect(FakeRecorder.encodeToMp3, String(bad)).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('still judges a song with no known length by its start: a missing start is a fact without a length', async () => {
+    const folder = setup('folder')
+    await folder.playSongA('late-start-unknown-length')
+    expect(folder.finished[0]).toMatchObject({ status: 'ok', startedLateSec: 7, filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3' })
+    expect(folder.finished[0].songDurationSec).toBeUndefined()
+
+    FakeRecorder.instances.length = 0
+    const skip = setup('skip')
+    await skip.playSongA('late-start-unknown-length')
+    expect(skip.finished[0]).toMatchObject({ status: 'skipped', filePath: '' })
+    expect(skip.finished[0].error).toMatch(/^Not saved: the start of the song is missing/)
+  })
+
+  it('checks for an existing file without deleting it, and only the final save may overwrite', async () => {
+    // With "overwrite", resolving a path deletes the old file. The checks at the start of a recording
+    // must not: the recording may still turn out partial, and then the whole copy must survive.
+    const { finished, playSongA } = setup('folder', { duplicateAction: 'overwrite' })
+    // No warm recorder is running, so this song starts capturing (and checking for a duplicate) now.
+    FakeRecorder.instances[1].isRunning = false
+    await playSongA('skipped-early')
+    const calls = vi.mocked(resolveOutputPath).mock.calls.map(([o]) => o as { probe?: boolean; partial?: boolean })
+    expect(calls.length).toBeGreaterThanOrEqual(2)
+    expect(calls.slice(0, -1).every((c) => c.probe === true)).toBe(true)
+    expect(calls.at(-1)?.probe).toBeFalsy()
+    expect(calls.at(-1)?.partial).toBe(true)
+    expect(finished[0].filePath).toBe('C:\\Music\\_partial\\Artist A - Song A.mp3')
+  })
+
+  it('applies to wav files the same way', async () => {
+    const folder = setup('folder', { format: 'wav' })
+    await folder.playSongA('skipped-early')
+    expect(lastResolveArgs()?.partial).toBe(true)
+
+    FakeRecorder.instances.length = 0
+    FakeRecorder.trimWav.mockClear()
+    const skip = setup('skip', { format: 'wav' })
+    await skip.playSongA('skipped-early')
+    expect(skip.finished[0]).toMatchObject({ status: 'skipped', filePath: '' })
+    expect(FakeRecorder.trimWav).not.toHaveBeenCalled()
+  })
+
+  it('does not report a song that was not saved as a duplicate or remember it', async () => {
+    const { finished, playSongA } = setup('skip')
+    await playSongA('skipped-early')
+    expect(finished[0].error).not.toBe('A file with this name already exists (duplicate action: skip)')
   })
 })

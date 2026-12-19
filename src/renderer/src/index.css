@@ -28,6 +28,9 @@
 
   /* Recording / error accent — dark theme (6.4:1 on z-900 card bg — WCAG AA) */
   --rec-500: #d9826f;
+
+  /* "Saved in full" check in the recordings list — dark theme (4.1:1 on app bg — WCAG AA UI component) */
+  --ok-500: #13865e;
 }
 
 /* The record-button cassette's own palette. Deliberately NOT overridden in the light theme:
@@ -85,6 +88,9 @@
 
   /* Recording / error accent — light theme (6.0:1 on z-950 bg — WCAG AA) */
   --rec-500: #844f44;
+
+  /* "Saved in full" check — light theme (5.0:1 on app bg, 4.5:1 on a hovered row — WCAG AA) */
+  --ok-500: #047857;
 }
 
 @theme inline {
