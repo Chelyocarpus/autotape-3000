@@ -437,8 +437,9 @@ function OutputStep({ settings, save, loadError, onRetry, onComplete, onBack }: 
       </div>
 
       <div className="rounded-xl px-4 py-3 text-[11px] text-zinc-500 leading-relaxed mt-auto bg-zinc-800 border border-zinc-700">
-        Recordings are saved as MP3 (or WAV) files. Metadata — title, artist, album, and album art
-        — is embedded when the source app reports it. You can change the format in Settings at any time.
+        Recordings are saved as MP3 files unless you pick FLAC, Opus, AAC (M4A) or WAV. Metadata — title,
+        artist, album, and album art — is embedded when the source app reports it (Opus has no album art,
+        WAV has no metadata). You can change the format in Settings at any time.
       </div>
 
       <SaveStatus settingsReady={settings !== null} loadError={loadError} onRetry={onRetry} saveFailed={saveFailed} />

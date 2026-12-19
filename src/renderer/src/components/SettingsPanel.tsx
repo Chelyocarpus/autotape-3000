@@ -23,6 +23,7 @@ import {
   previewFolderPath
 } from '../../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../../shared/paths'
+import { AUDIO_FORMATS, getAudioFormat, nearestBitrate, usesBitrate } from '../../../shared/audioFormats'
 import type { UserSettings } from '../types'
 
 // Groups fields into named chunks (≤4 fields each) so the panel doesn't read as one flat
@@ -110,6 +111,8 @@ export function SettingsPanel({
     )
   }
 
+  const formatSpec = getAudioFormat(local.format)
+
   const foldersCustom = customFolders ?? presetIdFor(local.folderTemplate) === CUSTOM_PRESET_ID
 
   /**
@@ -135,6 +138,15 @@ export function SettingsPanel({
         () => setSaveFailed(true)
       )
     }, 500)
+  }
+
+  /**
+   * Changing the format also moves the bitrate to the closest one the new format offers, so the
+   * saved bitrate is always one the Bitrate list can show (320 kbps has no place in Opus's list).
+   * Going back to a format with more choices does not bring the old value back.
+   */
+  function changeFormat(format: UserSettings['format']) {
+    update({ format, bitrate: nearestBitrate(getAudioFormat(format), local!.bitrate) })
   }
 
   async function pickFolder() {
@@ -241,19 +253,20 @@ export function SettingsPanel({
           <Label className="flex items-center gap-1.5"><FileAudio className="w-3.5 h-3.5 text-zinc-500" />Format</Label>
           <Select
             value={local.format}
-            onValueChange={(v) => update({ format: v as 'mp3' | 'wav' })}
+            onValueChange={(v) => changeFormat(v as UserSettings['format'])}
           >
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="mp3">MP3</SelectItem>
-              <SelectItem value="wav">WAV (lossless)</SelectItem>
+              {AUDIO_FORMATS.map((f) => (
+                <SelectItem key={f.id} value={f.id}>{f.label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
 
-        {local.format === 'mp3' && (
+        {usesBitrate(formatSpec) && (
           <div className="flex flex-col gap-1.5">
             <Label className="flex items-center gap-1.5"><Gauge className="w-3.5 h-3.5 text-zinc-500" />Bitrate</Label>
             <Select
@@ -264,11 +277,11 @@ export function SettingsPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="128">128 kbps</SelectItem>
-                <SelectItem value="160">160 kbps (Spotify High)</SelectItem>
-                <SelectItem value="192">192 kbps</SelectItem>
-                <SelectItem value="256">256 kbps</SelectItem>
-                <SelectItem value="320">320 kbps</SelectItem>
+                {formatSpec.bitrates.map((kbps) => (
+                  <SelectItem key={kbps} value={String(kbps)}>
+                    {kbps} kbps{kbps === 160 && formatSpec.id === 'mp3' ? ' (Spotify High)' : ''}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

@@ -1,6 +1,7 @@
 import { existsSync, unlinkSync, mkdirSync } from 'fs'
 import { join, extname, basename, dirname, resolve, relative, isAbsolute } from 'path'
 import { expandFolderTemplate } from '../../shared/folderTemplate'
+import { getAudioFormat } from '../../shared/audioFormats'
 import type { DuplicateAction, MediaFormat } from '../../shared/types'
 import { log, logWarn } from './log'
 
@@ -156,7 +157,7 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
   mkdirSync(outputDir, { recursive: true })
 
   const baseName = buildBaseName(artist, title)
-  const ext = `.${format}`
+  const ext = getAudioFormat(format).extension
 
   // Subfolders from the template (artist, album, date …). Duplicates are judged inside the
   // folder a track would be saved to, so the same song recorded on two different days (with

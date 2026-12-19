@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import type { UserSettings } from '../../shared/types'
+import { fitFormatAndBitrate } from './settingsValidation'
 
 export type { UserSettings } from '../../shared/types'
 
@@ -31,7 +32,7 @@ export function loadSettings(): UserSettings {
   if (!existsSync(p)) return { ...DEFAULTS }
   try {
     const raw = readFileSync(p, 'utf-8')
-    return { ...DEFAULTS, ...JSON.parse(raw) } as UserSettings
+    return fitFormatAndBitrate({ ...DEFAULTS, ...JSON.parse(raw) } as UserSettings)
   } catch {
     return { ...DEFAULTS }
   }

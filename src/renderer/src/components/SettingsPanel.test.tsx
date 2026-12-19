@@ -59,6 +59,35 @@ describe('SettingsPanel', () => {
     expect(screen.getByText('Bitrate')).toBeInTheDocument()
   })
 
+  describe.each([
+    ['mp3', true],
+    ['opus', true],
+    ['m4a', true],
+    ['flac', false],
+    ['wav', false]
+  ] as const)('with the %s format', (format, hasBitrate) => {
+    it(hasBitrate ? 'shows the Bitrate selector' : 'hides the Bitrate selector, which does not apply', async () => {
+      window.electronAPI.getSettings = vi.fn().mockResolvedValue({
+        outputDir: 'C:\\Music', format, bitrate: 128, deviceId: 'default',
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep'
+      })
+      renderPanel()
+      await screen.findByText('Output Folder')
+      if (hasBitrate) expect(screen.getByText('Bitrate')).toBeInTheDocument()
+      else expect(screen.queryByText('Bitrate')).not.toBeInTheDocument()
+    })
+
+    it('shows the extension in the folder example', async () => {
+      window.electronAPI.getSettings = vi.fn().mockResolvedValue({
+        outputDir: 'C:\\Music', format, bitrate: 128, deviceId: 'default',
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep'
+      })
+      renderPanel()
+      await screen.findByText('Output Folder')
+      expect(screen.getByText(new RegExp(`One More Time\\.${format}`))).toBeInTheDocument()
+    })
+  })
+
   it('renders each section label as a real heading, not a plain div, so screen readers can navigate by heading', async () => {
     renderPanel()
     await screen.findByText('Output Folder')

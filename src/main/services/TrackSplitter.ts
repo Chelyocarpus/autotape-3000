@@ -5,7 +5,9 @@ import type { GsmtcService, GsmtcTrack } from './GsmtcService'
 import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
-import { writeId3Tags } from './MetadataTagger'
+import { buildEncodeTags } from './MetadataTagger'
+import { encodeRecording } from './AudioEncoder'
+import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
 import { assessEnd, type EndedBy } from '../../shared/completeness'
@@ -1182,7 +1184,7 @@ export class TrackSplitter extends EventEmitter {
    *   this app's GSMTC poll rate). _onTrackMetadataUpdated()'s duplicate path
    *   stops the recorder without promoting _currentTrack past this placeholder,
    *   so _finalizeStoppedRecording()'s "no real title" branch unlinks the temp
-   *   WAV directly — no lossy encodeToMp3() call, no file left behind.
+   *   WAV directly — no lossy encode call, no file left behind.
    */
   private _startRecordingImmediate(placeholder: GsmtcTrack): void {
     if (!this._settings) return
@@ -1640,7 +1642,6 @@ export class TrackSplitter extends EventEmitter {
       ...(end.checked && args.songMs ? { songDurationSec: Math.round(args.songMs / 1000) } : {}),
       ...(endedEarlySec > 0 ? { endedEarlySec, endedBy: args.endedBy ?? ('stopped' as const) } : {})
     }
-    const tagNotes = { startedLateSec, ...(endedEarlySec > 0 ? { endedEarlySec } : {}) }
 
       log(`[Splitter] _finalize: "${track.title}" durationSec=${durationSec} minSave=${settings.minSaveSeconds} hasTitle=${!!track.title}`)
 
@@ -1804,23 +1805,38 @@ export class TrackSplitter extends EventEmitter {
           } satisfies RecordingEntry)
           return
         }
-        if (settings.format === 'mp3') {
-          log(`[Splitter] _finalize: SAVING mp3 "${track.title}" (${durationSec}s trimSec=${trimSec.toFixed(3)})`)
+        const formatSpec = getAudioFormat(settings.format)
+        if (formatSpec.encoded) {
+          log(`[Splitter] _finalize: SAVING ${formatSpec.id} "${track.title}" (${durationSec}s trimSec=${trimSec.toFixed(3)})`)
           // swapExtension is a no-op here in practice — resolveOutputPath already
-          // built outputPath with a ".mp3" extension for format === 'mp3' — but
-          // mp3Path is the actual write target, so the reservation above must
-          // continue to key on the same value this stays equal to.
-          const mp3Path = swapExtension(outputPath, 'mp3')
+          // built outputPath with this format's extension — but encodedPath is the
+          // actual write target, so the reservation above must continue to key on
+          // the same value this stays equal to.
+          const encodedPath = swapExtension(outputPath, formatSpec.id)
           try {
-            await AudioRecorder.encodeToMp3(tmpWav, mp3Path, settings.bitrate, trimSec, maxDurationSec)
-            LosslessSourceCache.register(mp3Path, tmpWav)
-            await writeId3Tags(mp3Path, track, tagNotes)
+            // One ffmpeg run writes the audio, the tags and the cover; nothing touches the file after.
+            await encodeRecording({
+              format: formatSpec.id,
+              input: tmpWav,
+              output: encodedPath,
+              bitrateKbps: settings.bitrate,
+              startSec: trimSec,
+              durationSec: maxDurationSec,
+              tags: buildEncodeTags(track)
+            })
+            if (formatSpec.lossy) {
+              // Kept for a quick retrim from the original instead of the lossy file; the cache deletes it.
+              LosslessSourceCache.register(encodedPath, tmpWav)
+            } else {
+              // A lossless file is its own source, so nothing will read this WAV again.
+              try { unlinkSync(tmpWav) } catch { /* ignore */ }
+            }
             this.emit('recordingFinished', {
               id: nextEntryId(),
               artist: track.artist,
               title: track.title,
               album: track.album,
-              filePath: mp3Path,
+              filePath: encodedPath,
               albumArtFile: track.albumArtFile,
               albumArtMime: track.albumArtMime,
               durationSec,
@@ -1829,9 +1845,10 @@ export class TrackSplitter extends EventEmitter {
               ...completenessFields
             } satisfies RecordingEntry)
           } catch (encErr) {
-            logError(`[Splitter] _finalize: mp3 encode FAILED for "${track.title}"`, encErr)
+            logError(`[Splitter] _finalize: ${formatSpec.id} encode FAILED for "${track.title}"`, encErr)
+            // The encoder only ever writes a temp file and removes it when it fails, so there is no
+            // half-written song at encodedPath to clean up (and nothing of anyone else's to delete).
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
-            try { unlinkSync(mp3Path) } catch { /* ignore */ }
             this.emit('recordingFinished', {
               id: nextEntryId(),
               artist: track.artist,

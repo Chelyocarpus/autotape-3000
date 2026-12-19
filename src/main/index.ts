@@ -9,6 +9,8 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { GsmtcService } from './services/GsmtcService'
 import { TrackSplitter } from './services/TrackSplitter'
 import { AudioRecorder } from './services/AudioRecorder'
+import { retrimFile } from './services/AudioEncoder'
+import { AUDIO_FORMATS } from '../shared/audioFormats'
 import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
 import { listAudioDevices } from './services/AudioDevices'
 import { loadSettings, saveSettings } from './services/SettingsStore'
@@ -628,7 +630,7 @@ function registerIpcHandlers(): void {
   // is what mainWindow.loadFile() produces) to any non-http(s)/data/chrome
   // scheme, regardless of registerSchemesAsPrivileged — so this goes over the
   // same IPC channel every other main<->renderer data transfer already uses.
-  const READABLE_AUDIO_EXTENSIONS = new Set(['.mp3', '.wav'])
+  const READABLE_AUDIO_EXTENSIONS = new Set<string>(AUDIO_FORMATS.map((f) => f.extension))
   handleTrusted('audio:read-file', async (_event, filePath: string) => {
     if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
       throw new Error('Unsupported file')
@@ -642,7 +644,7 @@ function registerIpcHandlers(): void {
   //
   // Robustness / pitfalls guarded against (rewrites an audio file in place):
   // - Rewriting a file this app never recorded: the path must be one saved in this session
-  //   (RecordingRegistry) and an .mp3/.wav, so a bad or compromised caller can't point the
+  //   (RecordingRegistry) and one of the formats we save (audioFormats.ts), so a bad or compromised caller can't point the
   //   re-encode at an arbitrary file.
   // - Nonsense ranges (NaN, negative, end before start, enormous): rejected before ffmpeg runs.
   // - Two trims of the same file at once: the second is refused (trimsInFlight) rather than racing
@@ -660,7 +662,7 @@ function registerIpcHandlers(): void {
     trimsInFlight.add(claimKey)
     try {
       const losslessSource = LosslessSourceCache.get(filePath)
-      const { usedLosslessSource } = await AudioRecorder.retrimFile(filePath, startSec, endSec, losslessSource)
+      const { usedLosslessSource } = await retrimFile(filePath, startSec, endSec, losslessSource)
       if (losslessSource && !usedLosslessSource) {
         // A source was retained but retrimFile couldn't use it (e.g. evicted mid-race,
         // or otherwise unreadable) — drop the now-known-bad entry so a later trim on

@@ -18,7 +18,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **System audio capture**: captures from a DirectShow audio device via ffmpeg
 - **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes
 - **ID3 metadata & album art**: tags each file with artist, title, album, and cover art; files stay untagged if the source doesn't expose that metadata
-- **MP3 and WAV output**: configurable format and bitrate (128–320 kbps)
+- **MP3, FLAC, Opus, AAC (M4A) and WAV output**: pick the format and, for MP3, Opus and AAC, the bitrate. Title, artist, album and cover are saved inside the file in one step (Opus keeps no cover)
 - **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Session filter**: lock recording to a specific source or follow whichever app is active
@@ -122,8 +122,8 @@ All settings are in the **Settings** tab:
 |---|---|---|
 | Output folder | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
 | Save into folders | One folder | Sort recordings into subfolders: by artist, artist then album, date, year then month, date then artist, or a custom pattern. Patterns use `{artist}`, `{album}`, `{date}`, `{year}`, `{month}` and `{day}`, for example `{artist}/{album}` |
-| Format | `mp3` | `mp3` or `wav` |
-| Bitrate | `320 kbps` | MP3 only |
+| Format | `mp3` | `mp3`, `flac`, `opus`, `m4a` or `wav`. FLAC and WAV are lossless. Opus files carry title, artist and album but no cover picture. WAV files carry no tags |
+| Bitrate | `320 kbps` | MP3, Opus and AAC only. Opus offers 64–192 kbps, the others 128–320 kbps. Changing the format moves the bitrate to the closest choice the new format offers |
 | Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |
 | Session filter | `auto` | Lock to one source or follow active media |
 | Min save duration | `0 s` | Discard clips shorter than this |

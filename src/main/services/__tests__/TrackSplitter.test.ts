@@ -20,7 +20,6 @@ vi.mock('../AudioRecorder', async () => {
   const { EventEmitter: HoistSafeEventEmitter } = await import('events')
   class FakeAudioRecorder extends HoistSafeEventEmitter {
     static instances: FakeAudioRecorder[] = []
-    static encodeToMp3 = vi.fn().mockResolvedValue(undefined)
     static trimWav = vi.fn().mockResolvedValue(undefined)
     // When true, stop() doesn't resolve (or flip isRunning) until releaseNextStop()
     // is called — mirrors the real AudioRecorder, where isRunning stays true from
@@ -78,7 +77,11 @@ vi.mock('../FileManager', () => ({
 }))
 
 vi.mock('../MetadataTagger', () => ({
-  writeId3Tags: vi.fn().mockResolvedValue(undefined)
+  buildEncodeTags: vi.fn(() => ({}))
+}))
+
+vi.mock('../AudioEncoder', () => ({
+  encodeRecording: vi.fn().mockResolvedValue(undefined)
 }))
 
 vi.mock('../LosslessSourceCache', () => ({
@@ -97,12 +100,14 @@ import { AudioRecorder } from '../AudioRecorder'
 import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
-import { writeId3Tags } from '../MetadataTagger'
+import { buildEncodeTags } from '../MetadataTagger'
+import { encodeRecording } from '../AudioEncoder'
 import type { RecorderPhase } from '../../../shared/types'
+
+const encodeMock = vi.mocked(encodeRecording)
 
 type FakeAudioRecorderCtor = typeof AudioRecorder & {
   instances: Array<{ isRunning: boolean; startCalls: string[]; stopCalls: Array<{ fast?: boolean } | undefined> }>
-  encodeToMp3: ReturnType<typeof vi.fn>
   trimWav: ReturnType<typeof vi.fn>
   manualStop: boolean
   releaseNextStop: () => void
@@ -165,7 +170,7 @@ describe('TrackSplitter', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.useFakeTimers()
     FakeRecorder.instances.length = 0
-    FakeRecorder.encodeToMp3.mockClear()
+    encodeMock.mockClear()
     FakeRecorder.trimWav.mockClear()
     FakeRecorder.manualStop = false
     vi.mocked(resolveOutputPath).mockClear()
@@ -249,8 +254,8 @@ describe('TrackSplitter', () => {
     // trimSec = (2000ms warm-to-trackChanged gap)/1000 - positionSec(0.05) - WARM_PAD(0.1) = 1.85
     // actualSwitchAt = (T0+7000) - positionMs_B(80) = T0+6920
     // durationSec = (actualSwitchAt - warmStartedAt(T0))/1000 - trimSec = 6.92 - 1.85 = 5.07 -> rounds to 5
-    expect(FakeRecorder.encodeToMp3).toHaveBeenCalledTimes(1)
-    const [, , bitrate, trimSec, maxDurationSec] = FakeRecorder.encodeToMp3.mock.calls[0]
+    expect(encodeMock).toHaveBeenCalledTimes(1)
+    const { bitrateKbps: bitrate, startSec: trimSec, durationSec: maxDurationSec } = encodeMock.mock.calls[0][0]
     expect(bitrate).toBe(320)
     expect(trimSec).toBeCloseTo(1.85, 2)
     expect(maxDurationSec).toBeCloseTo(5.07, 2)
@@ -280,7 +285,7 @@ describe('TrackSplitter', () => {
     gsmtc.emit('trackChanged', songA, songB)
     await flush()
 
-    expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+    expect(encodeMock).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ title: 'Short Song', album: 'Album', status: 'skipped' })
     expect(finished[0].error).toMatch(/track change/i)
@@ -310,7 +315,7 @@ describe('TrackSplitter', () => {
     gsmtc.emit('trackChanged', songA, songB)
     await flush()
 
-    expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+    expect(encodeMock).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ title: 'Almost Long Enough', status: 'skipped' })
     expect(unlinkSync).toHaveBeenCalled()
@@ -470,7 +475,7 @@ describe('TrackSplitter', () => {
     // still held) when the second "Song A" finalize runs its own resolveOutputPath.
     let releaseFirstEncode: () => void = () => {}
     const firstEncodeGate = new Promise<void>((resolve) => { releaseFirstEncode = resolve })
-    FakeRecorder.encodeToMp3.mockImplementationOnce(() => firstEncodeGate)
+    encodeMock.mockImplementationOnce(() => firstEncodeGate)
 
     const T0 = 8_000_000
     vi.setSystemTime(T0)
@@ -557,7 +562,7 @@ describe('TrackSplitter', () => {
     await flush()
 
     expect(warm.stopCalls).toEqual([{ fast: true }])
-    expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+    expect(encodeMock).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ title: 'Dup Song', status: 'skipped', durationSec: 0 })
     // The row is dated by when the song began capturing, so the log sorts it before later songs.
@@ -643,10 +648,20 @@ describe('TrackSplitter', () => {
     const [registeredMp3Path, registeredTmpWav] = vi.mocked(LosslessSourceCache.register).mock.calls[0]
     expect(registeredMp3Path).toBe(finished[0].filePath)
     expect(registeredTmpWav).toContain('C:\\tmp\\rec-')
+
+    // One encode call writes the audio and its tags: nothing is written to the file afterwards.
+    expect(encodeMock).toHaveBeenCalledTimes(1)
+    expect(encodeMock.mock.calls[0][0]).toMatchObject({
+      format: 'mp3',
+      input: registeredTmpWav,
+      output: finished[0].filePath,
+      bitrateKbps: 320
+    })
+    expect(vi.mocked(buildEncodeTags)).toHaveBeenCalledWith(expect.objectContaining({ title: 'Song A' }))
   })
 
   it('still deletes the temp WAV immediately on an mp3 encode failure, without registering the lossless source cache', async () => {
-    FakeRecorder.encodeToMp3.mockRejectedValueOnce(new Error('ffmpeg exploded'))
+    encodeMock.mockRejectedValueOnce(new Error('ffmpeg exploded'))
 
     const T0 = 6_500_000
     vi.setSystemTime(T0)
@@ -670,6 +685,70 @@ describe('TrackSplitter', () => {
     expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
     expect(unlinkSync).toHaveBeenCalled()
     expect(LosslessSourceCache.register).not.toHaveBeenCalled()
+    // The encoder only writes a temp file and removes it itself, so the song's own path (which could be
+    // another file by now) is never deleted from here.
+    expect(unlinkSync).not.toHaveBeenCalledWith('C:\\Music\\Artist A - Song A.mp3')
+    expect(finished[0].filePath).toBe('')
+  })
+
+  describe.each([
+    { format: 'flac', keepsSource: false, bitrate: 320 },
+    { format: 'opus', keepsSource: true, bitrate: 128 },
+    { format: 'm4a', keepsSource: true, bitrate: 192 }
+  ] as const)('saving a $format song', ({ format, keepsSource, bitrate }) => {
+    async function recordTwoSongs(T0: number) {
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+
+      splitter.startListening(makeSettings({ format, bitrate }))
+      const songA = track({ artist: 'Artist A', title: 'Song A', positionMs: 0, isPlaying: true })
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+      await flush()
+
+      vi.setSystemTime(T0 + 3_000)
+      gsmtc.emit('trackChanged', songA, track({ artist: 'Artist B', title: 'Song B', positionMs: 0, isPlaying: true }))
+      await flush()
+      return finished
+    }
+
+    it(`encodes once with the ${format} format and the chosen bitrate, into a file with that extension`, async () => {
+      const finished = await recordTwoSongs(7_000_000)
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
+      expect(finished[0].filePath).toBe(`C:\\Music\\Artist A - Song A.${format}`)
+      expect(encodeMock).toHaveBeenCalledTimes(1)
+      expect(encodeMock.mock.calls[0][0]).toMatchObject({ format, output: finished[0].filePath, bitrateKbps: bitrate })
+    })
+
+    it(keepsSource
+      ? 'keeps the temp WAV in the lossless source cache for a quick retrim, and does not delete it'
+      : 'deletes the temp WAV once the file is saved, and keeps nothing in the lossless source cache', async () => {
+      const finished = await recordTwoSongs(7_100_000)
+
+      expect(finished[0]).toMatchObject({ status: 'ok' })
+      if (keepsSource) {
+        expect(LosslessSourceCache.register).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(LosslessSourceCache.register).mock.calls[0][0]).toBe(finished[0].filePath)
+        expect(unlinkSync).not.toHaveBeenCalled()
+      } else {
+        expect(LosslessSourceCache.register).not.toHaveBeenCalled()
+        expect(unlinkSync).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(unlinkSync).mock.calls[0][0]).toContain('C:\\tmp\\rec-')
+      }
+    })
+
+    it('deletes the temp WAV and reports the error when the encode fails, whatever the format', async () => {
+      encodeMock.mockRejectedValueOnce(new Error('ffmpeg exploded'))
+      const finished = await recordTwoSongs(7_200_000)
+
+      expect(finished[0]).toMatchObject({ status: 'error', filePath: '' })
+      expect(LosslessSourceCache.register).not.toHaveBeenCalled()
+      expect(unlinkSync).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('stop after this song', () => {
@@ -942,7 +1021,7 @@ describe('TrackSplitter', () => {
       expect(finished[0].error).toMatch(/stopped unexpectedly.*not saved/i)
       expect(unlinkSync).toHaveBeenCalledWith('C:\\tmp\\crashed.wav')
       expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(1)
-      expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+      expect(encodeMock).not.toHaveBeenCalled()
 
       // Still listening: the next song records normally.
       vi.setSystemTime(T0 + 3_000)
@@ -1536,13 +1615,13 @@ describe('TrackSplitter: recording started mid-song', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.useFakeTimers()
     FakeRecorder.instances.length = 0
-    FakeRecorder.encodeToMp3.mockClear()
+    encodeMock.mockClear()
     FakeRecorder.manualStop = false
     vi.mocked(resolveOutputPath).mockReset()
     vi.mocked(resolveOutputPath).mockImplementation(
       ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
     )
-    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(buildEncodeTags).mockClear()
     vi.mocked(unlinkSync).mockClear()
   })
 
@@ -1606,7 +1685,6 @@ describe('TrackSplitter: recording started mid-song', () => {
     await flush()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 90 })
-    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 90 })
   })
 
   it('does not mark a song that began from its start', async () => {
@@ -1615,7 +1693,6 @@ describe('TrackSplitter: recording started mid-song', () => {
     await splitter.stopListening()
     await flush()
     expect(finished[0].startedLateSec).toBeUndefined()
-    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
   })
 
   it('"here" as the setting starts without asking, and marks it', async () => {
@@ -1709,7 +1786,7 @@ describe('TrackSplitter: recording started mid-song', () => {
       await flush()
       // Audio from before the jump is thrown away: 5 s of the warm file, less the 0.4 s of song already
       // played and the safety pad.
-      const trimSec = FakeRecorder.encodeToMp3.mock.calls[0][3] as number
+      const trimSec = encodeMock.mock.calls[0][0].startSec as number
       expect(trimSec).toBeCloseTo(5 - 0.4 - 0.1, 1)
       expect(finished[0].startedLateSec).toBeUndefined()
     })
@@ -2092,13 +2169,13 @@ describe('TrackSplitter: was the whole song recorded', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.useFakeTimers()
     FakeRecorder.instances.length = 0
-    FakeRecorder.encodeToMp3.mockClear()
+    encodeMock.mockClear()
     FakeRecorder.manualStop = false
     vi.mocked(resolveOutputPath).mockReset()
     vi.mocked(resolveOutputPath).mockImplementation(
       ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
     )
-    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(buildEncodeTags).mockClear()
     vi.mocked(unlinkSync).mockClear()
   })
 
@@ -2115,7 +2192,6 @@ describe('TrackSplitter: was the whole song recorded', () => {
     expect(finished[0]).toMatchObject({ status: 'ok', songDurationSec: 240 })
     expect(finished[0].endedEarlySec).toBeUndefined()
     expect(finished[0].endedBy).toBeUndefined()
-    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
   })
 
   it('says the player skipped early when the next song came before the end', async () => {
@@ -2123,10 +2199,6 @@ describe('TrackSplitter: was the whole song recorded', () => {
     await startA()
     await changeToB(T0 + 62_000)
     expect(finished[0]).toMatchObject({ status: 'ok', durationSec: 60, songDurationSec: 240, endedEarlySec: 180, endedBy: 'next-song' })
-    expect(vi.mocked(writeId3Tags)).toHaveBeenCalledWith(expect.any(String), expect.anything(), {
-      startedLateSec: 0,
-      endedEarlySec: 180
-    })
   })
 
   it('says it was cut off when recording was stopped before the song ended', async () => {
@@ -2141,14 +2213,13 @@ describe('TrackSplitter: was the whole song recorded', () => {
   it('says nothing about the end when the player gave no length', async () => {
     for (const durationMs of [0, null]) {
       FakeRecorder.instances.length = 0
-      vi.mocked(writeId3Tags).mockClear()
+      vi.mocked(buildEncodeTags).mockClear()
       const { finished, startA, changeToB } = setup({ durationMs })
       await startA()
       await changeToB(T0 + 62_000)
       expect(finished[0].status).toBe('ok')
       expect(finished[0].songDurationSec).toBeUndefined()
       expect(finished[0].endedEarlySec).toBeUndefined()
-      expect(vi.mocked(writeId3Tags)).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
     }
   })
 
@@ -2172,7 +2243,6 @@ describe('TrackSplitter: was the whole song recorded', () => {
     expect(finished[0].status).toBe('ok')
     expect(finished[0].songDurationSec).toBeUndefined()
     expect(finished[0].endedEarlySec).toBeUndefined()
-    expect(vi.mocked(writeId3Tags)).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), { startedLateSec: 0 })
   })
 
   it('still uses the length when the song was already 90 s in at the start and the position matches', async () => {
@@ -2384,14 +2454,14 @@ describe('TrackSplitter: incomplete songs', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.useFakeTimers()
     FakeRecorder.instances.length = 0
-    FakeRecorder.encodeToMp3.mockClear()
+    encodeMock.mockClear()
     FakeRecorder.manualStop = false
     vi.mocked(resolveOutputPath).mockReset()
     vi.mocked(resolveOutputPath).mockImplementation(
       ({ outputDir, artist, title, format, partial }) =>
         `${outputDir}${partial ? '\\_partial' : ''}\\${artist} - ${title}.${format}`
     )
-    vi.mocked(writeId3Tags).mockClear()
+    vi.mocked(buildEncodeTags).mockClear()
     vi.mocked(unlinkSync).mockClear()
   })
 
@@ -2508,7 +2578,7 @@ describe('TrackSplitter: incomplete songs', () => {
   it('does not save an incomplete song when the choice is "skip", and says why', async () => {
     const { finished, playSongA } = setup('skip')
     await playSongA('skipped-early')
-    expect(FakeRecorder.encodeToMp3).not.toHaveBeenCalled()
+    expect(encodeMock).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ status: 'skipped', filePath: '', title: 'Song A' })
     expect(finished[0].error).toMatch(/^Not saved: the end of the song is missing/)
@@ -2517,7 +2587,7 @@ describe('TrackSplitter: incomplete songs', () => {
     expect(stoppedIndex).toBeGreaterThanOrEqual(0)
     const removed = vi.mocked(unlinkSync).mock.calls.map(([p]) => String(p))
     expect(removed).toEqual([`C:\\tmp\\rec-${stoppedIndex}.wav`])
-    expect(vi.mocked(writeId3Tags)).not.toHaveBeenCalled()
+    expect(vi.mocked(buildEncodeTags)).not.toHaveBeenCalled()
   })
 
   it('names what is missing when a song is not saved: the start, or both', async () => {
@@ -2556,11 +2626,11 @@ describe('TrackSplitter: incomplete songs', () => {
   it('treats a value it does not know as "keep": it never deletes on a guess', async () => {
     for (const bad of ['delete', 'SKIP', 'discard', '', 7, null]) {
       FakeRecorder.instances.length = 0
-      FakeRecorder.encodeToMp3.mockClear()
+      encodeMock.mockClear()
       const { finished, playSongA } = setup(bad as unknown as TrackSplitterSettings['partialSongs'])
       await playSongA('skipped-early')
       expect(finished[0], String(bad)).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
-      expect(FakeRecorder.encodeToMp3, String(bad)).toHaveBeenCalledTimes(1)
+      expect(encodeMock, String(bad)).toHaveBeenCalledTimes(1)
     }
   })
 

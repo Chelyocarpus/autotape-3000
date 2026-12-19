@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { useFocusTrap } from '../lib/focusTrap'
+import { audioFormatOfPath } from '../../../shared/audioFormats'
 import type { RecordingEntry } from '../types'
 
 const MIN_ZOOM = 1
@@ -214,6 +215,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [hasLosslessSource, setHasLosslessSource] = useState(true)
+  const formatName = (audioFormatOfPath(entry.filePath)?.id ?? 'file').toUpperCase()
   const [isDark] = useState(() => document.documentElement.getAttribute('data-theme') !== 'light')
 
   // Zoom state: zoom ≥ 1, viewOffset is the normalised left edge of the view window
@@ -240,10 +242,10 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
   useFocusTrap(dialogRef, { onEscape: handleEscape })
 
 
-  // ─── Check lossless-source availability (MP3 only — WAV is already lossless) ──
+  // ─── Check lossless-source availability (lossy formats only — WAV is already lossless) ──
   useEffect(() => {
-    const isMp3 = entry.filePath.toLowerCase().endsWith('.mp3')
-    if (!isMp3) {
+    const isLossy = audioFormatOfPath(entry.filePath)?.lossy === true
+    if (!isLossy) {
       setHasLosslessSource(true)
       return
     }
@@ -670,7 +672,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
         {!hasLosslessSource && (
           <div className="mx-5 mt-3 flex items-start gap-2 rounded-md border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-            <span>Original recording no longer available — trimming will re-compress this MP3, reducing quality.</span>
+            <span>Original recording no longer available — trimming will re-compress this {formatName}, reducing quality.</span>
           </div>
         )}
 
