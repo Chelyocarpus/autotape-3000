@@ -2464,6 +2464,27 @@ describe('TrackSplitter: incomplete songs', () => {
     expect(vi.mocked(unlinkSync).mock.calls.map(([p]) => String(p))).not.toContain(`C:\\tmp\\rec-${stopped}.wav`)
   })
 
+  it('also keeps a song that started partway in and was then stopped by the user, under "skip"', async () => {
+    // Both the start and the end are missing, but the user ended it: the rule for a user-ended
+    // recording wins over the one for a late start, so nothing is deleted.
+    const { gsmtc, splitter, finished } = setup('skip')
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 240_000 }))
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 1_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 62_000)
+    await splitter.stopListening()
+    await flush()
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'ok', endedBy: 'stopped', filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3' })
+    expect(finished[0].startedLateSec).toBeGreaterThan(0)
+    expect(finished[0].endedEarlySec).toBeGreaterThan(0)
+    expect(lastResolveArgs()?.partial).toBe(true)
+  })
+
   it('still drops a song the player skipped past under "skip", where nobody stopped it', async () => {
     const { finished, playSongA } = setup('skip')
     await playSongA('skipped-early')

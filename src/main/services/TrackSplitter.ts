@@ -1696,8 +1696,8 @@ export class TrackSplitter extends EventEmitter {
       const isPartial = missingStart || missingEnd
       // A recording that ended because the user stopped or paused is never thrown away by 'skip':
       // that would turn a normal pause into the loss of the first half of a song. It is moved to
-      // _partial instead, where it can still be found. 'skip' drops what the player moved past and
-      // songs that start partway through.
+      // _partial instead, where it can still be found, also when its start is missing too. 'skip'
+      // drops what the player moved past and songs that start partway through and run on.
       const endedByUser = endedEarlySec > 0 && (args.endedBy ?? 'stopped') === 'stopped'
       const partialChoice =
         isPartial ? (settings.partialSongs === 'skip' && endedByUser ? 'folder' : settings.partialSongs) : undefined
