@@ -30,6 +30,8 @@ vi.mock('../AudioRecorder', async () => {
     static failStop = false
     // When true, start() throws, like the real recorder does when ffmpeg cannot be spawned.
     static failStart = false
+    // When true, only the next start() throws, then it works again: the song's recorder fails to start while a warm recorder started afterwards could succeed.
+    static failNextStart = false
     private static _pendingStopResolvers: Array<() => void> = []
 
     static releaseNextStop(): void {
@@ -50,6 +52,10 @@ vi.mock('../AudioRecorder', async () => {
 
     start(deviceId: string): string {
       if (FakeAudioRecorder.failStart) throw new Error('spawn EACCES')
+      if (FakeAudioRecorder.failNextStart) {
+        FakeAudioRecorder.failNextStart = false
+        throw new Error('spawn EACCES')
+      }
       this.isRunning = true
       this.startCalls.push(deviceId)
       return this._tmpPath
@@ -130,6 +136,7 @@ type FakeAudioRecorderCtor = typeof AudioRecorder & {
   manualStop: boolean
   failStop: boolean
   failStart: boolean
+  failNextStart: boolean
   releaseNextStop: () => void
 }
 
@@ -194,6 +201,8 @@ describe('TrackSplitter', () => {
     FakeRecorder.trimWav.mockClear()
     FakeRecorder.manualStop = false
     FakeRecorder.failStop = false
+    FakeRecorder.failStart = false
+    FakeRecorder.failNextStart = false
     vi.mocked(resolveOutputPath).mockClear()
     vi.mocked(resolveOutputPath).mockImplementation(
       ({ outputDir, artist, title, format }) => `${outputDir}\\${artist} - ${title}.${format}`
@@ -1302,6 +1311,342 @@ describe('TrackSplitter', () => {
       expect(finished[0].status).toBe('error')
     })
   })
+  describe('after the recorder is lost (it crashed, or could not start): wait for the next song', () => {
+    type Rec = { isRunning: boolean; startCalls: string[]; emit: (event: string, ...args: unknown[]) => boolean }
+    const active = (splitter: TrackSplitter) => (splitter as unknown as { _recorder: Rec })._recorder
+
+    function setupSplitter(initial: GsmtcTrack) {
+      const gsmtc = new FakeGsmtc(initial)
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const finished: RecordingEntry[] = []
+      const started: GsmtcTrack[] = []
+      const phases: RecorderPhase[] = []
+      splitter.on('recordingFinished', (e) => finished.push(e))
+      splitter.on('recordingStarted', (t) => started.push(t))
+      splitter.on('phaseChanged', (p) => phases.push(p))
+      splitter.on('error', () => {}) // an unhandled 'error' event would throw
+      return { gsmtc, splitter, finished, started, phases }
+    }
+
+    /** A song that begins before the player has told us its title, recorded under a placeholder. */
+    async function placeholderRecording(placeholderTitle: string) {
+      vi.setSystemTime(20_000_000)
+      const s = setupSplitter(track({ isPlaying: false, title: '' }))
+      s.splitter.startListening(makeSettings())
+      const placeholder = track({ title: placeholderTitle, artist: '', album: '', isPlaying: true, positionMs: 0 })
+      s.gsmtc.currentTrack = placeholder
+      s.gsmtc.emit('trackChanged', track({ isPlaying: false }), placeholder)
+      await flush()
+      return { ...s, placeholder }
+    }
+
+    /** A song with its title, recorded from the start. */
+    function titledRecording() {
+      vi.setSystemTime(21_000_000)
+      const song = track({ artist: 'Artist A', title: 'Song A', isPlaying: true, positionMs: 0 })
+      const s = setupSplitter(song)
+      s.splitter.startListening(makeSettings())
+      return { ...s, song }
+    }
+
+    const crash = (splitter: TrackSplitter): void => {
+      const rec = active(splitter)
+      rec.isRunning = false
+      rec.emit('stopped', 'C:\\tmp\\crashed.wav')
+    }
+
+    // ── #50: nothing records the rest of a lost song ─────────────────────
+
+    it.each([
+      ['no title yet', ''],
+      ["the app's own name standing in for the title", 'Spotify.exe']
+    ])('a title that arrives after a crash (%s) does not start a recording of the rest of the song', async (_label, placeholderTitle) => {
+      const { gsmtc, splitter, finished, started } = await placeholderRecording(placeholderTitle)
+      crash(splitter)
+      expect(finished).toHaveLength(1)
+      const startCalls = active(splitter).startCalls.length
+      const startedBefore = started.length
+
+      const titled = track({ title: 'Song A', artist: 'Artist A', isPlaying: true, positionMs: 4_000 })
+      gsmtc.currentTrack = titled
+      gsmtc.emit('trackMetadataUpdated', titled)
+      await flush()
+
+      expect(active(splitter).startCalls.length).toBe(startCalls) // nothing was started
+      expect(active(splitter).isRunning).toBe(false)
+      expect(started).toHaveLength(startedBefore) // and nothing was announced
+      expect(finished).toHaveLength(1) // and no second row
+      expect(splitter.phase.phase).toBe('waiting')
+    })
+
+    it('a late album for a song lost with its title known does not start a recording either', async () => {
+      const { gsmtc, splitter, finished, song } = titledRecording()
+      crash(splitter)
+      const startCalls = active(splitter).startCalls.length
+
+      const withAlbum = { ...song, album: 'The Album', positionMs: 6_000 }
+      gsmtc.currentTrack = withAlbum
+      gsmtc.emit('trackMetadataUpdated', withAlbum)
+      await flush()
+
+      expect(active(splitter).startCalls.length).toBe(startCalls)
+      expect(finished).toHaveLength(1)
+    })
+
+    it('a pause and resume after the crash does not record the rest of the song', async () => {
+      const { gsmtc, splitter, finished, song } = titledRecording()
+      crash(splitter)
+      const startCalls = active(splitter).startCalls.length
+
+      gsmtc.currentTrack = { ...song, isPlaying: false, positionMs: 20_000 }
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      gsmtc.currentTrack = { ...song, isPlaying: true, positionMs: 25_000 }
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+
+      expect(active(splitter).startCalls.length).toBe(startCalls)
+      expect(finished).toHaveLength(1)
+      expect(splitter.phase.phase).toBe('waiting')
+    })
+
+    it('a resume after a crash of a song that had no title yet does not record the rest of it', async () => {
+      const { gsmtc, splitter, finished } = await placeholderRecording('Spotify.exe')
+      crash(splitter)
+      const startCalls = active(splitter).startCalls.length
+
+      // The title is known by now, but no update event was seen: the lost song can't be told from it by name.
+      const titled = track({ title: 'Song A', artist: 'Artist A', isPlaying: true, positionMs: 30_000 })
+      gsmtc.currentTrack = { ...titled, isPlaying: false }
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      gsmtc.currentTrack = titled
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+
+      expect(active(splitter).startCalls.length).toBe(startCalls)
+      expect(finished).toHaveLength(1)
+    })
+
+    it('a title that arrives as a track change well into the song is the lost song, not a new one', async () => {
+      // GSMTC sends the title this way once its wait for it has timed out, long after the song began.
+      const { gsmtc, splitter, finished, started, placeholder } = await placeholderRecording('')
+      crash(splitter)
+      const startCalls = active(splitter).startCalls.length
+      const startedBefore = started.length
+
+      vi.setSystemTime(20_012_000)
+      const titled = track({ title: 'Song A', artist: 'Artist A', isPlaying: true, positionMs: 12_000 })
+      gsmtc.currentTrack = titled
+      gsmtc.emit('trackChanged', placeholder, titled)
+      await flush()
+
+      expect(active(splitter).startCalls.length).toBe(startCalls)
+      expect(started).toHaveLength(startedBefore)
+      expect(finished).toHaveLength(1)
+      expect(splitter.phase.phase).toBe('waiting')
+    })
+
+    it('a title from another app that arrives as a track change is a new song, and records', async () => {
+      const { gsmtc, splitter, started, placeholder } = await placeholderRecording('')
+      crash(splitter)
+
+      vi.setSystemTime(20_012_000)
+      const other = track({ title: 'Other Song', sourceAppId: 'Other.exe', isPlaying: true, positionMs: 12_000 })
+      gsmtc.currentTrack = other
+      gsmtc.emit('trackChanged', placeholder, other)
+      await flush()
+
+      expect(started.map((t) => t.title)).toContain('Other Song')
+      expect(splitter.phase.phase).toBe('normal')
+    })
+
+    it('a title that arrives as a track change in the first seconds is taken as a song change', async () => {
+      // The one case told apart from a new song by position alone: within MID_SONG_THRESHOLD_MS the
+      // song is recorded from where it is, as a song joined a few seconds in is anywhere in the app.
+      const { gsmtc, splitter, started, placeholder } = await placeholderRecording('')
+      crash(splitter)
+
+      vi.setSystemTime(20_002_000)
+      const titled = track({ title: 'Song A', artist: 'Artist A', isPlaying: true, positionMs: 2_000 })
+      gsmtc.currentTrack = titled
+      gsmtc.emit('trackChanged', placeholder, titled)
+      await flush()
+
+      expect(started.map((t) => t.title)).toContain('Song A')
+      expect(splitter.phase.phase).toBe('normal')
+    })
+
+    it('metadata from another app is not taken as the lost song', async () => {
+      const { gsmtc, splitter } = await placeholderRecording('')
+      crash(splitter)
+
+      const other = track({ title: 'Other Song', sourceAppId: 'Other.exe', isPlaying: true, positionMs: 30_000 })
+      gsmtc.emit('trackMetadataUpdated', other)
+      await flush()
+
+      expect((splitter as unknown as { _flowTrack: GsmtcTrack })._flowTrack.title).toBe('')
+    })
+
+    it('a different song reported by a resume before its track change ends the wait, and the window follows', async () => {
+      const { gsmtc, splitter, started, phases } = titledRecording()
+      crash(splitter)
+      expect(splitter.phase.phase).toBe('waiting')
+
+      const songB = track({ artist: 'Artist B', title: 'Song B', isPlaying: true, positionMs: 1_000 })
+      gsmtc.currentTrack = songB
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+
+      expect(started.map((t) => t.title)).toContain('Song B')
+      // Not left showing "Waiting for next song" over a recording that is running.
+      expect(splitter.phase.phase).toBe('normal')
+      expect(phases.at(-1)).toEqual({ phase: 'normal' })
+    })
+
+    it('the next song change ends the wait, and that song records as usual', async () => {
+      const { gsmtc, splitter, started, phases, placeholder } = await placeholderRecording('')
+      crash(splitter)
+      expect(splitter.phase.phase).toBe('waiting')
+
+      vi.setSystemTime(20_003_000)
+      const songB = track({ artist: 'Artist B', title: 'Song B', positionMs: 0, isPlaying: true })
+      gsmtc.currentTrack = songB
+      gsmtc.emit('trackChanged', placeholder, songB)
+      await flush()
+
+      expect(started.map((t) => t.title)).toContain('Song B')
+      expect(splitter.phase.phase).toBe('normal')
+      expect(phases.at(-1)).toEqual({ phase: 'normal' })
+    })
+
+    it('a recorder that stopped before the title arrived, with no crash, still starts fresh for the song', () => {
+      // The rare race the "recorder not running" branch exists for: nothing waiting, nothing running.
+      const { gsmtc, splitter, started } = setupSplitter(track({ isPlaying: false, title: '' }))
+      splitter.startListening(makeSettings())
+
+      const song = track({ title: 'Song R', artist: 'Artist R', isPlaying: true })
+      gsmtc.currentTrack = song
+      gsmtc.emit('trackMetadataUpdated', song)
+
+      expect(started.map((t) => t.title)).toEqual(['Song R'])
+    })
+
+    // ── #51: the window says capture stopped ─────────────────────────────
+
+    it('tells the window that capture stopped while the session stays armed, with the reason', async () => {
+      const { splitter, phases } = titledRecording()
+      crash(splitter)
+
+      expect(splitter.phase).toEqual({
+        phase: 'waiting',
+        note: expect.stringMatching(/recorder stopped.*not saved.*waiting for the next song/i)
+      })
+      expect(phases.at(-1)).toEqual(splitter.phase)
+      expect(splitter.isBusy).toBe(true) // still listening: an update must not quit under it
+    })
+
+    it('stopping from the waiting state goes idle and stops listening', async () => {
+      const { gsmtc, splitter, phases } = titledRecording()
+      crash(splitter)
+
+      await splitter.stopListening()
+
+      expect(splitter.phase.phase).toBe('normal')
+      expect(phases.at(-1)).toEqual({ phase: 'normal' })
+      expect(gsmtc.listenerCount('trackChanged')).toBe(0)
+    })
+
+    it('a crash while "stop after this song" is pending ends the session instead of waiting', async () => {
+      const { splitter, phases } = titledRecording()
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      await splitter.stopAfterTrack()
+
+      crash(splitter)
+
+      expect(ended).toHaveBeenCalledTimes(1)
+      expect(splitter.phase.phase).toBe('normal')
+      expect(phases.some((p) => p.phase === 'waiting')).toBe(false)
+    })
+
+    it('does not report a stop the app asked for as a lost recorder', async () => {
+      const { splitter, finished } = titledRecording()
+
+      await splitter.stopListening()
+      await flush()
+
+      expect(splitter.phase.phase).toBe('normal')
+      expect(finished.every((r) => r.status !== 'error')).toBe(true)
+    })
+
+    // ── a recorder that cannot even start ────────────────────────────────
+
+    it('a recorder that cannot start gives one row and a wait, not a throw, and puts its state back', () => {
+      vi.setSystemTime(22_000_000)
+      vi.mocked(powerSaveBlocker.stop).mockClear()
+      FakeRecorder.failStart = true
+      const song = track({ artist: 'Artist F', title: 'Song F', isPlaying: true })
+      const { splitter, finished, started } = setupSplitter(song)
+
+      expect(() => splitter.startListening(makeSettings())).not.toThrow()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Song F', status: 'error' })
+      expect(finished[0].error).toMatch(/couldn't start.*not saved/i)
+      expect(started).toHaveLength(0)
+      expect(splitter.phase).toEqual({ phase: 'waiting', note: expect.stringMatching(/couldn't start.*waiting for the next song/i) })
+      expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(1) // the blocker taken for it is given back
+      expect(splitter.isBusy).toBe(true) // armed for the next song
+    })
+
+    it('after a recorder that could not start, the same song is not tried again and the next one is', async () => {
+      vi.setSystemTime(22_100_000)
+      FakeRecorder.failStart = true
+      // No album yet: one that arrives late is the same song (two different albums would not be).
+      const song = track({ artist: 'Artist F', title: 'Song F', album: '', isPlaying: true })
+      const { gsmtc, splitter, finished, started } = setupSplitter(song)
+      splitter.startListening(makeSettings())
+
+      // The same song: a resume and a late album each try to record it again, and are refused.
+      gsmtc.currentTrack = { ...song, isPlaying: false }
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+      gsmtc.currentTrack = { ...song, album: 'Late Album', isPlaying: true, positionMs: 9_000 }
+      gsmtc.emit('trackMetadataUpdated', gsmtc.currentTrack)
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+      expect(finished).toHaveLength(1)
+
+      // The next song, with the recorder working again.
+      FakeRecorder.failStart = false
+      vi.setSystemTime(22_103_000)
+      const songB = track({ artist: 'Artist B', title: 'Song B', isPlaying: true, positionMs: 0 })
+      gsmtc.currentTrack = songB
+      gsmtc.emit('trackChanged', song, songB)
+      await flush()
+      expect(started.map((t) => t.title)).toEqual(['Song B'])
+      expect(splitter.phase.phase).toBe('normal')
+    })
+
+    it('a recorder that cannot start for a song without a title yet is handled the same way, inside the event handler', async () => {
+      vi.setSystemTime(22_200_000)
+      // Failing from the start, so the idle (warm) recorder is not running either to be promoted.
+      FakeRecorder.failStart = true
+      const { gsmtc, splitter, finished } = setupSplitter(track({ isPlaying: false, title: '' }))
+      splitter.startListening(makeSettings())
+
+      const placeholder = track({ title: '', artist: '', album: '', isPlaying: true })
+      gsmtc.currentTrack = placeholder
+      expect(() => gsmtc.emit('trackChanged', track({ isPlaying: false }), placeholder)).not.toThrow()
+      await flush()
+
+      expect(finished).toHaveLength(1)
+      expect(finished[0]).toMatchObject({ title: 'Current song', status: 'error' })
+      expect(splitter.phase.phase).toBe('waiting')
+    })
+  })
+
   describe("reported issues: duplicate rows, non-Error failures, entry ids", () => {
     const skippedFor = (rows: RecordingEntry[], title: string) =>
       rows.filter((r) => r.title === title && r.status === "skipped")
@@ -3064,6 +3409,42 @@ describe('TrackSplitter: incomplete songs', () => {
       expect((internals(splitter)._recorder as { isRunning: boolean }).isRunning).toBe(true)
       const warm = internals(splitter)._warmRecorder as { isRunning: boolean } | null
       expect(warm?.isRunning).toBe(true)
+    })
+
+    it('a song whose recorder cannot start does not start a warm recorder behind it (title known)', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000) // the warm recorder was stopped for lack of music
+      expect(internals(splitter)._warmRecorder).toBeNull()
+      const startedBefore = FakeRecorder.instances.filter((r) => r.startCalls.length > 0).length
+
+      FakeRecorder.failNextStart = true // the song's own recorder cannot start; a later start would work
+      const songA = track({ title: 'Song A', positionMs: 1_000 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: false, title: '' }), songA)
+      await flush()
+
+      expect(splitter.phase.phase).toBe('waiting')
+      expect(internals(splitter)._warmRecorder).toBeNull()
+      expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(startedBefore)
+    })
+
+    it('a song whose recorder cannot start does not start a warm recorder behind it (title not known yet)', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      expect(internals(splitter)._warmRecorder).toBeNull()
+      const startedBefore = FakeRecorder.instances.filter((r) => r.startCalls.length > 0).length
+
+      FakeRecorder.failNextStart = true
+      const loading = track({ title: '', positionMs: 200 })
+      gsmtc.currentTrack = loading
+      gsmtc.emit('trackChanged', track({ isPlaying: false, title: '' }), loading)
+      await flush()
+
+      expect(splitter.phase.phase).toBe('waiting')
+      expect(internals(splitter)._warmRecorder).toBeNull()
+      expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(startedBefore)
     })
 
     it('stops the warm recorder when recording is switched on with nothing playing and nothing starts', async () => {

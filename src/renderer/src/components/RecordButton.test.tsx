@@ -505,6 +505,39 @@ describe('RecordButton: recording started mid-song', () => {
     expect(screen.getByText(/didn't go back to the start/)).toBeInTheDocument()
   })
 
+  it('after the recorder stopped on its own, does not present a normal recording', () => {
+    render(
+      <RecordButton
+        isRecording
+        phase={{ phase: 'waiting', note: 'The recorder stopped on its own, so this song was not saved. Autotape is waiting for the next song.' }}
+        elapsed={754}
+        trackCount={0}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+      />
+    )
+    // What the user reads: the state and the reason.
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for next song')
+    expect(screen.getByText(/The recorder stopped on its own/)).toBeInTheDocument()
+    // What must be gone: the "Recording" label, the running counter and the "after this song" stop.
+    expect(screen.queryByText('Recording')).not.toBeInTheDocument()
+    expect(screen.queryByText(/12:34|12\.34|754/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop recording after this song' })).not.toBeInTheDocument()
+    // It can still be stopped, and says so.
+    expect(screen.getByRole('button', { name: 'Stop recording now' })).toBeInTheDocument()
+  })
+
+  it('goes back to the normal recording view once the next song starts', () => {
+    const props = { isRecording: true, elapsed: 3, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const { rerender } = render(<RecordButton {...props} phase={{ phase: 'waiting', note: 'The recorder stopped on its own.' }} />)
+    expect(screen.queryByText('Recording')).not.toBeInTheDocument()
+
+    rerender(<RecordButton {...props} phase={{ phase: 'normal' }} />)
+
+    expect(screen.getByText('Recording')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop recording after this song' })).toBeInTheDocument()
+  })
+
   it('while no song is being saved, the button says it stops now, not "after this song"', () => {
     render(
       <RecordButton isRecording phase={choosing} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />

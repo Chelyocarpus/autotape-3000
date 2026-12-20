@@ -409,6 +409,23 @@ describe('useRecording: recording started mid-song', () => {
     expect(result.current.phase).toEqual({ phase: 'choosing', prompt })
   })
 
+  it('drops a silence warning when the recorder it was about is gone, and keeps one that is current', async () => {
+    const events = capturePhase()
+    let silence = () => {}
+    window.electronAPI.onSilenceWarning = (cb) => { silence = cb; return () => {} }
+    const { result } = renderHook(() => useRecording(vi.fn()))
+    await act(async () => { await result.current.start() })
+
+    act(() => silence())
+    expect(result.current.silenceWarning).toBe(true)
+    // Phases that carry on recording do not touch it...
+    act(() => events.push({ phase: 'normal' }))
+    expect(result.current.silenceWarning).toBe(true)
+    // ...but one that says nothing is being recorded does: the dialog would say "Recording".
+    act(() => events.push({ phase: 'waiting', note: 'The recorder stopped on its own.' }))
+    expect(result.current.silenceWarning).toBe(false)
+  })
+
   it('goes back to normal when recording is stopped', async () => {
     const events = capturePhase()
     const { result } = renderHook(() => useRecording(vi.fn()))

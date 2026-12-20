@@ -23,6 +23,11 @@ let lastEntryId = 0
 const CANT_RESTART_NOTE = "This player can't restart songs, so Autotape is waiting for the next song."
 const COULDNT_CHECK_NOTE = "Autotape couldn't check whether this player can restart songs, so it is waiting for the next song."
 const COULDNT_RESTART_NOTE = "Autotape couldn't restart this song, so it is waiting for the next song."
+// The recorder is gone, so what the window shows must not look like a recording in progress.
+const RECORDER_STOPPED_NOTE = 'The recorder stopped on its own, so this song was not saved. Autotape is waiting for the next song.'
+const RECORDER_WONT_START_NOTE = "The recorder couldn't start, so this song is not being saved. Autotape is waiting for the next song."
+const RECORDER_STOPPED_ROW = 'Recording stopped unexpectedly, so this song was not saved.'
+const RECORDER_WONT_START_ROW = "Recording couldn't start, so this song was not saved."
 
 /**
  * Id for a new recordings-list row. The list and the trim flow find a row by this id, so two rows
@@ -421,7 +426,7 @@ export class TrackSplitter extends EventEmitter {
    * - Stop: the stop button ends the session like any other idle state (see stopAfterTrack).
    */
   private _waitForNextSong(track: GsmtcTrack, note?: string): void {
-    log(`[Splitter] waiting for the next song instead of recording "${track.title}" from the middle`)
+    log(`[Splitter] waiting for the next song: "${track.title}" is not being recorded`)
     this._flowId++
     this._flowTrack = track
     this._setPhase(note ? { phase: 'waiting', note } : { phase: 'waiting' })
@@ -637,7 +642,14 @@ export class TrackSplitter extends EventEmitter {
     // not a change; the helper's reading of our own jump to the start is not one either. Anything
     // else — another song, or this one starting over — closes it, and the song is recorded normally.
     if (this._phase.phase !== 'normal' && this._flowTrack) {
-      const sameSong = !!newTrack.title && this._isSameSong(this._flowTrack, newTrack)
+      // A song lost before it had a real title (a recorder that died on a placeholder) has nothing to
+      // compare by name. Its title can still arrive as a track change: GSMTC does that once its wait
+      // for the title has timed out. Same source app plus a position well into the song (`farIn`
+      // below) is that song learning its title; a position near the start is a new song.
+      const flowUnknown = !TrackSplitter._hasRealTitle(this._flowTrack)
+      const sameSong = flowUnknown
+        ? TrackSplitter._hasRealTitle(newTrack) && (newTrack.sourceAppId ?? '') === (this._flowTrack.sourceAppId ?? '')
+        : !!newTrack.title && this._isSameSong(this._flowTrack, newTrack)
       const farIn = (newTrack.positionMs ?? Number.POSITIVE_INFINITY) > TrackSplitter.MID_SONG_THRESHOLD_MS
       const ownJump = this._phase.phase === 'restarting' && !newTrack.title
       if ((sameSong && (farIn || this._phase.phase === 'restarting')) || ownJump) {
@@ -853,6 +865,19 @@ export class TrackSplitter extends EventEmitter {
    *   the recording: it is ignored, and the 'stopped' that follows when the process really exits
    *   carries the temp file's path to delete. Handling the error first would clear the song and
    *   leave that file behind.
+   * - The window still showing a recording: the session goes into the 'waiting' phase with a note
+   *   that says the recorder stopped, so the window shows "Waiting for next song" instead of a running
+   *   counter. Recording starts again at the next song change (and only then, see below).
+   * - The rest of the lost song being recorded as a partial file: while waiting, a late title or
+   *   album for the song (_onTrackMetadataUpdated), and a pause followed by a resume
+   *   (_startRecording), are both refused. Only a song change ends the wait. A title that arrives
+   *   as a track change (GSMTC does that after its wait for the title times out) is taken as the
+   *   same song when it is from the same app and further in than MID_SONG_THRESHOLD_MS. Within that
+   *   window it is told apart from a new song by nothing but its position, so it is recorded from
+   *   where it is, which is the same tolerance the rest of the app uses for a song joined a few
+   *   seconds in.
+   * - A crash while a "stop after this song" is pending ends the session instead: there is no song
+   *   left to wait for, and nothing is armed.
    */
   private _onActiveRecorderDied(r: AudioRecorder, reason?: string, tmpWav?: string): void {
     if (!this._active || r !== this._recorder || this._stopInFlight) return
@@ -861,6 +886,40 @@ export class TrackSplitter extends EventEmitter {
     if (reason !== undefined && r.isRunning) return
     logError(`[Splitter] recorder stopped unexpectedly while recording "${track.title}"${reason ? `: ${reason}` : ''}`)
     const startedAt = this._recordingStartedAt
+    this._clearSongState()
+    if (tmpWav) {
+      try { unlinkSync(tmpWav) } catch { /* ignore */ }
+    }
+    try {
+      if (this._stopAfterTrack) this._endSession()
+      else this._waitForNextSong(track, RECORDER_STOPPED_NOTE)
+    } finally {
+      this._emitCrashRow(track, startedAt, RECORDER_STOPPED_ROW)
+    }
+  }
+
+  /** A real song title: not empty, and not the app's own name standing in until the title arrives. */
+  private static _hasRealTitle(track: GsmtcTrack): boolean {
+    return !!track.title && track.title !== track.sourceAppId
+  }
+
+  /**
+   * Forget the song that was being recorded: its timing, its length timer and the power-save blocker.
+   * Used when the recorder dies (`_onActiveRecorderDied`) and when it cannot be started
+   * (`_abandonFailedStart`), where no save follows.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The PC kept awake for a song nobody records: the power-save blocker is released on both of those
+   *   paths. `_releasePowerSaveBlocker` does nothing when none is held, so a second call is harmless.
+   * - A length read that fires into the next song: the timer scheduled for the lost song is cleared,
+   *   so it cannot set `_songMs` for the song that follows.
+   * - Figures of one song leaking into the next: the song, its start time, the trim, the "started late"
+   *   and "missing start" counts and the pending-metadata flag are reset together, so no path can clear
+   *   some and forget others.
+   * - Called from event handlers: it only assigns, clears a timer and releases the blocker, so it does
+   *   not throw of its own accord.
+   */
+  private _clearSongState(): void {
     this._currentTrack = null
     this._recordingStartedAt = 0
     this._trimSec = 0
@@ -870,30 +929,45 @@ export class TrackSplitter extends EventEmitter {
     this._clearLengthTimer()
     this._pendingMetadataUpdate = false
     this._releasePowerSaveBlocker()
-    if (tmpWav) {
-      try { unlinkSync(tmpWav) } catch { /* ignore */ }
-    }
+  }
+
+  /**
+   * The recorder could not be started for this song (spawn threw). Same outcome as a crash: the song
+   * is reported as not saved and the session waits for the next song. Called from event handlers, so
+   * it must not throw.
+   *
+   * Robustness / pitfalls guarded against:
+   * - State left for a song that is not recorded: everything _startRecording() set before the start
+   *   is put back by _clearSongState(), power-save blocker included.
+   * - A retry on every event for the same song (a resume, a late title): the wait refuses that song,
+   *   so a recorder that cannot start gives one row per song, not one per event.
+   * - A listener that throws on the row: the wait has already begun, so the session is consistent.
+   */
+  private _abandonFailedStart(track: GsmtcTrack, err: unknown): void {
+    logError(`[Splitter] the recorder could not start for "${track.title}": ${describeError(err)}`)
+    const startedAt = this._recordingStartedAt || Date.now()
+    this._clearSongState()
     try {
-      if (this._stopAfterTrack) this._endSession()
+      this._waitForNextSong(track, RECORDER_WONT_START_NOTE)
     } finally {
-      this._emitCrashRow(track, startedAt)
+      this._emitCrashRow(track, startedAt, RECORDER_WONT_START_ROW)
     }
   }
 
-  /** The error row for a song lost to a recorder crash. */
-  private _emitCrashRow(track: GsmtcTrack, startedAt: number): void {
+  /** The error row for a song that was lost: the recorder died, or could not start. */
+  private _emitCrashRow(track: GsmtcTrack, startedAt: number, message: string): void {
     this.emit('recordingFinished', {
       id: nextEntryId(),
       artist: track.artist,
       // A placeholder (no title yet, or the app's own name standing in) is not a song name.
-      title: track.title && track.title !== track.sourceAppId ? track.title : 'Current song',
+      title: TrackSplitter._hasRealTitle(track) ? track.title : 'Current song',
       album: track.album,
       filePath: '',
       albumArtFile: track.albumArtFile,
       albumArtMime: track.albumArtMime,
       durationSec: 0,
       status: 'error',
-      error: 'Recording stopped unexpectedly, so this song was not saved.',
+      error: message,
       startedAt
     } satisfies RecordingEntry)
   }
@@ -1057,7 +1131,13 @@ export class TrackSplitter extends EventEmitter {
    * Robustness / pitfalls guarded against:
    * - A second recorder over a running one: returns at once while `_recorder.isRunning`.
    * - Recording the song we chose to skip: while the phase is 'waiting', the same song (even with
-   *   a late-arriving album) is refused, so waiting cannot turn into a mid-song recording.
+   *   a late-arriving album) is refused, so waiting cannot turn into a mid-song recording. A song
+   *   lost before its title arrived has none to compare: while waiting on such a song every call
+   *   here is for that same song (a new song ends the wait first, in _onTrackChanged), so it is refused.
+   * - A recorder that cannot be started (spawn throws): the song's state, the power-save blocker and
+   *   the start time are put back, the song is reported as not saved and the wait for the next song
+   *   begins, so the event handler that called this never throws and no state is left for a song
+   *   that is not being recorded.
    * - An unreachable output folder: the path check is inside try/catch and reported as a failed
    *   row instead of throwing into the track-changed handler.
    * - Overwriting or doubling a file: resolveOutputPath() applies the duplicate rule and the
@@ -1081,10 +1161,17 @@ export class TrackSplitter extends EventEmitter {
     }
     // Waiting for the next song: this song resuming (or learning its album) must not be recorded
     // from the middle.
-    if (this._phase.phase === 'waiting' && this._flowTrack && this._isSameSong(this._flowTrack, track)) {
+    if (
+      this._phase.phase === 'waiting' &&
+      this._flowTrack &&
+      (!TrackSplitter._hasRealTitle(this._flowTrack) || this._isSameSong(this._flowTrack, track))
+    ) {
       log(`[Splitter] _startRecording: SKIPPED — waiting for the next song (title="${track.title}")`)
       return
     }
+    // A different song than the one being let go, reached before its track change was seen (a resume
+    // reported first): the wait is over, and the window must not keep showing it over a recording.
+    if (this._phase.phase === 'waiting') this._resetFlow()
     this._pendingMetadataUpdate = false
 
     // Check for duplicate BEFORE starting. The folder cannot always be reached (drive unplugged, no
@@ -1172,7 +1259,12 @@ export class TrackSplitter extends EventEmitter {
     } else {
       this._recordingStartedAt = Date.now()
       capturedFromAt = this._recordingStartedAt
-      this._recorder.start(this._settings.deviceId)
+      try {
+        this._recorder.start(this._settings.deviceId)
+      } catch (err) {
+        this._abandonFailedStart(track, err)
+        return
+      }
       // This song had no warm recorder to promote (it was stopped while nothing played). Have one
       // ready for the next song change. Started after the song's own recorder, and a no-op when one
       // is already running.
@@ -1288,7 +1380,12 @@ export class TrackSplitter extends EventEmitter {
     this._recordingStartedAt = Date.now()
     this._noteMissingStart(placeholder.positionMs)
     this._acquirePowerSaveBlocker()
-    this._recorder.start(this._settings.deviceId)
+    try {
+      this._recorder.start(this._settings.deviceId)
+    } catch (err) {
+      this._abandonFailedStart(placeholder, err)
+      return
+    }
     // No warm recorder was promoted for this song: have one ready for the next song change (a no-op
     // when one is running), started after the song's own recorder.
     this._abandonWarmRotation()
@@ -1378,6 +1475,20 @@ export class TrackSplitter extends EventEmitter {
       this._scheduleSongLengthRead()
     } else if (this._phase.phase === 'choosing' || this._phase.phase === 'restarting') {
       log(`[Splitter] trackMetadataUpdated: IGNORED — ${this._phase.phase}`)
+    } else if (this._phase.phase === 'waiting') {
+      // A song is being let go (chosen, or lost to a recorder crash) and only a song change ends the
+      // wait, so this update is the same song learning its title or album: never a reason to record
+      // it. A song lost before it had a title takes this one, so the pause-and-resume check in
+      // _startRecording() can compare titles from here on.
+      const flow = this._flowTrack
+      if (
+        flow &&
+        (this._isSameSong(flow, track) ||
+          (!TrackSplitter._hasRealTitle(flow) && (track.sourceAppId ?? '') === (flow.sourceAppId ?? '')))
+      ) {
+        this._flowTrack = track
+      }
+      log(`[Splitter] trackMetadataUpdated: IGNORED — waiting for the next song`)
     } else if (!this._recorder.isRunning && !this._pendingMetadataUpdate) {
       // The recording being waited on is gone (the recorder died): the wait is over, and a pending
       // stop must not quietly start a new recording.
