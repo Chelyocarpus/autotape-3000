@@ -2946,6 +2946,16 @@ describe('TrackSplitter: incomplete songs', () => {
       expect(splitter.isBusy).toBe(false)
     })
 
+    it('says so in the log when the remover refuses a file, instead of leaving it with no trace', async () => {
+      removeMock.mockResolvedValue('refused')
+      const { splitter } = pausedSplitter()
+      await splitter.stopListening()
+      await flush()
+      const logged = vi.mocked(console.log).mock.calls.map((c) => c.join(' '))
+      expect(logged.some((line) => /refused to delete C:\\tmp\\rec-1\.wav/.test(line))).toBe(true)
+      expect(splitter.isBusy).toBe(false)
+    })
+
     it('survives a delete that rejects', async () => {
       removeMock.mockRejectedValue(new Error('EIO'))
       const { splitter } = pausedSplitter()
@@ -3228,6 +3238,18 @@ describe('TrackSplitter: incomplete songs', () => {
       expect(internals(splitter)._warmRecorder).toBe(replacement)
       expect(replacement.stopCalls).toEqual([])
       expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(2)
+    })
+
+    it('does not start a second replacement when the age check runs while one is under way', async () => {
+      const { splitter } = loadingSplitter()
+      await vi.advanceTimersByTimeAsync(MAX_AGE) // a replacement is started; the old recorder is still the warm one
+      const started = (): number => FakeRecorder.instances.filter((r) => r.startCalls.length > 0).length
+      expect(started()).toBe(2)
+
+      // Nothing arms this timer in that window today; the guard is a defence, so it is called directly.
+      ;(splitter as unknown as { _onWarmAgeTimer: () => void })._onWarmAgeTimer()
+
+      expect(started()).toBe(2) // no third ffmpeg
     })
 
     it('does not replace the warm recorder while a song is being recorded', async () => {

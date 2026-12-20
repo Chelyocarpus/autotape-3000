@@ -22,7 +22,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Per-track recording**: starts and stops on every track change; no manual splitting needed
 - **Any GSMTC source**: popular music streaming apps, browser players, or anything else that exposes media controls
 - **System audio capture**: captures from a DirectShow audio device via ffmpeg
-- **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes. It stops 30 seconds after the music stops and deletes its temp file, and it is replaced every five minutes while no song is being recorded
+- **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes. It stops 30 seconds after the music stops and deletes its temp file, and when no song is being recorded it is replaced by a fresh one once it is five minutes old
 - **ID3 metadata & album art**: tags each file with artist, title, album, and cover art; files stay untagged if the source doesn't expose that metadata
 - **MP3, FLAC, Opus, AAC (M4A) and WAV output**: pick the format and, for MP3, Opus and AAC, the bitrate. Title, artist, album and cover are saved inside the file in one step (Opus keeps no cover)
 - **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder

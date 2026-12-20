@@ -1547,6 +1547,11 @@ export class TrackSplitter extends EventEmitter {
    * recorded. While one is, there would be three ffmpeg processes on the device at once (the song,
    * the old warm recorder and the new one); the song's recording comes first, so the check is made
    * again later.
+   *
+   * The `_warmNext` check below is a defence, not a path that happens today: nothing arms this timer
+   * while a replacement is under way (every place that arms it has cleared `_warmNext` first). It stays
+   * because a second rotation would leave a third ffmpeg running; a test calls this directly with a
+   * replacement set.
    */
   private _onWarmAgeTimer = (): void => {
     this._warmAgeTimer = null
@@ -1665,11 +1670,12 @@ export class TrackSplitter extends EventEmitter {
    * temp WAV it wrote. Callers have already taken it out of `_warmRecorder`/`_warmNext`.
    *
    * Robustness / pitfalls guarded against:
-   * - A file left behind until the next launch: the file is deleted after the process has exited, not
-   *   when the stop is asked for. Windows refuses to delete a file its writer still holds (measured
-   *   with a real ffmpeg on a DirectShow device: EBUSY until the process closes), so the delete
-   *   waits for the stop to settle and then retries briefly (removeTempWav). If it still can't,
-   *   it is logged and the start-up sweep removes the file.
+   * - A file left behind until the next launch: the file is deleted once the stop has settled, not
+   *   when the stop is asked for. A fast stop settles at its 120 ms limit even if ffmpeg is still
+   *   closing the file, and Windows refuses to delete a file its writer still holds (measured with a
+   *   real ffmpeg on a DirectShow device: EBUSY for about 20 ms after the kill). So the delete
+   *   retries for about a second (removeTempWav). If it still can't, it is logged and the start-up
+   *   sweep removes the file.
    * - A song's recording losing its file: only recorders that were taken out of the warm slot reach
    *   here, and a recorder promoted to record a song is taken out by the promotion itself, so its
    *   file is never passed to the delete. The delete also only accepts our own temp-file names.
@@ -1700,6 +1706,8 @@ export class TrackSplitter extends EventEmitter {
       .then(() => (path ? removeTempWav(path) : 'gone'))
       .then((result) => {
         if (result === 'left') log(`[Splitter] warm recorder: could not delete ${path}; the start-up sweep will`)
+        // Not silent: a file of ours refused for its name or folder would otherwise stay with no trace.
+        else if (result === 'refused') log(`[Splitter] warm recorder: refused to delete ${path}: not one of our temp files in the temp folder`)
       })
       .catch(() => {})
   }

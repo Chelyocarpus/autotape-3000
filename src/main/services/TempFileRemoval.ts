@@ -1,5 +1,6 @@
 import { unlink } from 'fs/promises'
-import { basename } from 'path'
+import { tmpdir } from 'os'
+import { basename, dirname, resolve } from 'path'
 
 /**
  * What happened to a temp WAV we tried to remove:
@@ -19,6 +20,8 @@ export interface TempRemovalOptions {
   unlinkFile?: (path: string) => Promise<void>
   /** For tests. */
   wait?: (ms: number) => Promise<void>
+  /** The folder the file must be in. Defaults to the system temp folder, where AudioRecorder writes. */
+  tempDir?: string
 }
 
 const DEFAULT_ATTEMPTS = 6
@@ -44,8 +47,9 @@ const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.m
  *
  * Robustness / pitfalls guarded against:
  * - Deleting a file that is not ours: the path must be named like AudioRecorder's temp files
- *   (autotape_<uuid>.wav). Anything else is refused untouched, so a wrong or empty path can't remove
- *   a user's file.
+ *   (autotape_<uuid>.wav) and sit directly in the temp folder (compared normalised and ignoring case).
+ *   Anything else is refused untouched, so a wrong or empty path, or a file of that name that a user
+ *   keeps elsewhere, can't be removed.
  * - A file still held by a dying ffmpeg (Windows refuses the delete with EBUSY/EPERM/EACCES): tried
  *   again after a short wait, for at most `attempts` tries. Any other error stops at once.
  * - Waiting forever: attempts and delay are clamped to fixed ceilings, whatever the caller passes.
@@ -56,6 +60,8 @@ const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.m
  */
 export async function removeTempWav(path: string, options: TempRemovalOptions = {}): Promise<TempRemoval> {
   if (typeof path !== 'string' || !OWN_TEMP_WAV.test(basename(path))) return 'refused'
+  const inTempDir = resolve(dirname(path)).toLowerCase() === resolve(options.tempDir ?? tmpdir()).toLowerCase()
+  if (!inTempDir) return 'refused'
   const attempts = clamp(options.attempts ?? DEFAULT_ATTEMPTS, 1, MAX_ATTEMPTS)
   const delayMs = clamp(options.delayMs ?? DEFAULT_DELAY_MS, MIN_DELAY_MS, MAX_DELAY_MS)
   const unlinkFile = options.unlinkFile ?? unlink
