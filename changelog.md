@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Cover art no longer piles up in your temp folder** Autotape saved a new copy of the cover image each time the song changed and each time you opened Settings, and never deleted them. Now each picture is saved once. Autotape also clears old cover files when it starts, and every hour removes any that haven't been used for three days.
 - **A recorder that ends late can't disturb the next song** When one recording stopped and the next began right away, the old recorder could finish afterwards and make Autotape lose track of the new recording. Each recorder now acts only on its own recording.
-- **Less work while recording a long song** Autotape re-read an ever-growing log for the whole song, so the work grew with its length. It now reads each line once.
+- **Less work while recording a long song** Autotape did more work the longer a song ran. It now handles each piece of output once.
 
 ## [2.7.2] - 2026-12-19
 

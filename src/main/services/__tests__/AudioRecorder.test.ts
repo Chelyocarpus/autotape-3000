@@ -16,7 +16,7 @@ vi.mock('child_process', () => {
 })
 
 import { AudioRecorder, type RecorderExit } from '../AudioRecorder'
-import { createLineSplitter, STDERR_LINE_CAP } from '../stderrLines'
+import { createLineSplitter, STDERR_LINE_CAP, type LineSplitter } from '../stderrLines'
 
 type ExecFileCallback = (err: Error | null, stdout?: string, stderr?: string) => void
 
@@ -503,6 +503,25 @@ describe('AudioRecorder stop and exit handling', () => {
     expect(recorder.isRunning).toBe(true)
   })
 
+  it('a stop timer that is still pending when another stop gave up never touches a recording started after that', async () => {
+    const recorder = new AudioRecorder()
+    const path = recorder.start('dshow:audio=Mic')
+    const first = recorder.stop() // graceful: gives up at 500 ms
+    await vi.advanceTimersByTimeAsync(300)
+    const second = recorder.stop() // a double press: its own timer gives up at 800 ms
+    await vi.advanceTimersByTimeAsync(200) // 500 ms: the first stop gives up and kills the old process
+    await expect(first).resolves.toBe(path)
+    expect(recorder.isRunning).toBe(false)
+
+    recorder.start('dshow:audio=Mic') // the next song starts while the old process is still closing
+    await vi.advanceTimersByTimeAsync(400) // 900 ms: the second timer fires
+
+    // It settles with the old file, and leaves the new recording alone.
+    await expect(second).resolves.toBe(path)
+    expect(recorder.isRunning).toBe(true)
+    expect(procAt(1).kill).not.toHaveBeenCalled()
+  })
+
   it('graceful stop writes q, then kills a process that has not finished after 500 ms', async () => {
     const recorder = new AudioRecorder()
     const path = recorder.start('dshow:audio=Mic')
@@ -571,7 +590,7 @@ describe('AudioRecorder stop and exit handling', () => {
 })
 
 describe('createLineSplitter', () => {
-  const collect = (max?: number): { lines: string[]; feed: (chunk: string) => void } => {
+  const collect = (max?: number): { lines: string[]; feed: LineSplitter } => {
     const lines: string[] = []
     return { lines, feed: createLineSplitter((l) => lines.push(l), max) }
   }
@@ -608,9 +627,14 @@ describe('createLineSplitter', () => {
 
   it('keeps only a bounded part of a line that never ends', () => {
     const { lines, feed } = collect()
-    for (let i = 0; i < 100; i++) feed('x'.repeat(10_000)) // 1 MB with no terminator
+    for (let i = 0; i < 100; i++) {
+      feed('x'.repeat(10_000)) // 1 MB in all, with no terminator
+      // What is held back between chunks, not only what comes out at the end.
+      expect(feed.retained).toBeLessThanOrEqual(STDERR_LINE_CAP)
+    }
     expect(lines).toEqual([])
     feed('\n')
+    expect(feed.retained).toBe(0)
     expect(lines).toHaveLength(1)
     expect(lines[0].length).toBe(STDERR_LINE_CAP)
   })

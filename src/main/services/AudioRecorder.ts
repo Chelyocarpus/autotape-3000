@@ -289,7 +289,9 @@ export class AudioRecorder extends EventEmitter {
    *   timer paths settle once, and the timer is cleared as soon as one of them wins.
    * - Not waiting forever on a kill: after a fast kill the promise settles on 'stopped', or after 120 ms
    *   if that has not arrived, with `isRunning` already false. The file may still be closing then, so
-   *   a caller that deletes it should wait for 'stopped' (see `lastExit`).
+   *   a caller that deletes it should retry for a moment (a real device let go of the file about 20 ms
+   *   after the kill). It should not wait for 'stopped': if start() runs on this object before the old
+   *   process has closed, that close is ignored and no 'stopped' follows for this file.
    * - Telling our kill from a crash: the process is recorded as force-killed before the signal is sent,
    *   so `lastExit.abnormal` is false for our own kills and true only when ffmpeg died by itself.
    * - A broken stdin (the process already gone): the write is guarded, and the process is killed if it

@@ -20,12 +20,14 @@ export const STDERR_LINE_CAP = 4096
  *   marker split in the middle is still seen whole.
  * - `\r\n` pairs and blank lines: empty pieces are skipped, so `onLine` is never called with "".
  */
-export function createLineSplitter(
-  onLine: (line: string) => void,
-  maxLine: number = STDERR_LINE_CAP
-): (chunk: string) => void {
+export type LineSplitter = ((chunk: string) => void) & {
+  /** How many characters of an unfinished line are held back right now (never more than `maxLine`). */
+  readonly retained: number
+}
+
+export function createLineSplitter(onLine: (line: string) => void, maxLine: number = STDERR_LINE_CAP): LineSplitter {
   let partial = ''
-  return (chunk: string): void => {
+  const feed = (chunk: string): void => {
     const pieces = (partial + chunk).split(/[\r\n]+/)
     // The last piece has no terminator yet: keep it (bounded) for the next chunk.
     partial = pieces.pop()!.slice(0, maxLine)
@@ -33,4 +35,5 @@ export function createLineSplitter(
       if (piece.length > 0) onLine(piece.length > maxLine ? piece.slice(0, maxLine) : piece)
     }
   }
+  return Object.defineProperty(feed, 'retained', { get: () => partial.length }) as LineSplitter
 }
