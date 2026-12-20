@@ -47,6 +47,33 @@ let _overridePath: string | null = null
 /** Cached result of the last auto-detection run. null means not yet detected. */
 let _detectedPath: string | null = null
 
+/**
+ * When the last detection found no working ffmpeg (null: it did not, or the answer is stale). Kept
+ * apart from `_detectedPath` on purpose: a failed detection is "unknown", not an answer, so it is
+ * never stored there. It only stops detection from running again for DETECT_RETRY_AFTER_MS.
+ */
+let _detectFailedAt: number | null = null
+
+/** How long after a failed detection the next call keeps answering with the fallback instead of detecting again. */
+const DETECT_RETRY_AFTER_MS = 30_000
+
+/**
+ * True while a failed detection is recent enough that another run would be a retry storm. A clock
+ * that moved backwards makes the wait negative: that counts as over, so a wrong clock can't block
+ * detection for hours.
+ */
+function _failedRecently(): boolean {
+  if (_detectFailedAt === null) return false
+  const waited = Date.now() - _detectFailedAt
+  return waited >= 0 && waited < DETECT_RETRY_AFTER_MS
+}
+
+/** What a detection found. `found: false` carries the fallback path and is never cached as an answer. */
+interface Detection {
+  path: string
+  found: boolean
+}
+
 /** The detection currently in flight, shared by every caller so it only runs once. */
 let _detectPromise: Promise<string> | null = null
 
@@ -57,14 +84,25 @@ let _generation = 0
 /**
  * Set or clear the user-supplied ffmpeg path from settings.
  * Passing null or empty string re-enables auto-detection.
- * Clears the auto-detect cache so the next call to getFfmpegPath()
- * will re-run detection when no override is provided.
+ * Returns true when the override changed. Then it clears the auto-detect cache so the next call to
+ * getFfmpegPath() will re-run detection when no override is provided.
+ *
+ * Robustness / pitfalls guarded against:
+ * - Dropping a good answer for nothing: every settings save calls this, and most saves don't touch
+ *   the path. An unchanged override keeps the detected path and the detection in flight.
+ * - A failure that outlives the fix: even when nothing changed, the saved settings are a user action,
+ *   so a remembered failed detection is forgotten and the next call may look again (a newly
+ *   installed ffmpeg is found without restarting).
  */
-export function setFfmpegOverride(path: string | null): void {
-  _overridePath = path?.trim() || null
+export function setFfmpegOverride(path: string | null): boolean {
+  const next = path?.trim() || null
+  _detectFailedAt = null
+  if (next === _overridePath) return false
+  _overridePath = next
   _detectedPath = null
   _detectPromise = null
   _generation++
+  return true
 }
 
 /**
@@ -83,6 +121,10 @@ export function setFfmpegOverride(path: string | null): void {
  *   case where blocking is unavoidable, and it is cached after the first call.
  * - The background check is deduplicated (see resolveFfmpegPath), so repeated calls before
  *   it finishes never start a second one.
+ * - A failed search remembered as the answer: the synchronous search is only stored when it found a
+ *   working ffmpeg. After a failure it is not repeated for DETECT_RETRY_AFTER_MS (each run can block
+ *   for seconds), and the fallback path it returns is a decision: it fails on use with a clear
+ *   "not found", it does not pretend to work.
  */
 export function getFfmpegPath(): string {
   if (_overridePath) return _overridePath
@@ -91,7 +133,11 @@ export function getFfmpegPath(): string {
     void resolveFfmpegPath()
     return _bundledFfmpegPath
   }
-  return (_detectedPath = _runDetection())
+  if (_failedRecently()) return _fallbackFfmpegPath
+  const detection = _runDetection()
+  if (detection.found) _detectedPath = detection.path
+  else _detectFailedAt = Date.now()
+  return detection.path
 }
 
 /**
@@ -105,24 +151,34 @@ export function getFfmpegPath(): string {
  * - Every probe has an explicit timeout (PROBE_TIMEOUT_MS / WHERE_TIMEOUT_MS), and the
  *   candidate list is fixed (bundled, then the first `where` hit), so a bad machine cannot
  *   make detection run away.
- * - Never rejects: if nothing works it logs a warning and resolves to the bundled path,
- *   exactly like the old synchronous version, so callers keep a single failure mode.
+ * - Never rejects: if nothing works it logs a warning and resolves to the fallback path (the
+ *   bundled one when there is one), so callers keep a single failure mode.
+ * - A failure remembered as the answer: only a path that was checked and works is cached. When
+ *   nothing works the fallback is returned but not cached, so an ffmpeg installed later is found
+ *   by a later call. Retries are limited to one run per DETECT_RETRY_AFTER_MS; in between, callers
+ *   get the fallback at once. Saving settings, Detect and a path change end the wait early.
  */
 export function resolveFfmpegPath(): Promise<string> {
   if (_overridePath) return Promise.resolve(_overridePath)
   if (_detectedPath !== null) return Promise.resolve(_detectedPath)
   if (_detectPromise) return _detectPromise
+  if (_failedRecently()) return Promise.resolve(_fallbackFfmpegPath)
 
   const generation = _generation
   const run: Promise<string> = _runDetectionAsync()
-    .catch((err: unknown) => {
+    .catch((err: unknown): Detection => {
       logError('[FfmpegResolver] detection failed unexpectedly', err)
-      return _fallbackFfmpegPath
+      return { path: _fallbackFfmpegPath, found: false }
     })
-    .then((found) => {
-      if (generation !== _generation) return _overridePath ?? found // stale: don't cache
-      _detectedPath = found
-      return found
+    .then((detection) => {
+      if (generation !== _generation) return _overridePath ?? detection.path // stale: don't cache
+      if (detection.found) {
+        _detectedPath = detection.path
+        _detectFailedAt = null
+      } else {
+        _detectFailedAt = Date.now()
+      }
+      return detection.path
     })
     .finally(() => {
       if (_detectPromise === run) _detectPromise = null
@@ -139,12 +195,16 @@ export function resolveFfmpegPath(): Promise<string> {
 export function redetectFfmpegPath(): Promise<string> {
   _detectedPath = null
   _detectPromise = null
+  _detectFailedAt = null
   _generation++
   return resolveFfmpegPath()
 }
 
-function _probeExecutable(exePath: string): boolean {
-  if (!existsSync(exePath)) return false
+/** How a "does this ffmpeg run?" check ended. A timeout is "could not confirm", not "does not work". */
+type ProbeOutcome = 'ok' | 'timeout' | 'failed'
+
+function _probeExecutable(exePath: string): ProbeOutcome {
+  if (!existsSync(exePath)) return 'failed'
   // On Windows, Node's libuv can fail with EFTYPE (ERROR_BAD_EXE_FORMAT) when
   // spawning directly from pnpm's hardlinked store. Routing through cmd.exe via
   // shell:true lets the OS loader resolve the binary correctly.
@@ -154,11 +214,12 @@ function _probeExecutable(exePath: string): boolean {
     shell: process.platform === 'win32'
   })
   if (probe.error || probe.status !== 0) {
+    const timedOut = (probe.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
     const reason = probe.error?.message ?? `exit ${probe.status}`
-    logWarn(`[FfmpegResolver] probe failed for "${exePath}": ${reason}`)
-    return false
+    logWarn(`[FfmpegResolver] probe ${timedOut ? 'timed out' : 'failed'} for "${exePath}": ${reason}`)
+    return timedOut ? 'timeout' : 'failed'
   }
-  return true
+  return 'ok'
 }
 
 /** Longest a single "is this ffmpeg usable?" check may take. */
@@ -172,32 +233,50 @@ function _execAsync(
   args: string[],
   timeout: number,
   viaShell: boolean
-): Promise<{ ok: boolean; stdout: string; reason: string }> {
+): Promise<{ ok: boolean; timedOut: boolean; stdout: string; reason: string }> {
   return new Promise((resolve) => {
     // With a shell the command is joined into one string, so quote it: a path with spaces
     // (C:\Users\Some One\...) would otherwise be split at the space and never run.
     const cmd = viaShell ? `"${command}"` : command
     execFile(cmd, args, { windowsHide: true, timeout, shell: viaShell, encoding: 'utf8' }, (err, stdout) => {
-      resolve({ ok: !err, stdout: String(stdout ?? ''), reason: err?.message ?? '' })
+      // `killed` is set on a child that Node's timeout stopped.
+      const timedOut = Boolean(err) && Boolean((err as { killed?: boolean }).killed)
+      resolve({ ok: !err, timedOut, stdout: String(stdout ?? ''), reason: err?.message ?? '' })
     })
   })
 }
 
-async function _probeExecutableAsync(exePath: string): Promise<boolean> {
-  if (!existsSync(exePath)) return false
+async function _probeExecutableAsync(exePath: string): Promise<ProbeOutcome> {
+  if (!existsSync(exePath)) return 'failed'
   // Same EFTYPE workaround as the synchronous probe: route through cmd.exe on Windows.
   const result = await _execAsync(exePath, ['-version'], PROBE_TIMEOUT_MS, process.platform === 'win32')
   if (!result.ok) {
-    logWarn(`[FfmpegResolver] probe failed for "${exePath}": ${result.reason}`)
-    return false
+    logWarn(`[FfmpegResolver] probe ${result.timedOut ? 'timed out' : 'failed'} for "${exePath}": ${result.reason}`)
+    return result.timedOut ? 'timeout' : 'failed'
   }
-  return true
+  return 'ok'
 }
 
-async function _runDetectionAsync(): Promise<string> {
-  if (_bundledFfmpegPath && (await _probeExecutableAsync(_bundledFfmpegPath))) {
-    log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
-    return _bundledFfmpegPath
+/** The log line for a search that found nothing: a check that only timed out is "not confirmed", not "no ffmpeg". */
+function _logNothingFound(anyTimedOut: boolean): void {
+  if (anyTimedOut) {
+    logWarn(
+      '[FfmpegResolver] could not confirm that ffmpeg works (a check timed out, which can happen while antivirus scans it for the first time) and no other ffmpeg was found. It will be checked again.'
+    )
+  } else {
+    logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
+  }
+}
+
+async function _runDetectionAsync(): Promise<Detection> {
+  let anyTimedOut = false
+  if (_bundledFfmpegPath) {
+    const bundled = await _probeExecutableAsync(_bundledFfmpegPath)
+    if (bundled === 'ok') {
+      log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
+      return { path: _bundledFfmpegPath, found: true }
+    }
+    if (bundled === 'timeout') anyTimedOut = true
   }
 
   log(`[FfmpegResolver] bundled ffmpeg not usable, searching system PATH`)
@@ -205,21 +284,30 @@ async function _runDetectionAsync(): Promise<string> {
   const where = await _execAsync(whichCmd, ['ffmpeg'], WHERE_TIMEOUT_MS, false)
   if (where.ok) {
     const first = where.stdout.trim().split(/\r?\n/)[0]?.trim()
-    if (first && (await _probeExecutableAsync(first))) {
-      log(`[FfmpegResolver] using system ffmpeg: ${first}`)
-      return first
+    if (first) {
+      const system = await _probeExecutableAsync(first)
+      if (system === 'ok') {
+        log(`[FfmpegResolver] using system ffmpeg: ${first}`)
+        return { path: first, found: true }
+      }
+      if (system === 'timeout') anyTimedOut = true
     }
   }
 
-  logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
-  return _fallbackFfmpegPath
+  _logNothingFound(anyTimedOut)
+  return { path: _fallbackFfmpegPath, found: false }
 }
 
 /** Synchronous detection — only used when the bundled file does not exist (see getFfmpegPath). */
-function _runDetection(): string {
-  if (_bundledFfmpegPath && _probeExecutable(_bundledFfmpegPath)) {
-    log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
-    return _bundledFfmpegPath
+function _runDetection(): Detection {
+  let anyTimedOut = false
+  if (_bundledFfmpegPath) {
+    const bundled = _probeExecutable(_bundledFfmpegPath)
+    if (bundled === 'ok') {
+      log(`[FfmpegResolver] using bundled ffmpeg: ${_bundledFfmpegPath}`)
+      return { path: _bundledFfmpegPath, found: true }
+    }
+    if (bundled === 'timeout') anyTimedOut = true
   }
 
   log(`[FfmpegResolver] bundled ffmpeg not usable, searching system PATH`)
@@ -233,12 +321,16 @@ function _runDetection(): string {
   })
   if (!where.error && typeof where.stdout === 'string') {
     const first = where.stdout.trim().split(/\r?\n/)[0]?.trim()
-    if (first && _probeExecutable(first)) {
-      log(`[FfmpegResolver] using system ffmpeg: ${first}`)
-      return first
+    if (first) {
+      const system = _probeExecutable(first)
+      if (system === 'ok') {
+        log(`[FfmpegResolver] using system ffmpeg: ${first}`)
+        return { path: first, found: true }
+      }
+      if (system === 'timeout') anyTimedOut = true
     }
   }
 
-  logError('[FfmpegResolver] no working ffmpeg found. Audio recording will fail. Install ffmpeg and add it to PATH, or set a custom path in Settings.')
-  return _fallbackFfmpegPath
+  _logNothingFound(anyTimedOut)
+  return { path: _fallbackFfmpegPath, found: false }
 }
