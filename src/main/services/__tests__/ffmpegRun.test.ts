@@ -8,12 +8,23 @@ vi.mock('child_process', () => {
 
 import { classifyListing, DEVICE_LIST_TIMEOUT_MS, listDshowDevices } from '../ffmpegRun'
 
+/** What ffmpeg prints last when a device listing has run to its end. */
+const END = 'Error opening input: Immediate exit requested'
 const timedOut = (): Error => Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' })
 
 describe('classifyListing', () => {
-  it('a normal non-zero exit with output is a complete listing (ffmpeg always exits 1 here)', () => {
-    expect(classifyListing(Object.assign(new Error('exit 1'), { code: 1 }), '', 'devices')).toBe('complete')
-    expect(classifyListing(Object.assign(new Error('exit'), { code: 4294967295 }), 'devices', '')).toBe('complete')
+  it('a non-zero exit that printed the end-of-listing line is a complete listing', () => {
+    expect(classifyListing(Object.assign(new Error('exit 1'), { code: 1 }), '', `devices\n${END}`)).toBe('complete')
+    expect(classifyListing(Object.assign(new Error('exit'), { code: 4294967295 }), `devices\n${END}`, '')).toBe('complete')
+  })
+
+  it('a non-zero exit that never printed the end line is a crash part-way through the list: incomplete', () => {
+    expect(classifyListing(Object.assign(new Error('crashed'), { code: 3221225477 }), '', 'part of the list')).toBe('incomplete')
+    expect(classifyListing(Object.assign(new Error('exit 1'), { code: 1 }), '', 'part of the list')).toBe('incomplete')
+  })
+
+  it('an exit code 0 is complete even if a build does not print the end line (the bundled ffmpeg exits 0)', () => {
+    expect(classifyListing(null, '', 'devices')).toBe('complete')
   })
 
   it('a clean exit with output is complete', () => {
@@ -48,9 +59,9 @@ describe('listDshowDevices', () => {
 
   it('reports a finished run as complete and keeps both streams', async () => {
     execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: Cb) =>
-      cb(Object.assign(new Error('exit 1'), { code: 1 }), 'out', 'err')
+      cb(Object.assign(new Error('exit 1'), { code: 1 }), 'out', `err ${END}`)
     )
-    await expect(listDshowDevices('x')).resolves.toEqual({ output: 'out\nerr', status: 'complete' })
+    await expect(listDshowDevices('x')).resolves.toEqual({ output: `out\nerr ${END}`, status: 'complete' })
   })
 
   it('never rejects: a binary that cannot start is "failed"', async () => {

@@ -604,9 +604,10 @@ function registerIpcHandlers(): void {
     // The app is about to quit for an update; a recording started now would be cut off.
     if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     // Look up the device "Automatic" records from before starting. probe() shares the probe that is
-    // running and answers at once once a device is known. A named device doesn't use it, so a start
-    // with one never waits for a lookup it doesn't need.
-    if (loadSettings().deviceId === AUTO_DEVICE_ID) await AudioRecorder.probe()
+    // running. Pressing record looks again even when a device is known (a listing is short), so a
+    // cable that was unplugged since is noticed here instead of failing every song. A named device
+    // doesn't use the lookup, so a start with one never waits for it.
+    if (loadSettings().deviceId === AUTO_DEVICE_ID) await AudioRecorder.probe({ refresh: true })
     // An update may have started to install while the probe was pending.
     if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     const settings = loadSettings()

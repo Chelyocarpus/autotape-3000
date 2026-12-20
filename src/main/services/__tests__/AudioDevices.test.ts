@@ -80,9 +80,16 @@ describe('a cut-off device list is not shown as the whole list (#60)', () => {
 
   it('still treats the normal non-zero exit of a finished listing as complete', async () => {
     execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
-      cb(Object.assign(new Error('Immediate exit requested'), { code: 1 }), '', MIC)
+      cb(Object.assign(new Error('Immediate exit requested'), { code: 1 }), '', `${MIC}\nError opening input: Immediate exit requested`)
     })
     expect((await listAudioDevices())[0].name).toBe('Automatic: Microphone (Realtek) (no virtual cable found)')
+  })
+
+  it('treats an ffmpeg that crashed after printing a microphone as incomplete', async () => {
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(Object.assign(new Error('crashed'), { code: 3221225477 }), '', MIC)
+    })
+    expect((await listAudioDevices())[0].name).toBe('Automatic: Microphone (Realtek) (no virtual cable found, list may be incomplete)')
   })
 })
 

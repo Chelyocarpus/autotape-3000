@@ -99,19 +99,28 @@ export class AudioRecorder extends EventEmitter {
    * never blocks the event loop. Safe to await concurrently: callers share the probe that is running.
    * Resolves once the probe has ended, whatever it found: read the outcome with autoDeviceProblem().
    *
+   * `refresh: true` is for a user action (pressing record): it looks again even when a device is
+   * already known, so a device that was unplugged since is noticed. It ignores the wait after a
+   * failure and shares a lookup that is already running. The known device is replaced only by a
+   * finished listing: a listing that could not finish leaves it in place (see _doProbe).
+   *
    * Robustness / pitfalls guarded against:
    * - A failure remembered as the answer: only a listing that ran to the end and found a device is
    *   kept. A timeout, a failed run, a cut-off list or an empty list is "unknown" or "none" and is
    *   kept separately (_autoProblem) for PROBE_RETRY_AFTER_MS, then the next call tries again.
    * - Retry storms: at most one ffmpeg run per PROBE_RETRY_AFTER_MS while it keeps failing, unless a
-   *   user action (forgetProbeProblem, resetProbe) ends the wait early, and never two at once (the in-flight probe is shared). A clock that moved backwards gives a negative
-   *   wait, which counts as over, so a wrong clock can't block the probe for hours.
+   *   user action (forgetProbeProblem, resetProbe, refresh) ends the wait early, and never two at
+   *   once (the in-flight probe is shared). A clock that moved backwards gives a negative wait,
+   *   which counts as over, so a wrong clock can't block the probe for hours.
+   * - A device that is gone: a stored device is dropped only by a finished listing that holds no audio
+   *   device, never by a timeout or a failed run (unknown is not "gone").
    */
-  static probe(): Promise<void> {
-    if (AudioRecorder._autoDshowInput !== undefined) return Promise.resolve()
+  static probe(options?: { refresh?: boolean }): Promise<void> {
+    const refresh = options?.refresh === true
+    if (!refresh && AudioRecorder._autoDshowInput !== undefined) return Promise.resolve()
     if (AudioRecorder._probePromise) return AudioRecorder._probePromise
     const problem = AudioRecorder._autoProblem
-    if (problem) {
+    if (problem && !refresh) {
       const waited = Date.now() - problem.at
       if (waited >= 0 && waited < PROBE_RETRY_AFTER_MS) return Promise.resolve()
     }
@@ -147,11 +156,17 @@ export class AudioRecorder extends EventEmitter {
   /**
    * Why "Automatic" can't record right now, as a sentence for the user, or null when it can. Reads the
    * state only: call after `await AudioRecorder.probe()`.
+   *
+   * A lookup that is still running is said to be running: its outcome is not known yet, so it must not
+   * be blamed on ffmpeg or its path.
    */
   static autoDeviceProblem(): string | null {
     if (AudioRecorder._autoDshowInput !== undefined) return null
     if (AudioRecorder._autoProblem?.kind === 'none') {
       return 'No audio capture device was found. Plug in or enable one (a virtual audio cable or Stereo Mix), or choose a device in Settings.'
+    }
+    if (AudioRecorder._probePromise) {
+      return 'Autotape is still looking for the audio device. Try again in a moment.'
     }
     return 'Autotape could not read the list of audio devices from ffmpeg. Try again in a moment, check the ffmpeg path in Settings, or choose a device there.'
   }
@@ -175,14 +190,19 @@ export class AudioRecorder extends EventEmitter {
       const listing = await listDshowDevices(binary)
       if (!isCurrent()) return
       if (listing.status !== 'complete') {
-        AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
-        logWarn(`[AudioRecorder] device listing was ${listing.status}; "Automatic" has no device for now`)
+        logWarn(`[AudioRecorder] device listing was ${listing.status}`)
+        // A device found earlier stays: a listing that could not finish says nothing about it.
+        if (AudioRecorder._autoDshowInput === undefined) {
+          AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
+        }
         return
       }
       // Same parsing and same pick as the device list shown in the UI, so the "Automatic" entry
       // and what actually records can't disagree.
       const auto = pickAutoDevice(parseDshowAudioNames(listing.output).map((name) => ({ name })))
       if (!auto) {
+        // A finished listing with no audio device: a device found earlier is gone.
+        AudioRecorder._autoDshowInput = undefined
         AudioRecorder._autoProblem = { kind: 'none', at: Date.now() }
         log('[AudioRecorder] no audio capture device found')
         return
@@ -192,7 +212,9 @@ export class AudioRecorder extends EventEmitter {
       log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput}`)
     } catch (err) {
       logWarn('[AudioRecorder] probe failed', err)
-      if (isCurrent()) AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
+      if (isCurrent() && AudioRecorder._autoDshowInput === undefined) {
+        AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
+      }
     }
   }
 
