@@ -256,7 +256,34 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     return () => { mounted = false }
   }, [entry.filePath])
 
+  // Stops the playing source and the playhead. Declared before the decode effect, which stops
+  // playback when its context is closed.
+  const stopPlayback = useCallback(() => {
+    if (sourceRef.current) {
+      try { sourceRef.current.stop() } catch { /* already stopped */ }
+      sourceRef.current = null
+    }
+    cancelAnimationFrame(animFrameRef.current)
+    setIsPlaying(false)
+    setPlayheadSec(0)
+  }, [])
+
   // ─── Decode audio ─────────────────────────────────────────────────────
+  /**
+   * Robustness / pitfalls guarded against:
+   * - Closing the dialog before the file has been read: the read finishes after the cleanup has run,
+   *   so a context created then would never be closed (and keeps an audio thread alive). The run
+   *   checks `aborted` once the read is back, before it creates a context or decodes anything.
+   * - A context outliving the run that made it: each run owns the context it creates and its cleanup
+   *   closes it. The shared ref is only a pointer for playback, so a later run replacing it (the file
+   *   changed while the dialog stayed open) no longer hides the first context from the close.
+   * - A decode that fails: the context is closed at once, since nothing can be played from it.
+   * - A close that rejects (already closed): swallowed, and only attempted once per context.
+   * - Playback on a context that is gone: the ref is cleared when its context is closed, so
+   *   startPlayback() finds nothing to play on instead of a closed context, and a song still playing
+   *   when the file changes is stopped first, so the window doesn't keep showing "playing".
+   * - A decode that resolves to nothing: shown as a load error, not an endless "decoding".
+   */
   useEffect(() => {
     if (!entry.filePath) {
       setLoadError('No file path available.')
@@ -265,17 +292,31 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     }
 
     const abortCtrl = new AbortController()
+    let ownCtx: AudioContext | null = null
+    const closeOwnCtx = (): void => {
+      const ctx = ownCtx
+      if (!ctx) return
+      ownCtx = null
+      if (audioCtxRef.current === ctx) audioCtxRef.current = null
+      ctx.close().catch(() => {})
+    }
     setIsLoading(true)
     setLoadError(null)
 
     window.electronAPI.readAudioFile(entry.filePath)
       .then((bytes) => {
+        // The dialog was closed (or the file changed) while the file was being read.
+        if (abortCtrl.signal.aborted) return null
         const ctx = new AudioContext()
+        ownCtx = ctx
         audioCtxRef.current = ctx
         return ctx.decodeAudioData(bytes.buffer as ArrayBuffer)
       })
       .then((decoded) => {
         if (abortCtrl.signal.aborted) return
+        // Only an aborted run returns null above, so this is a decode that gave nothing back: say so
+        // instead of leaving the dialog on "decoding" for good.
+        if (!decoded) throw new Error('Failed to load audio.')
         const dur = decoded.duration
         channelDataRef.current = decoded.getChannelData(0)
         setAudioBuffer(decoded)
@@ -285,6 +326,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
         setIsLoading(false)
       })
       .catch((err: unknown) => {
+        closeOwnCtx()
         if (abortCtrl.signal.aborted) return
         setLoadError((err instanceof Error ? err.message : String(err)) || 'Failed to load audio.')
         setIsLoading(false)
@@ -292,9 +334,12 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
 
     return () => {
       abortCtrl.abort()
-      cancelAnimationFrame(animFrameRef.current)
+      // A song still playing on the context about to be closed would leave "playing" on screen with
+      // no sound and a frozen playhead.
+      stopPlayback()
+      closeOwnCtx()
     }
-  }, [entry.filePath])
+  }, [entry.filePath, stopPlayback])
 
   // ─── Derived view window ──────────────────────────────────────────────
   const viewSize = 1 / zoom
@@ -420,16 +465,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
   }, [isLoading, loadError, recomputePeaks])
 
   // ─── Playback ─────────────────────────────────────────────────────────
-  const stopPlayback = useCallback(() => {
-    if (sourceRef.current) {
-      try { sourceRef.current.stop() } catch { /* already stopped */ }
-      sourceRef.current = null
-    }
-    cancelAnimationFrame(animFrameRef.current)
-    setIsPlaying(false)
-    setPlayheadSec(0)
-  }, [])
-
   const startPlayback = useCallback(() => {
     const ctx = audioCtxRef.current
     const buf = audioBuffer
@@ -458,11 +493,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     }
     animFrameRef.current = requestAnimationFrame(tick)
   }, [audioBuffer, stopPlayback])
-
-  useEffect(() => () => {
-    stopPlayback()
-    audioCtxRef.current?.close().catch(() => {})
-  }, [stopPlayback])
 
   // ─── Zoom helpers ─────────────────────────────────────────────────────
   const applyZoom = useCallback((nextZoom: number, pivotAudioFrac: number) => {

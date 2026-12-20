@@ -7,10 +7,26 @@ import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
 import { log, logWarn } from './log'
 import { runFfmpegAsync } from './ffmpegRun'
 import { parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
+import { createLineSplitter } from './stderrLines'
+
+/** How the capture process ended. */
+export interface RecorderExit {
+  code: number | null
+  signal: NodeJS.Signals | null
+  /** True when this app force-killed the process (fast stop, a stop that timed out, quit), so its exit code says nothing. */
+  killed: boolean
+  /** The process ended on its own with a non-zero code or a signal: the file may be cut short or damaged. */
+  abnormal: boolean
+}
+
+/** Longest a fast stop waits for ffmpeg to be gone after killing it before it reports the file anyway. */
+const FAST_STOP_WAIT_MS = 120
+/** Longest a graceful stop waits for ffmpeg to finish the file after `q` before it kills it. */
+const GRACEFUL_STOP_WAIT_MS = 500
 
 export declare interface AudioRecorder {
   on(event: 'started', listener: () => void): this
-  on(event: 'stopped', listener: (filePath: string) => void): this
+  on(event: 'stopped', listener: (filePath: string, exit: RecorderExit) => void): this
   on(event: 'error', listener: (err: Error) => void): this
   on(event: 'silence-warning', listener: () => void): this
   on(event: 'audio-detected', listener: () => void): this
@@ -26,6 +42,17 @@ export class AudioRecorder extends EventEmitter {
   // Every currently-spawned capture process (main + pre-warmed recorder), tracked so
   // the app can force-kill them on quit instead of leaving dshow capture running.
   private static _liveProcesses = new Set<ChildProcess>()
+  // Processes this app killed on purpose, so their exit is not mistaken for a crash.
+  private static _forceKilled = new WeakSet<ChildProcess>()
+
+  /**
+   * Force-kill a capture process. It counts as "killed by us" only when the signal was delivered
+   * (kill() returns false when it failed, or when the process had already exited): a failed kill
+   * must not hide a process that died on its own.
+   */
+  private static _forceKill(proc: ChildProcess): void {
+    if (proc.kill('SIGKILL')) AudioRecorder._forceKilled.add(proc)
+  }
 
   /**
    * Force-kill every tracked capture process. Call from app quit handlers.
@@ -45,7 +72,7 @@ export class AudioRecorder extends EventEmitter {
    */
   static killAll(): void {
     for (const proc of AudioRecorder._liveProcesses) {
-      proc.kill('SIGKILL')
+      AudioRecorder._forceKill(proc)
     }
     AudioRecorder._liveProcesses.clear()
   }
@@ -105,14 +132,47 @@ export class AudioRecorder extends EventEmitter {
   private _proc: ChildProcess | null = null
   private _tmpPath: string | null = null
   private _running = false
+  private _lastExit: RecorderExit | null = null
 
   get isRunning(): boolean {
     return this._running
   }
 
   /**
+   * How the most recent capture process ended; null until one has ended. Set before 'stopped' is
+   * emitted, so a caller that has just awaited stop() can read it. `abnormal` means ffmpeg ended on
+   * its own with a non-zero code or a signal, so the file it left may be cut short.
+   */
+  get lastExit(): RecorderExit | null {
+    return this._lastExit
+  }
+
+  /**
    * Start recording from the given DirectShow device.
    * Returns the temp WAV file path where audio is being written.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A late event from an earlier process: this object is reused, and a process that stop() gave up
+   *   on can still exit after the next recording has started. Every handler below is tied to the
+   *   process it was registered for and ignores events once that process is no longer `_proc`, so a
+   *   late `close`, `error` or silence line can't clear the new run's state, end it, or be reported as
+   *   its own.
+   * - A throwing listener: the state (`_running`, `_proc`, `_tmpPath`) is cleared before 'stopped' is
+   *   emitted, so a listener that throws still leaves the recorder idle and usable.
+   * - A spawn that throws on the spot: nothing on this object changes until spawn() has returned a
+   *   process, so the recorder stays idle and the next start() works. The error is rethrown.
+   * - Silent partial files: the exit code and signal are kept in `lastExit`, with `killed` telling
+   *   our own kills from ffmpeg dying by itself, so a stop that ends abnormally can be shown.
+   * - An 'error' about a process that is still alive (a failed kill, say): the run is not ended and the
+   *   process stays in the live set, so TrackSplitter's "ignore an error while ffmpeg is alive" check
+   *   holds, the temp file is deleted when the process really exits, and quit can still kill it. Only a
+   *   process that never started or has exited ends the run on 'error'.
+   * - A silence line after a stop gave up on the process (`_running` already false): ignored, so no
+   *   warning appears for a recording that has ended.
+   * - A write to ffmpeg's stdin after it has exited (EPIPE) would be an unhandled 'error' event on the
+   *   stream and crash the app: the stream's errors are swallowed, since the exit is reported by 'close'.
+   * - The stderr buffer growing for the whole song: lines are split on `\r` and `\n` and only one
+   *   bounded partial line is kept (see createLineSplitter). `-nostats` also stops the progress lines.
    */
   start(deviceId: string): string {
     if (this._running) {
@@ -120,45 +180,57 @@ export class AudioRecorder extends EventEmitter {
     }
 
     const tmp = join(tmpdir(), `autotape_${randomUUID()}.wav`)
-    this._tmpPath = tmp
-
     const binary = getFfmpegPath()
     const args = this._buildCaptureArgs(deviceId, tmp)
 
-    this._proc = spawn(binary, args, { windowsHide: true })
-    AudioRecorder._liveProcesses.add(this._proc)
+    // Throws before any state is touched when the process can't be created.
+    const proc = spawn(binary, args, { windowsHide: true })
+    this._proc = proc
+    this._tmpPath = tmp
+    this._lastExit = null
     this._running = true
+    AudioRecorder._liveProcesses.add(proc)
 
-    let stderrBuf = ''
-    this._proc.stderr?.on('data', (chunk: Buffer) => {
-      stderrBuf += chunk.toString()
-      // Process complete lines to detect silence events from the silencedetect filter
-      let nl: number
-      while ((nl = stderrBuf.indexOf('\n')) !== -1) {
-        const line = stderrBuf.slice(0, nl)
-        stderrBuf = stderrBuf.slice(nl + 1)
-        if (line.includes('silence_start')) {
-          this.emit('silence-warning')
-        } else if (line.includes('silence_end')) {
-          this.emit('audio-detected')
-        }
+    proc.stdin?.on('error', () => {})
+
+    // Lines from the silencedetect filter. A process that is no longer the current one is ignored,
+    // so a late silence line can't raise a warning against the next recording.
+    const onLine = createLineSplitter((line) => {
+      // Not the current process, or a stop already gave up on it (`_running` is false while it is
+      // still closing): nothing is being recorded, so a silence line says nothing about the song.
+      if (this._proc !== proc || !this._running) return
+      if (line.includes('silence_start')) {
+        this.emit('silence-warning')
+      } else if (line.includes('silence_end')) {
+        this.emit('audio-detected')
       }
     })
+    proc.stderr?.on('data', (chunk: Buffer) => onLine(chunk.toString()))
 
-    this._proc.on('error', (err) => {
-      if (this._proc) AudioRecorder._liveProcesses.delete(this._proc)
-      this._running = false
+    proc.on('error', (err) => {
+      // 'error' also reports a kill() or a stdin write that failed on a process that is still
+      // running. Only a process that is gone (it never started, or has exited) leaves the live set
+      // and ends the run; one that is still alive stays tracked, so quit can still kill it, and the
+      // 'close' that follows when it really exits does the clean-up.
+      const gone = proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null
+      if (gone) AudioRecorder._liveProcesses.delete(proc)
+      if (this._proc !== proc) return
+      if (gone) this._running = false
       this.emit('error', err)
     })
 
-    this._proc.on('close', (_code) => {
-      if (this._proc) AudioRecorder._liveProcesses.delete(this._proc)
+    proc.on('close', (code, signal) => {
+      AudioRecorder._liveProcesses.delete(proc)
+      // A superseded process: whoever stopped it already got its path from stop(), and the state
+      // below now belongs to a newer run.
+      if (this._proc !== proc) return
+      const killed = AudioRecorder._forceKilled.has(proc)
+      const exit: RecorderExit = { code, signal, killed, abnormal: !killed && code !== 0 }
       this._running = false
-      if (this._tmpPath) {
-        this.emit('stopped', this._tmpPath)
-      }
-      this._tmpPath = null
       this._proc = null
+      this._tmpPath = null
+      this._lastExit = exit
+      this.emit('stopped', tmp, exit)
     })
 
     this.emit('started')
@@ -177,6 +249,8 @@ export class AudioRecorder extends EventEmitter {
 
     return [
       '-y',
+      // No periodic "size=… time=…" progress line: it ends in a bare \r and is never read.
+      '-nostats',
       '-f', 'dshow',
       // Reduce DirectShow capture buffer from default ~500ms to 50ms for snappier endings
       '-audio_buffer_size', '50',
@@ -197,11 +271,36 @@ export class AudioRecorder extends EventEmitter {
   }
 
   /**
-   * Stop the recording gracefully. Resolves with the WAV file path.
+   * Stop the recording. Resolves with the WAV file path.
+   *
+   * Graceful (default): `q` is written to ffmpeg's stdin so it can flush and finish the file; if it is
+   * still running after 500 ms it is killed. Fast (`{ fast: true }`, used at a song change): the process
+   * is killed at once. Node has no real signals on Windows: `kill()` with any signal, `SIGINT` included,
+   * ends the process abruptly, so there is no gentle first step to try. The WAV header is then not
+   * finalised, which ffmpeg's later steps (trim, encode) read fine: they take the length from the file.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A stop that never settles: a single timer per call settles the promise even when the state was
+   *   already cleared (a listener threw, or the process closed meanwhile), so a caller is never left
+   *   waiting on a recorder that has nothing left to report.
+   * - Killing a newer run: the timer holds this call's process and only kills it while it is still the
+   *   current one; a new start() on this object in between is never touched.
+   * - Settling twice: one `settled` flag, set with the listener removal, makes the 'stopped', 'error' and
+   *   timer paths settle once, and the timer is cleared as soon as one of them wins.
+   * - Not waiting forever on a kill: after a fast kill the promise settles on 'stopped', or after 120 ms
+   *   if that has not arrived, with `isRunning` already false. The file may still be closing then, so
+   *   a caller that deletes it should retry for a moment (a real device let go of the file about 20 ms
+   *   after the kill). It should not wait for 'stopped': if start() runs on this object before the old
+   *   process has closed, that close is ignored and no 'stopped' follows for this file.
+   * - Telling our kill from a crash: the process is recorded as force-killed before the signal is sent,
+   *   so `lastExit.abnormal` is false for our own kills and true only when ffmpeg died by itself.
+   * - A broken stdin (the process already gone): the write is guarded, and the process is killed if it
+   *   can't be asked to quit.
    */
   stop(options?: { fast?: boolean }): Promise<string> {
     return new Promise((resolve, reject) => {
-      if (!this._running || !this._proc) {
+      const proc = this._proc
+      if (!this._running || !proc) {
         reject(new Error('Recorder not running'))
         return
       }
@@ -209,62 +308,57 @@ export class AudioRecorder extends EventEmitter {
       const filePath = this._tmpPath!
       const fast = options?.fast === true
 
-      // Use named handlers so each can remove the other, preventing listener leaks
-      // when the promise is settled via the SIGKILL timeout rather than the events.
-      const onStopped = (path: string): void => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      // Named handlers so each can remove the other, preventing listener leaks.
+      const finish = (): boolean => {
+        if (settled) return false
+        settled = true
+        clearTimeout(timer)
+        this.removeListener('stopped', onStopped)
         this.removeListener('error', onError)
-        resolve(path)
+        return true
+      }
+      const onStopped = (path: string): void => {
+        if (finish()) resolve(path)
       }
       const onError = (err: Error): void => {
-        this.removeListener('stopped', onStopped)
-        reject(err)
+        if (finish()) reject(err)
       }
       this.once('stopped', onStopped)
       this.once('error', onError)
 
-      const settle = (path: string): void => {
-        this.removeListener('stopped', onStopped)
-        this.removeListener('error', onError)
-        resolve(path)
+      const onTimeout = (): void => {
+        if (settled) return
+        // Only the process this call was made for, and only while it is still the current one.
+        if (this._proc === proc) {
+          AudioRecorder._forceKill(proc)
+          // False before resolve() returns; the 'close' event still clears _proc and _tmpPath.
+          this._running = false
+        }
+        if (finish()) resolve(filePath)
       }
 
-      // On fast stop (track change), escalate quickly so capture stops almost instantly.
       if (fast) {
-        // For split-on-change we prioritize cutting capture latency over graceful tail handling.
-        // Capture the exact process instance — by the time the timer fires a new recording
-        // may have already started on a different _proc, and we must NOT kill that one.
-        const procToKill = this._proc
-        this._proc.kill('SIGINT')
-
-        setTimeout(() => {
-          if (this._running && this._proc === procToKill) {
-            this._proc.kill('SIGKILL')
-            // Mark as stopped immediately so isRunning is false before resolve() returns.
-            // The close event will still fire and clean up _proc/_tmpPath.
-            this._running = false
-            settle(filePath)
-          }
-        }, 120)
+        // A track change prefers cutting capture at once over a clean file end.
+        AudioRecorder._forceKill(proc)
+        timer = setTimeout(onTimeout, FAST_STOP_WAIT_MS)
         return
       }
 
-      // Send 'q' to ffmpeg stdin to stop gracefully and finalize the file
-      if (this._proc.stdin) {
-        this._proc.stdin.write('q')
-        this._proc.stdin.end()
-      } else {
-        this._proc.kill('SIGINT')
-      }
-
-      // Graceful path for normal stop/pause.
-      const procToKillGraceful = this._proc
-      setTimeout(() => {
-        if (this._running && this._proc === procToKillGraceful) {
-          this._proc.kill('SIGKILL')
-          this._running = false
-          settle(filePath)
+      // Ask ffmpeg to quit so it finishes the file.
+      let asked = false
+      try {
+        if (proc.stdin) {
+          proc.stdin.write('q')
+          proc.stdin.end()
+          asked = true
         }
-      }, 500)
+      } catch {
+        // fall through to the kill below
+      }
+      if (!asked) AudioRecorder._forceKill(proc)
+      timer = setTimeout(onTimeout, GRACEFUL_STOP_WAIT_MS)
     })
   }
 
