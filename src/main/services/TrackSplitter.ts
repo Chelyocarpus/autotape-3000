@@ -7,6 +7,7 @@ import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording } from './AudioEncoder'
+import { removeTempWav } from './TempFileRemoval'
 import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
@@ -102,6 +103,22 @@ export class TrackSplitter extends EventEmitter {
   private static readonly DEFAULT_MIN_SAVE_SECONDS = 0
   /** Extra seconds to keep at the start of a warm-promoted recording as a safety buffer. */
   private static readonly WARM_PAD_SEC = 0.1
+  /**
+   * How long nothing may be playing before the warm recorder is stopped and its file deleted. A pause
+   * shorter than this (or a player that reports "paused" for a moment while it jumps) changes nothing,
+   * so a song change right after still finds a warm recorder.
+   */
+  static readonly WARM_IDLE_GRACE_MS = 30_000
+  /**
+   * A warm recorder older than this is replaced by a fresh one, but only while no song is being
+   * recorded (see _onWarmAgeTimer). While one is recorded the warm file is as old as the song, which
+   * is the same as before.
+   */
+  static readonly WARM_MAX_AGE_MS = 5 * 60_000
+  /** The old warm recorder stays the one promoted until its replacement has been capturing this long. */
+  static readonly WARM_OVERLAP_MS = 2_000
+  /** When a rotation was not possible (a song is being recorded, or the new one did not start), ask again after this. */
+  static readonly WARM_ROTATE_RECHECK_MS = 60_000
   /** Recording pressed further than this into a song counts as "mid-song"; under it nothing is asked. */
   static readonly MID_SONG_THRESHOLD_MS = 5_000
   /** How long a restart gets to show the player back near the start before it is given up on. */
@@ -142,6 +159,17 @@ export class TrackSplitter extends EventEmitter {
   // on a track change, eliminating the process spawn delay.
   private _warmRecorder: AudioRecorder | null = null
   private _warmStartedAt = 0
+  // The temp file each warm recorder writes, so a discarded one can be deleted. Weak: a recorder that
+  // was promoted to record a song (and so is never discarded) takes its entry with it.
+  private _warmFiles = new WeakMap<AudioRecorder, string>()
+  // The replacement being started while the old warm recorder is still the one a song change promotes.
+  private _warmNext: { rec: AudioRecorder; startedAt: number } | null = null
+  private _warmSwapTimer: ReturnType<typeof setTimeout> | null = null
+  private _warmAgeTimer: ReturnType<typeof setTimeout> | null = null
+  // Armed when nothing is playing; stops the warm recorder if it still isn't after WARM_IDLE_GRACE_MS.
+  private _warmIdleTimer: ReturnType<typeof setTimeout> | null = null
+  // The warm recorder was stopped because nothing played for a while; it is not restarted until music does.
+  private _warmIdle = false
   // Seconds of pre-roll captured before the track actually started (warm-promotion offset).
   private _trimSec = 0
   private _powerSaveBlockerId: number | null = null
@@ -221,8 +249,11 @@ export class TrackSplitter extends EventEmitter {
     this._gsmtc.on('playStateChanged', this._onPlayStateChanged)
     this._gsmtc.on('artworkUpdated', this._onArtworkUpdated)
 
-    // Pre-warm a recorder so it's ready to promote on the next track change.
+    // Pre-warm a recorder so it's ready to promote on the next track change. With nothing playing yet
+    // it is only kept for the idle grace period (the music usually starts within it).
+    this._warmIdle = false
     this._startWarmRecorder()
+    if (!this._isPlayingSelectedSource()) this._armWarmIdleTimer()
   }
 
   /**
@@ -904,6 +935,8 @@ export class TrackSplitter extends EventEmitter {
     const sourceMatches = this._matchesSelectedSource(t)
     if (!sourceMatches || !isPlaying) {
       if (!sourceMatches) log('[Splitter] playStateChanged: source does not match filter — stopping')
+      // Nothing to record from: the warm recorder goes after the grace period, not at once.
+      this._armWarmIdleTimer()
       await this._stopRecording()
       // The music stopped (for example the last song of a queue ended) while "stop after this
       // song" was waiting: the song is saved by the stop above, so there is nothing left to wait for.
@@ -1140,6 +1173,11 @@ export class TrackSplitter extends EventEmitter {
       this._recordingStartedAt = Date.now()
       capturedFromAt = this._recordingStartedAt
       this._recorder.start(this._settings.deviceId)
+      // This song had no warm recorder to promote (it was stopped while nothing played). Have one
+      // ready for the next song change. Started after the song's own recorder, and a no-op when one
+      // is already running.
+      this._abandonWarmRotation()
+      this._startWarmRecorder()
     }
     // The start that is missing: measured from the song's start when that is known, else the
     // position the song was at when capture began (a resume after a pause starts well into the song).
@@ -1251,6 +1289,10 @@ export class TrackSplitter extends EventEmitter {
     this._noteMissingStart(placeholder.positionMs)
     this._acquirePowerSaveBlocker()
     this._recorder.start(this._settings.deviceId)
+    // No warm recorder was promoted for this song: have one ready for the next song change (a no-op
+    // when one is running), started after the song's own recorder.
+    this._abandonWarmRotation()
+    this._startWarmRecorder()
   }
 
   /**
@@ -1361,31 +1403,232 @@ export class TrackSplitter extends EventEmitter {
     return old
   }
 
-  /** Start a pre-warmed ffmpeg instance that captures audio right now, ready to promote. */
+  /**
+   * Start a pre-warmed ffmpeg instance that captures audio right now, ready to promote. When a
+   * replacement was already started by a rotation (_warmNext), that one becomes the warm recorder
+   * instead of a third process being started.
+   */
   private _startWarmRecorder(): void {
     if (!this._settings || this._warmRecorder) return
-    const warm = new AudioRecorder()
-    // On error or unexpected stop, clear and restart so the next track change promotes a warm recorder.
-    warm.on('error', () => {
-      if (this._warmRecorder === warm) {
-        this._warmRecorder = null
-        this._scheduleWarmRestart()
-      }
-    })
-    warm.on('stopped', () => {
-      if (this._warmRecorder === warm) {
-        this._warmRecorder = null
-        this._scheduleWarmRestart()
-      }
-    })
-    try {
-      warm.start(this._settings.deviceId)
-      this._warmRecorder = warm
-      this._warmStartedAt = Date.now()
-      log('[Splitter] warm recorder started')
-    } catch {
-      // Warm recorder failed to start — next track change will fall back to cold start.
+    this._clearWarmIdleTimer()
+    this._warmIdle = false
+    const next = this._warmNext
+    if (next) {
+      this._warmNext = null
+      this._clearWarmSwapTimer()
+      this._warmRecorder = next.rec
+      this._warmStartedAt = next.startedAt
+      this._armWarmAgeTimer(TrackSplitter.WARM_MAX_AGE_MS)
+      log('[Splitter] warm recorder: the replacement became the warm recorder')
+      return
     }
+    const spawned = this._spawnWarm()
+    if (!spawned) return // Warm recorder failed to start — next track change will fall back to cold start.
+    this._warmRecorder = spawned.rec
+    this._warmStartedAt = spawned.startedAt
+    this._armWarmAgeTimer(TrackSplitter.WARM_MAX_AGE_MS)
+    log('[Splitter] warm recorder started')
+  }
+
+  /**
+   * Start a warm ffmpeg and wire its death. Does not make it the warm recorder: the caller decides
+   * whether it takes the slot or waits as the replacement.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A warm recorder that dies on its own (error or unexpected stop): whichever role it had is
+   *   cleared, it is stopped like any discarded one (which also deletes its file), and the slot is
+   *   restarted after a backoff. One that is no longer in a role (promoted to record a song, or
+   *   already discarded) is left alone: its 'stopped' is the song's own business.
+   * - A start that throws: nothing was spawned and no file exists, so the caller gets null and falls
+   *   back to a cold start at the next song change, as before.
+   * - A file nobody knows about: the temp path `start()` returns is remembered the moment it exists, so
+   *   every later discard can delete it.
+   */
+  private _spawnWarm(): { rec: AudioRecorder; startedAt: number } | null {
+    if (!this._settings) return null
+    const rec = new AudioRecorder()
+    const onDied = (): void => {
+      if (this._warmRecorder === rec) {
+        this._warmRecorder = null
+        this._clearWarmAgeTimer()
+        this._stopWarmRecorder(rec)
+        this._scheduleWarmRestart()
+      } else if (this._warmNext?.rec === rec) {
+        this._warmNext = null
+        this._clearWarmSwapTimer()
+        this._stopWarmRecorder(rec)
+        this._armWarmAgeTimer(TrackSplitter.WARM_ROTATE_RECHECK_MS)
+      }
+    }
+    rec.on('error', onDied)
+    rec.on('stopped', onDied)
+    try {
+      const path = rec.start(this._settings.deviceId)
+      if (typeof path === 'string') this._warmFiles.set(rec, path)
+      return { rec, startedAt: Date.now() }
+    } catch {
+      return null
+    }
+  }
+
+  /** True while the player is playing a source this session records. */
+  private _isPlayingSelectedSource(): boolean {
+    const live = this._gsmtc.currentTrack
+    return !!live && live.isPlaying && this._matchesSelectedSource(live)
+  }
+
+  private _clearWarmIdleTimer(): void {
+    if (this._warmIdleTimer !== null) {
+      clearTimeout(this._warmIdleTimer)
+      this._warmIdleTimer = null
+    }
+  }
+
+  private _clearWarmAgeTimer(): void {
+    if (this._warmAgeTimer !== null) {
+      clearTimeout(this._warmAgeTimer)
+      this._warmAgeTimer = null
+    }
+  }
+
+  private _clearWarmSwapTimer(): void {
+    if (this._warmSwapTimer !== null) {
+      clearTimeout(this._warmSwapTimer)
+      this._warmSwapTimer = null
+    }
+  }
+
+  /** Start (or restart) the grace period after which an idle warm recorder is stopped. */
+  private _armWarmIdleTimer(): void {
+    this._clearWarmIdleTimer()
+    this._warmIdleTimer = setTimeout(this._onWarmIdleTimer, TrackSplitter.WARM_IDLE_GRACE_MS)
+  }
+
+  /**
+   * The idle grace period is over: stop the warm recorder if nothing is playing, so it stops writing
+   * a file nobody needs.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A pause that was only a moment (a player reports "paused" while it jumps) or a resume inside the
+   *   grace period: the live player state is read when the timer fires, so a song change that follows
+   *   still finds a warm recorder.
+   * - A song still being recorded or stopped: the recording is never touched, and the warm recorder is
+   *   not stopped under it; the check is made again after another grace period.
+   * - Stopped listening meanwhile: `_detach` has already stopped the warm recorder and cleared this
+   *   timer; a timer that still fires does nothing when `_active` is false.
+   * - Restarting behind our back: `_warmIdle` blocks the restart-after-death timer until music plays
+   *   again (_startWarmRecorder clears it).
+   */
+  private _onWarmIdleTimer = (): void => {
+    this._warmIdleTimer = null
+    if (!this._active) return
+    if (this._isPlayingSelectedSource()) return
+    if (this._recorder.isRunning || this._stopInFlight !== null) {
+      this._armWarmIdleTimer()
+      return
+    }
+    if (!this._warmRecorder && !this._warmNext) {
+      this._warmIdle = true
+      return
+    }
+    log('[Splitter] nothing is playing: stopping the warm recorder')
+    this._killWarmRecorder()
+    this._warmIdle = true
+  }
+
+  /** (Re)start the timer after which the warm recorder is considered old enough to replace. */
+  private _armWarmAgeTimer(ms: number): void {
+    this._clearWarmAgeTimer()
+    this._warmAgeTimer = setTimeout(this._onWarmAgeTimer, ms)
+  }
+
+  /**
+   * The warm recorder has been running a long time: replace it, but only when no song is being
+   * recorded. While one is, there would be three ffmpeg processes on the device at once (the song,
+   * the old warm recorder and the new one); the song's recording comes first, so the check is made
+   * again later.
+   *
+   * The `_warmNext` check below is a defence, not a path that happens today: nothing arms this timer
+   * while a replacement is under way (every place that arms it has cleared `_warmNext` first). It stays
+   * because a second rotation would leave a third ffmpeg running; a test calls this directly with a
+   * replacement set.
+   */
+  private _onWarmAgeTimer = (): void => {
+    this._warmAgeTimer = null
+    if (!this._active || !this._warmRecorder || this._warmNext) return
+    if (this._recorder.isRunning || this._stopInFlight !== null || this._phase.phase !== 'normal') {
+      this._armWarmAgeTimer(TrackSplitter.WARM_ROTATE_RECHECK_MS)
+      return
+    }
+    this._rotateWarm()
+  }
+
+  /**
+   * Start the replacement next to the old warm recorder. The old one stays the one a song change
+   * promotes until the new one has been capturing for WARM_OVERLAP_MS, so a song change at any moment
+   * finds a recorder that has been capturing for a while.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The replacement failing to start: the old one keeps running and the rotation is tried again
+   *   later; nothing is lost.
+   * - A song change during the overlap: it promotes the old recorder as always, and the replacement
+   *   becomes the next warm recorder (_startWarmRecorder adopts it) instead of a third process starting.
+   * - Two rotations at once: `_warmNext` marks one in progress, and the timer that starts them returns
+   *   while it is set.
+   */
+  private _rotateWarm(): void {
+    const spawned = this._spawnWarm()
+    if (!spawned) {
+      this._armWarmAgeTimer(TrackSplitter.WARM_ROTATE_RECHECK_MS)
+      return
+    }
+    this._warmNext = spawned
+    this._clearWarmSwapTimer()
+    this._warmSwapTimer = setTimeout(this._completeWarmRotation, TrackSplitter.WARM_OVERLAP_MS)
+    log('[Splitter] warm recorder: replacing an old one')
+  }
+
+  /**
+   * A song has just started on its own recorder while a replacement is being started next to the old
+   * warm recorder: that would be three ffmpeg processes on the device (the song, the old one and the
+   * replacement). The replacement is dropped and the old one, which has captured longer, stays the
+   * warm recorder; the rotation is tried again later.
+   *
+   * Robustness / pitfalls guarded against:
+   * - A song that starts during the overlap: two processes besides nothing else, never three. The song
+   *   itself is already running when this is called, so it is not delayed by this.
+   * - Nothing to abandon (no replacement, or the old recorder is gone): returns without doing anything,
+   *   so the replacement is not thrown away when it is the only warm recorder left.
+   */
+  private _abandonWarmRotation(): void {
+    const next = this._warmNext
+    if (!next || !this._warmRecorder) return
+    this._warmNext = null
+    this._clearWarmSwapTimer()
+    this._stopWarmRecorder(next.rec)
+    this._armWarmAgeTimer(TrackSplitter.WARM_ROTATE_RECHECK_MS)
+  }
+
+  /** End of the overlap: the replacement takes the slot and the old warm recorder is discarded. */
+  private _completeWarmRotation = (): void => {
+    this._warmSwapTimer = null
+    const next = this._warmNext
+    if (!next) return
+    const old = this._warmRecorder
+    if (old && next.rec.isRunning) {
+      this._warmNext = null
+      this._warmRecorder = next.rec
+      this._warmStartedAt = next.startedAt
+      this._stopWarmRecorder(old)
+      this._armWarmAgeTimer(TrackSplitter.WARM_MAX_AGE_MS)
+      log('[Splitter] warm recorder: replaced')
+      return
+    }
+    // The old one is gone (promoted or stopped) without a restart taking the replacement, or the
+    // replacement is not running: it is not wanted any more.
+    this._warmNext = null
+    this._stopWarmRecorder(next.rec)
+    this._armWarmAgeTimer(TrackSplitter.WARM_ROTATE_RECHECK_MS)
   }
 
   private _acquirePowerSaveBlocker(): void {
@@ -1410,16 +1653,34 @@ export class TrackSplitter extends EventEmitter {
       clearTimeout(this._warmRestartTimer)
       this._warmRestartTimer = null
     }
+    this._clearWarmIdleTimer()
+    this._clearWarmAgeTimer()
+    this._clearWarmSwapTimer()
+    const next = this._warmNext
+    this._warmNext = null
+    if (next) this._stopWarmRecorder(next.rec)
     const warm = this._warmRecorder
     if (!warm) return
     this._warmRecorder = null
-    if (warm.isRunning) this._stopWarmRecorder(warm)
+    this._stopWarmRecorder(warm)
   }
 
   /**
-   * Stop a warm recorder that is no longer wanted, without making the caller wait.
+   * Stop a warm recorder that is no longer wanted, without making the caller wait, and delete the
+   * temp WAV it wrote. Callers have already taken it out of `_warmRecorder`/`_warmNext`.
    *
    * Robustness / pitfalls guarded against:
+   * - A file left behind until the next launch: the file is deleted once the stop has settled, not
+   *   when the stop is asked for. A fast stop settles at its 120 ms limit even if ffmpeg is still
+   *   closing the file, and Windows refuses to delete a file its writer still holds (measured with a
+   *   real ffmpeg on a DirectShow device: EBUSY for about 20 ms after the kill). So the delete
+   *   retries for about a second (removeTempWav). If it still can't, it is logged and the start-up
+   *   sweep removes the file.
+   * - A song's recording losing its file: only recorders that were taken out of the warm slot reach
+   *   here, and a recorder promoted to record a song is taken out by the promotion itself, so its
+   *   file is never passed to the delete. The delete also only accepts our own temp-file names.
+   * - The recording being slowed or broken by the clean-up: nothing in here is waited on by the caller,
+   *   the delete uses timers (no blocking loop), and every error is swallowed.
    * - An app update quitting while the idle recorder's ffmpeg is still exiting: the recorder has
    *   already been dropped from `_warmRecorder`, so nothing else shows the stop. The counter that
    *   `isBusy` reads is raised before the stop and lowered in `finally`, so it is true until the stop
@@ -1432,23 +1693,36 @@ export class TrackSplitter extends EventEmitter {
    */
   private _stopWarmRecorder(warm: AudioRecorder): void {
     this._savesInFlight++
+    const path = this._warmFiles.get(warm)
+    this._warmFiles.delete(warm)
     warm
       .stop({ fast: true })
       .catch(() => {})
       .finally(() => {
         this._savesInFlight--
       })
+      // After the stop has settled, and not counted by isBusy: deleting the file is clean-up. An app
+      // update that quits inside the retry window leaves the file for the start-up sweep.
+      .then(() => (path ? removeTempWav(path) : 'gone'))
+      .then((result) => {
+        if (result === 'left') log(`[Splitter] warm recorder: could not delete ${path}; the start-up sweep will`)
+        // Not silent: a file of ours refused for its name or folder would otherwise stay with no trace.
+        else if (result === 'refused') log(`[Splitter] warm recorder: refused to delete ${path}: not one of our temp files in the temp folder`)
+      })
+      .catch(() => {})
   }
 
   /**
    * Schedule a warm-recorder restart with a 1 s backoff.
-   * Deduplicated — calling this multiple times queues only one restart.
+   * Deduplicated — calling this multiple times queues only one restart. When the timer fires the
+   * warm recorder is not restarted if it was stopped for lack of music in the meantime (`_warmIdle`):
+   * it comes back when music plays.
    */
   private _scheduleWarmRestart(): void {
     if (this._warmRestartTimer !== null || !this._active) return
     this._warmRestartTimer = setTimeout(() => {
       this._warmRestartTimer = null
-      if (this._active) this._startWarmRecorder()
+      if (this._active && !this._warmIdle) this._startWarmRecorder()
     }, 1_000)
   }
 
