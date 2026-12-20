@@ -13,8 +13,12 @@ class FakeAudioBufferSourceNode {
   buffer: unknown = null
   private listeners: Record<string, () => void> = {}
   connect(): void {}
+  /** How many times a source was told to stop, so a test can tell that a preview was stopped. */
+  static stops = 0
   start(): void {}
-  stop(): void {}
+  stop(): void {
+    FakeAudioBufferSourceNode.stops++
+  }
   addEventListener(event: string, cb: () => void): void {
     this.listeners[event] = cb
   }
@@ -43,9 +47,11 @@ class FakeAudioContext {
   createBufferSource(): FakeAudioBufferSourceNode {
     return new FakeAudioBufferSourceNode()
   }
+  /** When true, close() rejects, as a real context does when it is already closed. */
+  static closeFails = false
   close(): Promise<void> {
     this.closed = true
-    return Promise.resolve()
+    return FakeAudioContext.closeFails ? Promise.reject(new Error('Cannot close a closed AudioContext')) : Promise.resolve()
   }
 }
 
@@ -75,6 +81,8 @@ describe('SongTrimModal', () => {
   beforeEach(() => {
     FakeAudioContext.instances = []
     FakeAudioContext.decodeImpl = null
+    FakeAudioContext.closeFails = false
+    FakeAudioBufferSourceNode.stops = 0
     vi.stubGlobal('AudioContext', FakeAudioContext)
     window.electronAPI.readAudioFile = vi.fn(() => Promise.resolve(new Uint8Array(8)))
   })
@@ -162,6 +170,65 @@ describe('SongTrimModal', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled())
 
     expect(screen.queryByRole('button', { name: /^stop$/i })).not.toBeInTheDocument()
+  })
+
+  it('stops a playing preview when the dialog is closed', async () => {
+    const { unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
+    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+    FakeAudioBufferSourceNode.stops = 0
+
+    unmount()
+
+    expect(FakeAudioBufferSourceNode.stops).toBeGreaterThan(0)
+  })
+
+  it('does not fail when the context refuses to close (already closed)', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): number => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      FakeAudioContext.closeFails = true
+      const { unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+      await waitFor(() => expect(screen.getByRole('button', { name: /save trimmed file/i })).toBeEnabled())
+
+      expect(() => unmount()).not.toThrow()
+      await new Promise((resolve) => setTimeout(resolve, 30)) // Node reports an unhandled rejection a tick later
+
+      expect(FakeAudioContext.instances[0].closed).toBe(true) // it was asked to close, exactly once
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('closes the context of a decode that is still pending when the file changes, and loads the new file', async () => {
+    const firstDecode = deferred<FakeDecoded>()
+    let decodes = 0
+    FakeAudioContext.decodeImpl = () =>
+      decodes++ === 0
+        ? firstDecode.promise
+        : Promise.resolve({ duration: 90, getChannelData: () => new Float32Array(10) })
+    const { rerender, unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(FakeAudioContext.instances).toHaveLength(1))
+
+    rerender(<SongTrimModal entry={{ ...entry, filePath: 'C:\\Music\\Other - Song.mp3' }} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /save trimmed file/i })).toBeEnabled())
+    expect(FakeAudioContext.instances).toHaveLength(2)
+    expect(FakeAudioContext.instances[0].closed).toBe(true)
+    expect(screen.getByText(/total: 1:30/)).toBeInTheDocument() // the new file's length
+
+    // The first decode finishing late changes nothing: no state set, no third context.
+    await act(async () => {
+      firstDecode.resolve({ duration: 5, getChannelData: () => new Float32Array(10) })
+      await firstDecode.promise
+    })
+    expect(screen.getByText(/total: 1:30/)).toBeInTheDocument() // still the new file's length, not the late decode's 0:05
+    expect(FakeAudioContext.instances).toHaveLength(2)
+    expect(openContexts()).toEqual([FakeAudioContext.instances[1]])
+    unmount()
+    expect(openContexts()).toHaveLength(0)
   })
 
   it('shows a load error when the decode gives nothing back, instead of staying on "decoding"', async () => {

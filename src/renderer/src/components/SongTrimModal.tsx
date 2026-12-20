@@ -494,12 +494,6 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     animFrameRef.current = requestAnimationFrame(tick)
   }, [audioBuffer, stopPlayback])
 
-  // Playback stops with the dialog. The audio context itself is closed by the effect that made it
-  // (see "Decode audio"), so there is one owner and it can't be closed twice or missed.
-  useEffect(() => () => {
-    stopPlayback()
-  }, [stopPlayback])
-
   // ─── Zoom helpers ─────────────────────────────────────────────────────
   const applyZoom = useCallback((nextZoom: number, pivotAudioFrac: number) => {
     const clamped = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM)
