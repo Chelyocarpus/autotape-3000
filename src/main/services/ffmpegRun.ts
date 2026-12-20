@@ -35,20 +35,29 @@ export interface DeviceListing {
 /**
  * Tell a finished device listing from a cut-off one.
  *
- * `ffmpeg -list_devices true -i dummy` always exits non-zero (there is no real input), so an error
- * alone says nothing. A run that Node killed (the timeout) has `killed` or `signal` set, which a
- * normal non-zero exit never has.
+ * `ffmpeg -list_devices true -i dummy` can exit non-zero (there is no real input), so an error alone
+ * says nothing. A run that Node killed (the timeout) has `killed` or `signal` set, which a normal
+ * exit never has, and a crash exits non-zero without printing the end-of-listing line.
  */
 export function classifyListing(err: Error | null, stdout: string, stderr: string): ListingStatus {
+  let code: number | undefined
   if (err) {
     const e = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }
     if (e.killed || e.signal) return 'incomplete'
     // A string code is a system error (ENOENT, EACCES, ...): the process never ran to the end.
     if (typeof e.code === 'string') return 'failed'
+    if (typeof e.code === 'number') code = e.code
   }
   if (!stdout && !stderr) return 'failed'
+  // ffmpeg ends a finished listing with "Error opening input: Immediate exit requested" (the bundled
+  // build, run in this app, exits with code 0 after it). A non-zero exit that never printed it is a
+  // crash part-way through the list. A build that exits 0 without the line is taken as finished.
+  if (code !== undefined && code !== 0 && !LISTING_END_MARKER.test(`${stdout}\n${stderr}`)) return 'incomplete'
   return 'complete'
 }
+
+/** The line ffmpeg prints when a device listing has run to its end. */
+const LISTING_END_MARKER = /Immediate exit requested/i
 
 /**
  * Ask ffmpeg for the DirectShow device list. Never rejects.

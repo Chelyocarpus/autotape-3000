@@ -129,6 +129,8 @@ describe('AudioRecorder capture args', () => {
   describe('"Automatic" device probe: only a finished, successful listing is an answer (#58, #59, #60)', () => {
     const MIC = '[dshow @ 0000]  "Microphone (Realtek(R) Audio)" (audio)'
     const CABLE = '[dshow @ 0000]  "CABLE Output (VB-Audio Virtual Cable)" (audio)'
+    // What ffmpeg prints last when a listing has run to its end.
+    const END = '[in#0 @ 0000] Error opening input: Immediate exit requested'
     const exited = (): Error => Object.assign(new Error('Immediate exit requested'), { code: 1 })
     const timedOut = (): Error => Object.assign(new Error('Command failed: timed out'), { killed: true, signal: 'SIGTERM' })
 
@@ -138,7 +140,9 @@ describe('AudioRecorder capture args', () => {
       execFileMock.mockReset()
       execFileMock.mockImplementation((_bin: string, _args: string[], _opts: unknown, cb: ExecFileCallback) => {
         const run = runs[Math.min(n++, runs.length - 1)]
-        cb(run.err, '', run.out)
+        // A run that ended by itself printed its end line; a killed or failed one did not.
+        const finished = run.err !== null && (run.err as { code?: unknown }).code === 1 && run.out !== ''
+        cb(run.err, '', finished ? `${run.out}\n${END}` : run.out)
       })
     }
     const input = (): string => {
@@ -257,7 +261,8 @@ describe('AudioRecorder capture args', () => {
       stubListings({ err: exited(), out: MIC }, { err: exited(), out: CABLE })
       await AudioRecorder.probe()
       AudioRecorder.resetProbe()
-      expect(() => new AudioRecorder().start('default')).toThrow(/could not read the list of audio devices/i) // unknown until probed again
+      // Unknown until probed again: this start begins that lookup, and says so.
+      expect(() => new AudioRecorder().start('default')).toThrow(/still looking for the audio device/i)
 
       await AudioRecorder.probe()
       new AudioRecorder().start('default')
@@ -276,12 +281,14 @@ describe('AudioRecorder capture args', () => {
       const fresh = AudioRecorder.probe()
       await vi.waitFor(() => expect(pending).toHaveLength(2))
 
-      pending[1](exited(), '', MIC)
+      // The new binary finishes its listing and finds no audio device ...
+      pending[1](exited(), '', `[dshow @ 0000]  "Integrated Camera" (video)\n${END}`)
       await fresh
-      pending[0](timedOut(), '', '') // the old run times out last
+      pending[0](timedOut(), '', '') // ... and the old run times out last
       await stale
 
-      expect(AudioRecorder.autoDeviceProblem()).toBeNull()
+      // The old run's failure must not replace what the new one found: "none", not "unknown".
+      expect(AudioRecorder.autoDeviceProblem()).toMatch(/no audio capture device was found/i)
     })
 
     it('a named device never needs the probe, and an old raw device id is used as a name', () => {
@@ -298,11 +305,96 @@ describe('AudioRecorder capture args', () => {
       await AudioRecorder.probe() // failed: nothing known
       vi.setSystemTime(Date.now() + 31_000)
 
-      expect(() => new AudioRecorder().start('default')).toThrow() // this song can't be recorded ...
+      expect(() => new AudioRecorder().start('default')).toThrow(/still looking for the audio device/i) // this song can't be recorded ...
       await vi.waitFor(() => expect(execFileMock).toHaveBeenCalledTimes(2)) // ... but the lookup runs again
       await AudioRecorder.probe() // joins it
       new AudioRecorder().start('default') // the next song change
       expect(input()).toBe('audio=Microphone (Realtek(R) Audio)')
+    })
+
+    it('a song change during a running lookup is told the lookup is still running, not that ffmpeg failed', async () => {
+      const pending: ExecFileCallback[] = []
+      execFileMock.mockReset()
+      execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+        pending.push(cb)
+      })
+      const running = AudioRecorder.probe()
+      await vi.waitFor(() => expect(pending).toHaveLength(1))
+
+      let message = ''
+      try {
+        new AudioRecorder().start('default')
+      } catch (err) {
+        message = (err as Error).message
+      }
+      expect(message).toMatch(/still looking for the audio device/i)
+      expect(message).not.toMatch(/ffmpeg path/i)
+      expect(spawnMock).not.toHaveBeenCalled()
+
+      pending[0](exited(), '', `${MIC}\n${END}`)
+      await running
+      new AudioRecorder().start('default')
+      expect(input()).toBe('audio=Microphone (Realtek(R) Audio)')
+    })
+
+    describe('pressing record looks again (probe({ refresh: true }))', () => {
+      it('notices that the device was unplugged: a finished listing without it drops it', async () => {
+        stubListings({ err: exited(), out: CABLE }, { err: exited(), out: '[dshow @ 0000]  "Integrated Camera" (video)' })
+        await AudioRecorder.probe()
+        expect(AudioRecorder.autoDeviceProblem()).toBeNull()
+
+        await AudioRecorder.probe({ refresh: true })
+
+        expect(AudioRecorder.autoDeviceProblem()).toMatch(/no audio capture device was found/i)
+        expect(() => new AudioRecorder().start('default')).toThrow(/no audio capture device was found/i)
+        expect(spawnMock).not.toHaveBeenCalled() // not started on the unplugged cable
+      })
+
+      it('picks up a different device that is there now', async () => {
+        stubListings({ err: exited(), out: MIC }, { err: exited(), out: `${MIC}\n${CABLE}` })
+        await AudioRecorder.probe()
+        await AudioRecorder.probe({ refresh: true })
+
+        new AudioRecorder().start('default')
+        expect(input()).toBe('audio=CABLE Output (VB-Audio Virtual Cable)')
+      })
+
+      it('keeps the known device when the new listing times out: unknown is not "gone"', async () => {
+        stubListings({ err: exited(), out: CABLE }, { err: timedOut(), out: '' })
+        await AudioRecorder.probe()
+        await AudioRecorder.probe({ refresh: true })
+
+        expect(AudioRecorder.autoDeviceProblem()).toBeNull()
+        new AudioRecorder().start('default')
+        expect(input()).toBe('audio=CABLE Output (VB-Audio Virtual Cable)')
+      })
+
+      it('keeps the known device when the listing is cut off after a microphone', async () => {
+        stubListings({ err: exited(), out: CABLE }, { err: timedOut(), out: MIC })
+        await AudioRecorder.probe()
+        await AudioRecorder.probe({ refresh: true })
+
+        new AudioRecorder().start('default')
+        expect(input()).toBe('audio=CABLE Output (VB-Audio Virtual Cable)')
+      })
+
+      it('ignores the 30 s wait after a failure (it is a user action) but shares a lookup that is running', async () => {
+        stubListings({ err: timedOut(), out: '' }, { err: exited(), out: MIC })
+        await AudioRecorder.probe() // failed: the wait starts
+        const a = AudioRecorder.probe({ refresh: true })
+        const b = AudioRecorder.probe({ refresh: true })
+        await Promise.all([a, b])
+
+        expect(execFileMock).toHaveBeenCalledTimes(2) // one failed run + one shared refresh
+        expect(AudioRecorder.autoDeviceProblem()).toBeNull()
+      })
+
+      it('a plain probe() still answers at once when a device is known', async () => {
+        stubListings({ err: exited(), out: MIC })
+        await AudioRecorder.probe()
+        await AudioRecorder.probe()
+        expect(execFileMock).toHaveBeenCalledTimes(1)
+      })
     })
 
     it('failed song starts inside the 30 s wait do not start more lookups', async () => {
