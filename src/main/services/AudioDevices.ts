@@ -1,5 +1,5 @@
-import { execFile } from 'child_process'
 import { resolveFfmpegPath } from './FfmpegResolver'
+import { listDshowDevices, type ListingStatus } from './ffmpegRun'
 import { log, logDebug, logWarn } from './log'
 import { AUTO_DEVICE_ID, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import type { AudioDevice } from '../../shared/types'
@@ -13,9 +13,10 @@ export type { AudioDevice } from '../../shared/types'
 export async function listAudioDevices(): Promise<AudioDevice[]> {
   const binary = await resolveFfmpegPath()
   log(`[AudioDevices] ffmpeg path: ${binary}`)
-  const { output, failed } = await runFfmpeg(binary, ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'])
+  const { output, status } = await listDshowDevices(binary)
+  if (status !== 'complete') logWarn(`[AudioDevices] device listing is ${status}`)
   logDebug(`[AudioDevices] dshow raw output: ${output.slice(0, 500)}`)
-  return buildDeviceList(parseDshowAudioNames(output), failed)
+  return buildDeviceList(parseDshowAudioNames(output), status)
 }
 
 /**
@@ -30,34 +31,21 @@ export async function listAudioDevices(): Promise<AudioDevice[]> {
  * - Saved settings: the id stays 'default', so existing configs keep working.
  * - A broken ffmpeg looking like missing hardware: when ffmpeg itself could not run, the label
  *   says so and points at the setting to fix, instead of claiming no capture device exists.
+ * - A cut-off list shown as the whole list: when the listing was killed by its timeout, the label
+ *   says the list may be incomplete (and a run that printed nothing says it timed out), instead of
+ *   claiming no virtual cable exists. Only a listing that ran to the end counts as complete.
  */
-export function buildDeviceList(names: readonly string[], ffmpegFailed = false): AudioDevice[] {
+export function buildDeviceList(names: readonly string[], status: ListingStatus = 'complete'): AudioDevice[] {
   const devices: AudioDevice[] = names.map((name) => ({ id: `dshow:audio=${name}`, name }))
   const auto = pickAutoDevice(devices)
+  const incomplete = status === 'incomplete'
 
   let label: string
-  if (!auto && ffmpegFailed) label = 'Automatic (ffmpeg couldn’t run — check its path in Settings)'
+  if (!auto && status === 'failed') label = 'Automatic (ffmpeg couldn’t run — check its path in Settings)'
+  else if (!auto && status === 'incomplete') label = 'Automatic (the device search timed out — try again)'
   else if (!auto) label = 'Automatic (no capture device found)'
-  else if (isLoopbackDevice(auto.name)) label = `Automatic: ${auto.name}`
-  else label = `Automatic: ${auto.name} (no virtual cable found)`
+  else if (isLoopbackDevice(auto.name)) label = `Automatic: ${auto.name}${incomplete ? ' (list may be incomplete)' : ''}`
+  else label = `Automatic: ${auto.name} (no virtual cable found${incomplete ? ', list may be incomplete' : ''})`
 
   return [{ id: AUTO_DEVICE_ID, name: label }, ...devices]
-}
-
-/**
- * `ffmpeg -list_devices … -i dummy` always exits non-zero (there is no real input), so an error
- * alone does not mean failure. It failed only if it also produced no output at all (not found,
- * not executable, or killed by the timeout before printing anything).
- */
-function runFfmpeg(binary: string, args: string[]): Promise<{ output: string; failed: boolean }> {
-  return new Promise((resolve) => {
-    execFile(binary, args, { timeout: 8000, windowsHide: true }, (err, stdout, stderr) => {
-      const failed = Boolean(err) && !stdout && !stderr
-      if (failed) {
-        logWarn('[AudioDevices] ffmpeg could not list devices', err)
-      }
-      // Combine both streams — different ffmpeg builds write to different streams
-      resolve({ output: `${stdout ?? ''}\n${stderr ?? ''}`, failed })
-    })
-  })
 }

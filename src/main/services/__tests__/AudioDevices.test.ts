@@ -46,6 +46,46 @@ describe('listAudioDevices', () => {
   })
 })
 
+describe('a cut-off device list is not shown as the whole list (#60)', () => {
+  const timedOut = (): Error => Object.assign(new Error('Command failed: timed out'), { killed: true, signal: 'SIGTERM' })
+  const MIC = '[dshow @ 0000]  "Microphone (Realtek)" (audio)'
+  const CABLE = '[dshow @ 0000]  "CABLE Output (VB-Audio Virtual Cable)" (audio)'
+
+  it('says the list may be incomplete when the run was killed after printing a microphone', async () => {
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(timedOut(), '', MIC)
+    })
+    const list = await listAudioDevices()
+    expect(list[0].name).toBe('Automatic: Microphone (Realtek) (no virtual cable found, list may be incomplete)')
+    expect(list[0].name).not.toBe('Automatic: Microphone (Realtek) (no virtual cable found)')
+  })
+
+  it('also marks a cut-off list that already holds a cable', async () => {
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(timedOut(), '', CABLE)
+    })
+    expect((await listAudioDevices())[0].name).toBe('Automatic: CABLE Output (VB-Audio Virtual Cable) (list may be incomplete)')
+  })
+
+  it('says the search timed out when it was killed before printing any device', async () => {
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(timedOut(), '', '')
+    })
+    const list = await listAudioDevices()
+    expect(list).toHaveLength(1)
+    expect(list[0].name).toMatch(/timed out/i)
+    expect(list[0].name).not.toMatch(/no capture device found/i)
+    expect(list[0].name).not.toMatch(/ffmpeg couldn/i)
+  })
+
+  it('still treats the normal non-zero exit of a finished listing as complete', async () => {
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(Object.assign(new Error('Immediate exit requested'), { code: 1 }), '', MIC)
+    })
+    expect((await listAudioDevices())[0].name).toBe('Automatic: Microphone (Realtek) (no virtual cable found)')
+  })
+})
+
 describe('buildDeviceList', () => {
   it('puts an "Automatic" entry first that keeps the stored id "default"', () => {
     const list = buildDeviceList(['Microphone (Realtek)'])

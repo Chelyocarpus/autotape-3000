@@ -5,8 +5,8 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
 import { log, logWarn } from './log'
-import { runFfmpegAsync } from './ffmpegRun'
-import { parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
+import { listDshowDevices } from './ffmpegRun'
+import { AUTO_DEVICE_ID, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import { createLineSplitter } from './stderrLines'
 
 /** How the capture process ended. */
@@ -23,6 +23,16 @@ export interface RecorderExit {
 const FAST_STOP_WAIT_MS = 120
 /** Longest a graceful stop waits for ffmpeg to finish the file after `q` before it kills it. */
 const GRACEFUL_STOP_WAIT_MS = 500
+/**
+ * After a device probe that found nothing or could not finish, how long the next call to probe()
+ * answers from that result instead of running ffmpeg again. It stops a machine with no device (or a
+ * stuck ffmpeg) from paying the probe's wait at every song change. Saving a setting, the Detect
+ * button and a path change all end it early.
+ */
+const PROBE_RETRY_AFTER_MS = 30_000
+
+/** Why "Automatic" has no device to record from. */
+type AutoDeviceProblem = { kind: 'none' | 'unknown'; at: number }
 
 export declare interface AudioRecorder {
   on(event: 'started', listener: () => void): this
@@ -33,8 +43,15 @@ export declare interface AudioRecorder {
 }
 
 export class AudioRecorder extends EventEmitter {
-  /** What the "Automatic" device (AUTO_DEVICE_ID) records from: a loopback device if one exists, else the first device. */
-  private static _autoDshowInput: string | null | undefined = undefined
+  /**
+   * What the "Automatic" device (AUTO_DEVICE_ID) records from: a loopback device if one exists, else
+   * the first device. Only ever set from a device listing that ran to the end and found a device;
+   * `undefined` means "not known", never "there is none" (that is _autoProblem).
+   */
+  private static _autoDshowInput: string | undefined = undefined
+  /** The last probe that found no device or could not finish, kept apart from the success above and only until PROBE_RETRY_AFTER_MS has passed. */
+  private static _autoProblem: AutoDeviceProblem | null = null
+  /** The probe in flight; cleared when it ends, so a probe is only shared while it is running. */
   private static _probePromise: Promise<void> | null = null
   /** Bumped by resetProbe(); a probe only records its result while its own number is still current. */
   private static _probeGeneration = 0
@@ -78,25 +95,65 @@ export class AudioRecorder extends EventEmitter {
   }
 
   /**
-   * Pre-warm the ffmpeg capability cache using async execFile so the first
-   * recording start never blocks the main-process event loop.
-   * Returns the same Promise on every call — safe to await concurrently.
+   * Look up the device "Automatic" records from, off the main thread, so the first recording start
+   * never blocks the event loop. Safe to await concurrently: callers share the probe that is running.
+   * Resolves once the probe has ended, whatever it found: read the outcome with autoDeviceProblem().
+   *
+   * Robustness / pitfalls guarded against:
+   * - A failure remembered as the answer: only a listing that ran to the end and found a device is
+   *   kept. A timeout, a failed run, a cut-off list or an empty list is "unknown" or "none" and is
+   *   kept separately (_autoProblem) for PROBE_RETRY_AFTER_MS, then the next call tries again.
+   * - Retry storms: at most one ffmpeg run per PROBE_RETRY_AFTER_MS while it keeps failing, unless a
+   *   user action (forgetProbeProblem, resetProbe) ends the wait early, and never two at once (the in-flight probe is shared). A clock that moved backwards gives a negative
+   *   wait, which counts as over, so a wrong clock can't block the probe for hours.
    */
   static probe(): Promise<void> {
-    if (!AudioRecorder._probePromise) {
-      AudioRecorder._probePromise = AudioRecorder._doProbe(AudioRecorder._probeGeneration)
+    if (AudioRecorder._autoDshowInput !== undefined) return Promise.resolve()
+    if (AudioRecorder._probePromise) return AudioRecorder._probePromise
+    const problem = AudioRecorder._autoProblem
+    if (problem) {
+      const waited = Date.now() - problem.at
+      if (waited >= 0 && waited < PROBE_RETRY_AFTER_MS) return Promise.resolve()
     }
-    return AudioRecorder._probePromise
+    const generation = AudioRecorder._probeGeneration
+    const run: Promise<void> = AudioRecorder._doProbe(generation).finally(() => {
+      if (AudioRecorder._probePromise === run) AudioRecorder._probePromise = null
+    })
+    AudioRecorder._probePromise = run
+    return run
   }
 
   /**
-   * Clear the cached capability probe result so the next call to probe()
-   * re-runs detection. Call this after changing the ffmpeg path.
+   * Forget everything the probe knows, so the next call to probe() runs again. Call this when the
+   * ffmpeg path changes: a different binary may list different devices. A late result from the probe
+   * that was running is dropped.
    */
   static resetProbe(): void {
     AudioRecorder._probeGeneration++
     AudioRecorder._probePromise = null
     AudioRecorder._autoDshowInput = undefined
+    AudioRecorder._autoProblem = null
+  }
+
+  /**
+   * Let the next call to probe() run again without throwing away a device that was found. For a user
+   * action that proves nothing changed about ffmpeg (saving an unrelated setting) but may follow a
+   * fix, such as plugging in a cable.
+   */
+  static forgetProbeProblem(): void {
+    AudioRecorder._autoProblem = null
+  }
+
+  /**
+   * Why "Automatic" can't record right now, as a sentence for the user, or null when it can. Reads the
+   * state only: call after `await AudioRecorder.probe()`.
+   */
+  static autoDeviceProblem(): string | null {
+    if (AudioRecorder._autoDshowInput !== undefined) return null
+    if (AudioRecorder._autoProblem?.kind === 'none') {
+      return 'No audio capture device was found. Plug in or enable one (a virtual audio cable or Stereo Mix), or choose a device in Settings.'
+    }
+    return 'Autotape could not read the list of audio devices from ffmpeg. Try again in a moment, check the ffmpeg path in Settings, or choose a device there.'
   }
 
   /**
@@ -105,8 +162,9 @@ export class AudioRecorder extends EventEmitter {
    *   probe (old binary) is still listing devices. resetProbe() bumps the generation, so the old
    *   probe's result, or its failure, is dropped instead of overwriting what the new binary found.
    *   Without this, "Automatic" could record from a device only the old ffmpeg listed.
-   * - A failed probe: recorded as "no automatic device" (null) rather than left undefined, so the
-   *   recorder falls back instead of waiting on a result that will never come.
+   * - A failed or cut-off probe taken for "no device": a listing killed by its timeout, a run that
+   *   printed nothing, or a throw is recorded as 'unknown'. Only a listing that ran to the end with
+   *   no audio device is 'none'. Neither is ever stored as a device.
    */
   private static async _doProbe(generation: number): Promise<void> {
     const isCurrent = (): boolean => generation === AudioRecorder._probeGeneration
@@ -114,18 +172,27 @@ export class AudioRecorder extends EventEmitter {
       // Wait for the verified path (off the main thread) rather than guessing: this probe
       // is the one caller that must know the ffmpeg it runs actually works.
       const binary = await resolveFfmpegPath()
-      const dshowOut = await runFfmpegAsync(binary, [
-        '-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'
-      ])
+      const listing = await listDshowDevices(binary)
       if (!isCurrent()) return
+      if (listing.status !== 'complete') {
+        AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
+        logWarn(`[AudioRecorder] device listing was ${listing.status}; "Automatic" has no device for now`)
+        return
+      }
       // Same parsing and same pick as the device list shown in the UI, so the "Automatic" entry
       // and what actually records can't disagree.
-      const auto = pickAutoDevice(parseDshowAudioNames(dshowOut).map((name) => ({ name })))
-      AudioRecorder._autoDshowInput = auto ? `audio=${auto.name}` : null
-      log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput ?? '(none)'}`)
+      const auto = pickAutoDevice(parseDshowAudioNames(listing.output).map((name) => ({ name })))
+      if (!auto) {
+        AudioRecorder._autoProblem = { kind: 'none', at: Date.now() }
+        log('[AudioRecorder] no audio capture device found')
+        return
+      }
+      AudioRecorder._autoDshowInput = `audio=${auto.name}`
+      AudioRecorder._autoProblem = null
+      log(`[AudioRecorder] automatic dshow audio input: ${AudioRecorder._autoDshowInput}`)
     } catch (err) {
       logWarn('[AudioRecorder] probe failed', err)
-      if (isCurrent()) AudioRecorder._autoDshowInput = null
+      if (isCurrent()) AudioRecorder._autoProblem = { kind: 'unknown', at: Date.now() }
     }
   }
 
@@ -161,6 +228,9 @@ export class AudioRecorder extends EventEmitter {
    *   emitted, so a listener that throws still leaves the recorder idle and usable.
    * - A spawn that throws on the spot: nothing on this object changes until spawn() has returned a
    *   process, so the recorder stays idle and the next start() works. The error is rethrown.
+   * - Recording from a device that doesn't exist: "Automatic" (`default`) with no probed device throws
+   *   before anything is spawned or changed, so the caller reports why instead of ffmpeg failing on
+   *   `audio=default`. A device found earlier stays in use until the ffmpeg path changes.
    * - Silent partial files: the exit code and signal are kept in `lastExit`, with `killed` telling
    *   our own kills from ffmpeg dying by itself, so a stop that ends abnormally can be shown.
    * - An 'error' about a process that is still alive (a failed kill, say): the run is not ended and the
@@ -239,12 +309,25 @@ export class AudioRecorder extends EventEmitter {
 
   private _buildCaptureArgs(deviceId: string, outputPath: string): string[] {
     // dshow device IDs are stored as: dshow:audio=Device Name
-    // For 'default' (Automatic) or unknown IDs, use the probed automatic device.
+    // 'default' (Automatic) records from the probed device. It is never passed to ffmpeg as a
+    // device name: there is no device called "default", so without a probed device the start fails
+    // with a message (start() throws before anything is spawned) instead of recording nothing.
+    // Any other id that is not a dshow id is a legacy raw device name and is used as one.
     let input: string
     if (deviceId.startsWith('dshow:')) {
       input = deviceId.slice('dshow:'.length)
+    } else if (deviceId === AUTO_DEVICE_ID) {
+      const auto = AudioRecorder._autoDshowInput
+      if (auto === undefined) {
+        // This song can't be recorded, but a song change never calls probe() itself, so start the
+        // lookup (rate-limited, shared when one is running) for the next one. Without this a failed
+        // lookup would last until the user stops and starts again.
+        void AudioRecorder.probe()
+        throw new Error(AudioRecorder.autoDeviceProblem() ?? 'No audio capture device was found.')
+      }
+      input = auto
     } else {
-      input = this._getAutoDshowAudioInput() ?? `audio=${deviceId}`
+      input = `audio=${deviceId}`
     }
 
     return [
@@ -262,12 +345,6 @@ export class AudioRecorder extends EventEmitter {
       '-flush_packets', '1',
       outputPath
     ]
-  }
-
-  private _getAutoDshowAudioInput(): string | null {
-    // Falls back to null if probe hasn't completed — caller handles null gracefully
-    if (AudioRecorder._autoDshowInput !== undefined) return AudioRecorder._autoDshowInput
-    return null
   }
 
   /**

@@ -29,6 +29,7 @@ import {
   type TrustedFrames
 } from './services/security'
 import { isAbsoluteWindowsPath } from '../shared/paths'
+import { AUTO_DEVICE_ID } from '../shared/audioDevice'
 import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 import { resolvePortableDataDir } from './portableData'
 
@@ -602,14 +603,19 @@ function registerIpcHandlers(): void {
   handleTrusted('recorder:start', async () => {
     // The app is about to quit for an update; a recording started now would be cut off.
     if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
-    // Ensure ffmpeg capability cache is warm before starting the recorder.
-    // probe() returns the same singleton Promise on every call and resolves
-    // instantly once the initial async detection has completed, so awaiting
-    // here is non-blocking for any click that happens after startup.
-    await AudioRecorder.probe()
+    // Look up the device "Automatic" records from before starting. probe() shares the probe that is
+    // running and answers at once once a device is known. A named device doesn't use it, so a start
+    // with one never waits for a lookup it doesn't need.
+    if (loadSettings().deviceId === AUTO_DEVICE_ID) await AudioRecorder.probe()
     // An update may have started to install while the probe was pending.
     if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     const settings = loadSettings()
+    // "Automatic" with no device to record from is reported now, to the person who clicked, rather
+    // than as a failed song at every song change. A named device needs no probe.
+    if (settings.deviceId === AUTO_DEVICE_ID) {
+      const problem = AudioRecorder.autoDeviceProblem()
+      if (problem) throw new Error(problem)
+    }
     await trackSplitter.beginRecording({
       outputDir: settings.outputDir,
       format: settings.format,
@@ -666,9 +672,13 @@ function registerIpcHandlers(): void {
     gsmtcService.setSourceFilter(settings.sessionFilter)
     // Apply user-configured ffmpeg path override; empty string = auto-detect
     const ffmpegOverride = settings.ffmpegPath.trim() || null
-    setFfmpegOverride(ffmpegOverride)
-    // Reset probe cache so the next recording start re-detects capabilities
-    AudioRecorder.resetProbe()
+    // Only a changed ffmpeg path can change what a probe finds, so only then is the device forgotten.
+    // Any other save keeps the device that was found (a song change while listening must not be left
+    // without one) and only lets a failed probe run again. Either way the lookup is started now, so a
+    // device is known again before the next song needs it; when one is known this resolves at once.
+    if (setFfmpegOverride(ffmpegOverride)) AudioRecorder.resetProbe()
+    else AudioRecorder.forgetProbeProblem()
+    void AudioRecorder.probe()
     // Update splitter settings without stopping
     trackSplitter.updateSettings(settings)
   })
