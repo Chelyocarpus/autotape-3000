@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The window says when the recorder has stopped** When the recorder stopped by itself during a song, the window kept showing "Recording" with a running counter although nothing was being saved. It now shows "Waiting for next song" and says why. The next song records as usual, and the button still stops everything.
 - **A song the recorder lost isn't saved from the middle** If the recorder stopped before the player had sent the song's title, the title arriving started a new recording of the rest of that song, right after Autotape had said the song wasn't saved. Autotape now waits for the next song.
 - **A recorder that fails to start no longer leaves a half-started recording** Autotape lists the song as not saved and waits for the next one.
+- **A settings file saved with a byte-order mark loads again** Some Windows tools add a hidden mark at the start of the file, and Autotape then ignored every setting without saying so. A settings file Autotape can't read at all is now noted in the log, and a copy of it is kept next to it before a later save replaces it.
 
 ## [2.7.2] - 2026-12-19
 
