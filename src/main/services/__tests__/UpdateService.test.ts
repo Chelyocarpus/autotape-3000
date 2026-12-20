@@ -90,10 +90,15 @@ function setup(
   return { service, manager, store, busy, quit, states }
 }
 
+// The fake clock's start. Anything built outside a test body (an `it.each` table is built when
+// the file is collected, before `beforeEach` runs) must use this, not `Date.now()`. Inside a test
+// body `Date.now()` is safe: it reads the fake clock.
+const NOW = Date.parse('2026-12-19T12:00:00Z')
+
 beforeEach(() => {
   setLogLevel('error')
   vi.useFakeTimers()
-  vi.setSystemTime(new Date('2026-12-19T12:00:00Z'))
+  vi.setSystemTime(NOW)
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -460,7 +465,7 @@ describe('install', () => {
 
 describe('what happened to the last update', () => {
   const note = (over: Record<string, unknown> = {}) =>
-    JSON.stringify({ from: '2.7.2', to: '2.8.0', at: Date.now() - 60_000, ...over })
+    JSON.stringify({ from: '2.7.2', to: '2.8.0', at: NOW - 60_000, ...over })
 
   it('reports an update that did not take effect (still on the old version), once', () => {
     const store = makeStore(note())
@@ -478,8 +483,8 @@ describe('what happened to the last update', () => {
   it.each([
     ['malformed', 'not json'],
     ['missing fields', JSON.stringify({ to: CURRENT })],
-    ['too old', note({ at: Date.now() - 8 * 24 * 60 * 60 * 1000 })],
-    ['from the future', note({ at: Date.now() + 60_000 })]
+    ['too old', note({ at: NOW - 8 * 24 * 60 * 60 * 1000 })],
+    ['from the future', note({ at: NOW + 60_000 })]
   ])('gives no outcome for a note that is %s, and still removes it', (_name, text) => {
     const store = makeStore(text)
     expect(setup({ store }).service.lastOutcome).toBeNull()
