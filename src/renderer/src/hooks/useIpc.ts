@@ -192,7 +192,13 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
   )
 
   useEffect(() => {
-    const unsubPhase = window.electronAPI.onRecorderPhase((next) => setPhase(next))
+    const unsubPhase = window.electronAPI.onRecorderPhase((next) => {
+      setPhase(next)
+      // No song is being recorded in any phase but 'normal' (a prompt, a wait, or a recorder that
+      // stopped): a "no sound is coming in" warning raised before then is about a recording that is
+      // gone, and the dialog for it would say "Recording".
+      if (next.phase !== 'normal') setSilenceWarning(false)
+    })
     const unsubStarted = window.electronAPI.onRecordingStarted((track) => {
       setCurrentTrack(track)
       setSilenceWarning(false)
