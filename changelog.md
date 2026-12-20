@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Cover art no longer piles up in your temp folder** Autotape saved a new copy of the cover image each time the song changed and each time you opened Settings, and never deleted them. Now each picture is saved once. Autotape also clears old cover files when it starts, and every hour removes any that haven't been used for three days.
+- **Closing the trim window early no longer leaves audio running in the background** If you closed the trim window before the song had finished loading, Autotape kept an audio connection open, and each quick open and close added another. They are now closed, including when the song fails to load.
 
 ## [2.7.2] - 2026-12-19
 

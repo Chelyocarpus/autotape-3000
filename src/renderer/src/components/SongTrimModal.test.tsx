@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SongTrimModal } from './SongTrimModal'
@@ -19,10 +20,21 @@ class FakeAudioBufferSourceNode {
   }
 }
 
+type FakeDecoded = { duration: number; getChannelData: (ch: number) => Float32Array }
+
 class FakeAudioContext {
+  /** Every context created since the test began, so a test can say which are still open. */
+  static instances: FakeAudioContext[] = []
+  /** Replaces the decode for one test: a slow one (a deferred) or a failing one. */
+  static decodeImpl: (() => Promise<FakeDecoded>) | null = null
+  closed = false
   currentTime = 0
   destination = {}
-  decodeAudioData(): Promise<{ duration: number; getChannelData: (ch: number) => Float32Array }> {
+  constructor() {
+    FakeAudioContext.instances.push(this)
+  }
+  decodeAudioData(): Promise<FakeDecoded> {
+    if (FakeAudioContext.decodeImpl) return FakeAudioContext.decodeImpl()
     return Promise.resolve({
       duration: 120,
       getChannelData: () => new Float32Array(1000)
@@ -32,9 +44,22 @@ class FakeAudioContext {
     return new FakeAudioBufferSourceNode()
   }
   close(): Promise<void> {
+    this.closed = true
     return Promise.resolve()
   }
 }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const openContexts = (): FakeAudioContext[] => FakeAudioContext.instances.filter((c) => !c.closed)
 
 const entry: RecordingEntry = {
   id: '1',
@@ -48,6 +73,8 @@ const entry: RecordingEntry = {
 
 describe('SongTrimModal', () => {
   beforeEach(() => {
+    FakeAudioContext.instances = []
+    FakeAudioContext.decodeImpl = null
     vi.stubGlobal('AudioContext', FakeAudioContext)
     window.electronAPI.readAudioFile = vi.fn(() => Promise.resolve(new Uint8Array(8)))
   })
@@ -66,6 +93,104 @@ describe('SongTrimModal', () => {
     })
     expect(screen.getByText('Daft Punk')).toBeInTheDocument()
     expect(screen.getByText('One More Time')).toBeInTheDocument()
+  })
+
+  // ── #40: the audio context is closed on every path ────────────────────
+
+  it('creates no audio context when the dialog is closed before the file has been read', async () => {
+    const read = deferred<Uint8Array>()
+    window.electronAPI.readAudioFile = vi.fn(() => read.promise)
+    const { unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+
+    unmount() // closed at once, long before the read comes back
+    await act(async () => {
+      read.resolve(new Uint8Array(8))
+      await read.promise
+    })
+
+    expect(FakeAudioContext.instances).toHaveLength(0)
+  })
+
+  it('closes the context when the dialog is closed while the audio is still being decoded', async () => {
+    const decode = deferred<FakeDecoded>()
+    FakeAudioContext.decodeImpl = () => decode.promise
+    const { unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(FakeAudioContext.instances).toHaveLength(1))
+
+    unmount()
+
+    expect(openContexts()).toHaveLength(0)
+    // The decode finishing afterwards changes nothing and throws nothing.
+    await act(async () => {
+      decode.resolve({ duration: 120, getChannelData: () => new Float32Array(10) })
+      await decode.promise
+    })
+    expect(FakeAudioContext.instances).toHaveLength(1)
+  })
+
+  it('closes the context when the dialog is closed after the audio has loaded', async () => {
+    const { unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /save trimmed file/i })).toBeEnabled())
+    expect(openContexts()).toHaveLength(1)
+
+    unmount()
+
+    expect(openContexts()).toHaveLength(0)
+  })
+
+  it('closes the first context when the file changes while the dialog stays open', async () => {
+    const { rerender, unmount } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /save trimmed file/i })).toBeEnabled())
+    const first = FakeAudioContext.instances[0]
+
+    rerender(<SongTrimModal entry={{ ...entry, filePath: 'C:\\Music\\Other - Song.mp3' }} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(FakeAudioContext.instances).toHaveLength(2))
+
+    expect(first.closed).toBe(true)
+    expect(openContexts()).toEqual([FakeAudioContext.instances[1]])
+    unmount()
+    expect(openContexts()).toHaveLength(0)
+  })
+
+  it('stops the preview when the file changes, instead of showing "playing" on a closed context', async () => {
+    const { rerender } = render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
+    expect(screen.getByRole('button', { name: /stop/i })).toBeInTheDocument()
+
+    rerender(<SongTrimModal entry={{ ...entry, filePath: 'C:\\Music\\Other - Song.mp3' }} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled())
+
+    expect(screen.queryByRole('button', { name: /^stop$/i })).not.toBeInTheDocument()
+  })
+
+  it('shows a load error when the decode gives nothing back, instead of staying on "decoding"', async () => {
+    FakeAudioContext.decodeImpl = () => Promise.resolve(undefined as unknown as FakeDecoded)
+    render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+
+    expect(await screen.findByText(/failed to load audio/i)).toBeInTheDocument()
+    expect(openContexts()).toHaveLength(0)
+  })
+
+  it('closes the context when decoding fails, instead of leaving it open until the dialog closes', async () => {
+    FakeAudioContext.decodeImpl = () => Promise.reject(new Error('EncodingError: unsupported data'))
+    render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+
+    expect(await screen.findByText(/unsupported data/i)).toBeInTheDocument()
+
+    expect(FakeAudioContext.instances).toHaveLength(1)
+    expect(openContexts()).toHaveLength(0)
+  })
+
+  it('leaves exactly one context open when React mounts, unmounts and remounts the dialog (StrictMode)', async () => {
+    render(
+      <StrictMode>
+        <SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />
+      </StrictMode>
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: /save trimmed file/i })).toBeEnabled())
+
+    expect(openContexts()).toHaveLength(1)
   })
 
   it('shows a load error instead of crashing when the file has no path', async () => {
