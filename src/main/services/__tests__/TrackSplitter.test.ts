@@ -28,6 +28,8 @@ vi.mock('../AudioRecorder', async () => {
     static manualStop = false
     // When true, stop() rejects, like the real recorder does when it is not running.
     static failStop = false
+    // When true, start() throws, like the real recorder does when ffmpeg cannot be spawned.
+    static failStart = false
     private static _pendingStopResolvers: Array<() => void> = []
 
     static releaseNextStop(): void {
@@ -47,6 +49,7 @@ vi.mock('../AudioRecorder', async () => {
     }
 
     start(deviceId: string): string {
+      if (FakeAudioRecorder.failStart) throw new Error('spawn EACCES')
       this.isRunning = true
       this.startCalls.push(deviceId)
       return this._tmpPath
@@ -87,6 +90,12 @@ vi.mock('../AudioEncoder', () => ({
   encodeRecording: vi.fn().mockResolvedValue(undefined)
 }))
 
+// Deleting a discarded warm recorder's temp file. Its own behaviour is tested in TempFileRemoval.test.ts;
+// here it is only asked what the splitter passes to it, and when.
+vi.mock('../TempFileRemoval', () => ({
+  removeTempWav: vi.fn().mockResolvedValue('removed')
+}))
+
 vi.mock('../LosslessSourceCache', () => ({
   LosslessSourceCache: { register: vi.fn(), get: vi.fn(() => null) }
 }))
@@ -105,15 +114,22 @@ import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
 import { buildEncodeTags } from '../MetadataTagger'
 import { encodeRecording } from '../AudioEncoder'
+import { removeTempWav } from '../TempFileRemoval'
 import type { RecorderPhase } from '../../../shared/types'
 
 const encodeMock = vi.mocked(encodeRecording)
 
 type FakeAudioRecorderCtor = typeof AudioRecorder & {
-  instances: Array<{ isRunning: boolean; startCalls: string[]; stopCalls: Array<{ fast?: boolean } | undefined> }>
+  instances: Array<{
+    isRunning: boolean
+    startCalls: string[]
+    stopCalls: Array<{ fast?: boolean } | undefined>
+    emit: (event: string, ...args: unknown[]) => boolean
+  }>
   trimWav: ReturnType<typeof vi.fn>
   manualStop: boolean
   failStop: boolean
+  failStart: boolean
   releaseNextStop: () => void
 }
 
@@ -2813,5 +2829,462 @@ describe('TrackSplitter: incomplete songs', () => {
     const { finished, playSongA } = setup('skip')
     await playSongA('skipped-early')
     expect(finished[0].error).not.toBe('A file with this name already exists (duplicate action: skip)')
+  })
+
+  // ── #36: the warm recorder's temp file, its idle time and its replacement ──────────────────────
+  describe('the warm recorder: its file, idle time and replacement', () => {
+    const removeMock = vi.mocked(removeTempWav)
+    const GRACE = TrackSplitter.WARM_IDLE_GRACE_MS
+    const MAX_AGE = TrackSplitter.WARM_MAX_AGE_MS
+    const OVERLAP = TrackSplitter.WARM_OVERLAP_MS
+    const RECHECK = TrackSplitter.WARM_ROTATE_RECHECK_MS
+    type Internals = { _warmRecorder: unknown; _warmNext: unknown; _recorder: unknown; _trimSec: number }
+    const internals = (s: TrackSplitter): Internals => s as unknown as Internals
+    const removedPaths = (): string[] => removeMock.mock.calls.map((c) => c[0])
+
+    beforeEach(() => {
+      removeMock.mockReset()
+      removeMock.mockResolvedValue('removed')
+      FakeRecorder.failStart = false
+      vi.setSystemTime(50_000_000)
+    })
+
+    afterEach(() => {
+      FakeRecorder.failStart = false
+    })
+
+    /** Listening with nothing playing. Instance 0 is the idle recorder, instance 1 the warm one. */
+    function pausedSplitter() {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      return { gsmtc, splitter }
+    }
+
+    /** Listening to a song that is still loading: playing, no title yet, so nothing is recorded. */
+    function loadingSplitter() {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      return { gsmtc, splitter }
+    }
+
+    /** Listening while a song records. Instance 0 records, instance 1 is the warm recorder. */
+    function recordingSplitter() {
+      const gsmtc = new FakeGsmtc(track({ isPlaying: true, title: 'Song A', positionMs: 0 }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+      return { gsmtc, splitter }
+    }
+
+    async function pause(gsmtc: FakeGsmtc): Promise<void> {
+      gsmtc.currentTrack = track({ isPlaying: false, title: '' })
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+    }
+
+    async function play(gsmtc: FakeGsmtc): Promise<void> {
+      gsmtc.currentTrack = track({ isPlaying: true, title: '' })
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+    }
+
+    // ── a discarded warm recorder's file is deleted, after the process has stopped ──
+
+    it('deletes the file of the warm recorder when recording is switched off, but only after it has stopped', async () => {
+      FakeRecorder.manualStop = true
+      const { splitter } = pausedSplitter()
+      const warm = FakeRecorder.instances[1]
+
+      void splitter.stopListening()
+      await flush()
+      expect(warm.stopCalls).toEqual([{ fast: true }])
+      // ffmpeg may still hold the file (Windows refuses the delete): nothing is deleted yet.
+      expect(removeMock).not.toHaveBeenCalled()
+
+      FakeRecorder.releaseNextStop()
+      await flush()
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-1.wav'])
+    })
+
+    it('does not delete the file of a warm recorder that was promoted to record a song', async () => {
+      const { gsmtc, splitter } = pausedSplitter()
+      const warm = FakeRecorder.instances[1]
+      const songA = track({ title: 'Song A', positionMs: 400 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: false, title: '' }), songA)
+      await flush()
+      expect(internals(splitter)._recorder).toBe(warm)
+
+      await vi.advanceTimersByTimeAsync(2 * GRACE)
+
+      expect(removedPaths()).not.toContain('C:\\tmp\\rec-1.wav')
+      expect(warm.stopCalls).toEqual([])
+      expect(warm.isRunning).toBe(true)
+    })
+
+    it('deletes the file of a warm recorder that dies on its own, and starts a new one a second later', async () => {
+      const { splitter } = loadingSplitter()
+      FakeRecorder.instances[1].emit('stopped', 'C:\\tmp\\rec-1.wav')
+      await flush()
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-1.wav'])
+      expect(internals(splitter)._warmRecorder).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(FakeRecorder.instances).toHaveLength(3)
+      expect(FakeRecorder.instances[2].isRunning).toBe(true)
+      expect(internals(splitter)._warmRecorder).toBe(FakeRecorder.instances[2])
+    })
+
+    it('reports a file it could not delete without throwing, and does not stay busy', async () => {
+      removeMock.mockResolvedValue('left')
+      const { splitter } = pausedSplitter()
+      await splitter.stopListening()
+      await flush()
+      expect(removeMock).toHaveBeenCalledTimes(1)
+      expect(splitter.isBusy).toBe(false)
+    })
+
+    it('survives a delete that rejects', async () => {
+      removeMock.mockRejectedValue(new Error('EIO'))
+      const { splitter } = pausedSplitter()
+      await splitter.stopListening()
+      await flush()
+      expect(splitter.isBusy).toBe(false)
+    })
+
+    // ── the warm recorder stops when nothing plays, but not at the first pause ──
+
+    it('keeps the warm recorder through a pause shorter than the grace period, then stops it and deletes its file', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      const warm = FakeRecorder.instances[1]
+      await pause(gsmtc)
+
+      await vi.advanceTimersByTimeAsync(GRACE - 1_000)
+      expect(warm.stopCalls).toEqual([])
+      expect(warm.isRunning).toBe(true)
+      expect(removeMock).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(warm.stopCalls).toEqual([{ fast: true }])
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-1.wav'])
+      expect(internals(splitter)._warmRecorder).toBeNull()
+
+      // And it is not restarted behind the user's back while nothing plays.
+      const count = FakeRecorder.instances.length
+      await vi.advanceTimersByTimeAsync(10 * GRACE)
+      expect(FakeRecorder.instances).toHaveLength(count)
+    })
+
+    it('keeps the warm recorder when music is playing again inside the grace period', async () => {
+      const { gsmtc } = loadingSplitter()
+      const warm = FakeRecorder.instances[1]
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(20_000)
+      await play(gsmtc)
+
+      await vi.advanceTimersByTimeAsync(5 * GRACE)
+
+      expect(warm.stopCalls).toEqual([])
+      expect(warm.isRunning).toBe(true)
+      expect(removeMock).not.toHaveBeenCalled()
+    })
+
+    it('still promotes the warm recorder for a song change right after a brief "paused" report', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      const warm = FakeRecorder.instances[1]
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(1_000)
+      await play(gsmtc)
+
+      const songA = track({ title: 'Song A', positionMs: 300 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: true, title: '' }), songA)
+      await flush()
+
+      expect(internals(splitter)._recorder).toBe(warm)
+      expect(warm.stopCalls).toEqual([])
+    })
+
+    it('starts a fresh warm recorder when music plays after the idle one was stopped', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      expect(internals(splitter)._warmRecorder).toBeNull()
+
+      await play(gsmtc)
+
+      const fresh = internals(splitter)._warmRecorder as { isRunning: boolean } | null
+      expect(fresh).not.toBeNull()
+      expect(fresh?.isRunning).toBe(true)
+      expect(fresh).toBe(FakeRecorder.instances.at(-1))
+    })
+
+    it('has a warm recorder ready again after a song that had to start without one (skipped to while paused)', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      expect(internals(splitter)._warmRecorder).toBeNull()
+
+      // The player moves on to the next track and plays it: no playStateChanged, only a track change.
+      const songA = track({ title: 'Song A', positionMs: 1_000 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: false, title: '' }), songA)
+      await flush()
+
+      // The song records (cold, as it has to), and the next song change finds a warm recorder.
+      expect((internals(splitter)._recorder as { isRunning: boolean }).isRunning).toBe(true)
+      const warm = internals(splitter)._warmRecorder as { isRunning: boolean } | null
+      expect(warm?.isRunning).toBe(true)
+      expect(warm).not.toBe(internals(splitter)._recorder)
+    })
+
+    it('has a warm recorder ready again after a song that started before its title was known', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      expect(internals(splitter)._warmRecorder).toBeNull()
+
+      const loading = track({ title: '', positionMs: 200 })
+      gsmtc.currentTrack = loading
+      gsmtc.emit('trackChanged', track({ isPlaying: false, title: '' }), loading)
+      await flush()
+
+      expect((internals(splitter)._recorder as { isRunning: boolean }).isRunning).toBe(true)
+      const warm = internals(splitter)._warmRecorder as { isRunning: boolean } | null
+      expect(warm?.isRunning).toBe(true)
+    })
+
+    it('stops the warm recorder when recording is switched on with nothing playing and nothing starts', async () => {
+      const { splitter } = pausedSplitter()
+      const warm = FakeRecorder.instances[1]
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+
+      expect(warm.stopCalls).toEqual([{ fast: true }])
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-1.wav'])
+      expect(internals(splitter)._warmRecorder).toBeNull()
+    })
+
+    it('keeps the warm recorder when music starts inside the grace period after switching on', async () => {
+      const { gsmtc } = pausedSplitter()
+      const warm = FakeRecorder.instances[1]
+      await vi.advanceTimersByTimeAsync(10_000)
+      await play(gsmtc)
+
+      await vi.advanceTimersByTimeAsync(3 * GRACE)
+
+      expect(warm.stopCalls).toEqual([])
+      expect(warm.isRunning).toBe(true)
+    })
+
+    it('leaves the warm recorder alone while the song is still being stopped, and stops it after', async () => {
+      FakeRecorder.manualStop = true
+      const { gsmtc, splitter } = recordingSplitter()
+      const warm = FakeRecorder.instances[1]
+      gsmtc.currentTrack = track({ isPlaying: false, title: '' })
+      gsmtc.emit('playStateChanged', false)
+      await flush()
+
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      expect(warm.stopCalls).toEqual([])
+
+      FakeRecorder.releaseNextStop()
+      await vi.advanceTimersByTimeAsync(GRACE + 1_000)
+      FakeRecorder.releaseNextStop()
+      await flush()
+      expect(warm.stopCalls).toEqual([{ fast: true }])
+      expect(internals(splitter)._warmRecorder).toBeNull()
+    })
+
+    it('does not restart a warm recorder that died just before the idle grace period ended', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await pause(gsmtc)
+      await vi.advanceTimersByTimeAsync(GRACE - 500)
+      FakeRecorder.instances[1].emit('stopped', 'C:\\tmp\\rec-1.wav') // its restart is due in 1 s
+      await flush()
+
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(1)
+      expect(internals(splitter)._warmRecorder).toBeNull()
+    })
+
+    it('has no timer left running once recording is switched off', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      const warm = FakeRecorder.instances[1]
+      await pause(gsmtc)
+      await splitter.stopListening()
+      await flush()
+      const count = FakeRecorder.instances.length
+
+      await vi.advanceTimersByTimeAsync(3 * MAX_AGE)
+
+      expect(warm.stopCalls).toHaveLength(1)
+      expect(FakeRecorder.instances).toHaveLength(count)
+      expect(removeMock).toHaveBeenCalledTimes(1)
+    })
+
+    // ── a warm recorder that has run for a long time is replaced, never while a song records ──
+
+    it('replaces an old warm recorder: the new one starts first, then the old one is stopped and its file deleted', async () => {
+      const { splitter } = loadingSplitter()
+      const [, oldWarm] = FakeRecorder.instances
+
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+      expect(FakeRecorder.instances).toHaveLength(3)
+      const replacement = FakeRecorder.instances[2]
+      expect(replacement.isRunning).toBe(true)
+      // During the overlap the old recorder is still the one a song change would promote.
+      expect(internals(splitter)._warmRecorder).toBe(oldWarm)
+      expect(oldWarm.stopCalls).toEqual([])
+
+      await vi.advanceTimersByTimeAsync(OVERLAP)
+      expect(internals(splitter)._warmRecorder).toBe(replacement)
+      expect(oldWarm.stopCalls).toEqual([{ fast: true }])
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-1.wav'])
+    })
+
+    it('keeps the pre-roll right after a replacement: it counts from when the new recorder started', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      await vi.advanceTimersByTimeAsync(MAX_AGE + OVERLAP)
+      await vi.advanceTimersByTimeAsync(8_000)
+
+      const songA = track({ title: 'Song A', positionMs: 0 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: true, title: '' }), songA)
+      await flush()
+
+      // Started 10 s ago (OVERLAP + 8 s), minus the 0.1 s pad, not 310 s as for the old recorder.
+      expect(internals(splitter)._trimSec).toBeCloseTo(OVERLAP / 1000 + 8 - 0.1, 1)
+    })
+
+    it('promotes the old recorder for a song change during the overlap, and the replacement becomes the next warm one', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      const [, oldWarm] = FakeRecorder.instances
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+      const replacement = FakeRecorder.instances[2]
+
+      const songA = track({ title: 'Song A', positionMs: 300 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('trackChanged', track({ isPlaying: true, title: '' }), songA)
+      await flush()
+
+      expect(internals(splitter)._recorder).toBe(oldWarm)
+      expect(internals(splitter)._warmRecorder).toBe(replacement)
+      expect(internals(splitter)._warmNext).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(3 * OVERLAP)
+      // No third process was started (the extra instance is the idle recorder a song change swaps in,
+      // which never starts), and neither recorder was stopped by the rotation.
+      expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(2)
+      expect(oldWarm.stopCalls).toEqual([])
+      expect(replacement.stopCalls).toEqual([])
+    })
+
+    it('drops the replacement when a song starts on its own recorder during the overlap, and keeps the old warm recorder', async () => {
+      const { gsmtc, splitter } = loadingSplitter()
+      const [, oldWarm] = FakeRecorder.instances
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+      const replacement = FakeRecorder.instances[2]
+      expect(replacement.isRunning).toBe(true)
+
+      // The music was paused and resumed: a song starts on a recorder of its own, not a promoted one.
+      const songA = track({ title: 'Song A', positionMs: 30_000 })
+      gsmtc.currentTrack = songA
+      gsmtc.emit('playStateChanged', true)
+      await flush()
+      expect((internals(splitter)._recorder as { isRunning: boolean }).isRunning).toBe(true)
+
+      expect(replacement.stopCalls).toEqual([{ fast: true }])
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-2.wav'])
+      expect(internals(splitter)._warmRecorder).toBe(oldWarm)
+      expect(oldWarm.stopCalls).toEqual([])
+      expect(internals(splitter)._warmNext).toBeNull()
+
+      // Nothing is swapped when the swap timer would have fired.
+      await vi.advanceTimersByTimeAsync(3 * OVERLAP)
+      expect(oldWarm.stopCalls).toEqual([])
+    })
+
+    it('does not replace the warm recorder while a prompt or wait is open', async () => {
+      const { splitter } = loadingSplitter()
+      ;(splitter as unknown as { _phase: { phase: string } })._phase = { phase: 'choosing' }
+
+      await vi.advanceTimersByTimeAsync(2 * MAX_AGE)
+
+      expect(FakeRecorder.instances).toHaveLength(2)
+    })
+
+    it('lets the replacement take over when the old warm recorder dies during the overlap', async () => {
+      const { splitter } = loadingSplitter()
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+      const replacement = FakeRecorder.instances[2]
+      FakeRecorder.instances[1].emit('stopped', 'C:\\tmp\\rec-1.wav')
+      await flush()
+
+      await vi.advanceTimersByTimeAsync(2 * OVERLAP)
+
+      expect(internals(splitter)._warmRecorder).toBe(replacement)
+      expect(replacement.stopCalls).toEqual([])
+      expect(FakeRecorder.instances.filter((r) => r.startCalls.length > 0)).toHaveLength(2)
+    })
+
+    it('does not replace the warm recorder while a song is being recorded', async () => {
+      recordingSplitter()
+      expect(FakeRecorder.instances).toHaveLength(2)
+
+      await vi.advanceTimersByTimeAsync(3 * MAX_AGE)
+
+      expect(FakeRecorder.instances).toHaveLength(2)
+      expect(FakeRecorder.instances[1].stopCalls).toEqual([])
+    })
+
+    it('keeps the old warm recorder when the replacement cannot start, and tries again later', async () => {
+      const { splitter } = loadingSplitter()
+      const [, oldWarm] = FakeRecorder.instances
+      FakeRecorder.failStart = true
+
+      await vi.advanceTimersByTimeAsync(MAX_AGE + 2 * OVERLAP)
+      expect(internals(splitter)._warmRecorder).toBe(oldWarm)
+      expect(internals(splitter)._warmNext).toBeNull()
+      expect(oldWarm.isRunning).toBe(true)
+      expect(oldWarm.stopCalls).toEqual([])
+
+      FakeRecorder.failStart = false
+      await vi.advanceTimersByTimeAsync(RECHECK + OVERLAP)
+      const replacement = FakeRecorder.instances.at(-1)
+      expect(replacement?.isRunning).toBe(true)
+      expect(internals(splitter)._warmRecorder).toBe(replacement)
+    })
+
+    it('keeps the old warm recorder when the replacement dies during the overlap, and deletes its file', async () => {
+      const { splitter } = loadingSplitter()
+      const [, oldWarm] = FakeRecorder.instances
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+      FakeRecorder.instances[2].emit('stopped', 'C:\\tmp\\rec-2.wav')
+      await flush()
+
+      await vi.advanceTimersByTimeAsync(2 * OVERLAP)
+
+      expect(internals(splitter)._warmRecorder).toBe(oldWarm)
+      expect(oldWarm.stopCalls).toEqual([])
+      expect(removedPaths()).toEqual(['C:\\tmp\\rec-2.wav'])
+    })
+
+    it('stops both recorders and deletes both files when recording is switched off during the overlap', async () => {
+      const { splitter } = loadingSplitter()
+      await vi.advanceTimersByTimeAsync(MAX_AGE)
+
+      await splitter.stopListening()
+      await flush()
+
+      expect(FakeRecorder.instances[1].stopCalls).toEqual([{ fast: true }])
+      expect(FakeRecorder.instances[2].stopCalls).toEqual([{ fast: true }])
+      expect(removedPaths().sort()).toEqual(['C:\\tmp\\rec-1.wav', 'C:\\tmp\\rec-2.wav'])
+      // And nothing starts again from a timer that was left behind.
+      await vi.advanceTimersByTimeAsync(3 * MAX_AGE)
+      expect(FakeRecorder.instances).toHaveLength(3)
+    })
   })
 })

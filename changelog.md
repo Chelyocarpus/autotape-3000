@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Autotape no longer leaves large temp files behind** While you record, Autotape keeps a second recording running in the background so the next song starts without a gap. When you paused, played from another app, or stopped recording, that background recording kept writing, and its file stayed in your temp folder until the next start. It now stops 30 seconds after the music stops and deletes its file. While no song is being recorded, Autotape also swaps it for a fresh one every five minutes.
 - **Cover art no longer piles up in your temp folder** Autotape saved a new copy of the cover image each time the song changed and each time you opened Settings, and never deleted them. Now each picture is saved once. Autotape also clears old cover files when it starts, and every hour removes any that haven't been used for three days.
 
 ## [2.7.2] - 2026-12-19
