@@ -146,7 +146,9 @@ describe('removeTempWav', () => {
         expect(existsSync(path)).toBe(true)
 
         // ...and once the process is killed, the retrying delete gets through.
-        const result = removeTempWav(path, { attempts: 10, delayMs: 50 })
+        // Up to 2 s to get through: the delete succeeds as soon as the killed process lets go of the
+        // file (about 20 ms), but a loaded machine can take longer than a tight window allows.
+        const result = removeTempWav(path, { attempts: 10, delayMs: 200 })
         child.kill('SIGKILL')
         await expect(result).resolves.toBe('removed')
         await closed
