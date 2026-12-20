@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,9 +10,11 @@ let testTmpDir: string
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const realTmpdir: () => string = require('os').tmpdir
 
+// `default` is replaced too: the source reaches `os` through it as well as through the named export.
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>()
-  return { ...actual, tmpdir: () => testTmpDir }
+  const tmpdir = () => testTmpDir
+  return { ...actual, tmpdir, default: { ...actual, tmpdir } }
 })
 
 describe('LosslessSourceCache', () => {
@@ -114,35 +116,47 @@ describe('LosslessSourceCache', () => {
     expect(existsSync(wav)).toBe(true)
   })
 
-  // sweepOrphanedLosslessSources() always scans the real os.tmpdir() (matching where
-  // AudioRecorder.start() actually writes captures) rather than an injectable directory,
-  // so — unlike the register()/get() tests above — this exercises the genuine system
-  // temp dir directly instead of the mocked-and-isolated `testTmpDir`. Unique random
-  // filenames keep it from colliding with anything real, with cleanup in `finally`.
+  // sweepOrphanedLosslessSources() scans os.tmpdir(), which the mock above points at `testTmpDir`,
+  // so these tests write only into their own private folder and don't depend on the size of the real temp folder.
   it('sweeps orphaned autotape_*.wav files left in tmpdir, ignoring unrelated files', async () => {
-    const marker = `sweep-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const realDir = realTmpdir()
-    const orphanA = join(realDir, `autotape_${marker}-a.wav`)
-    const orphanB = join(realDir, `autotape_${marker}-b.wav`)
-    const unrelated = join(realDir, `${marker}-notes.txt`)
-    const wrongPrefix = join(realDir, `other_autotape_${marker}-looking.wav`)
-    writeFileSync(orphanA, 'x')
-    writeFileSync(orphanB, 'x')
-    writeFileSync(unrelated, 'x')
-    writeFileSync(wrongPrefix, 'x')
+    const orphanA = join(testTmpDir, 'autotape_sweep-a.wav')
+    const orphanB = join(testTmpDir, 'autotape_sweep-b.wav')
+    const unrelated = join(testTmpDir, 'sweep-notes.txt')
+    const wrongPrefix = join(testTmpDir, 'other_autotape_sweep-looking.wav')
+    const wrongSuffix = join(testTmpDir, 'autotape_sweep-c.txt')
+    for (const p of [orphanA, orphanB, unrelated, wrongPrefix, wrongSuffix]) writeFileSync(p, 'x')
 
+    const { sweepOrphanedLosslessSources } = await import('../LosslessSourceCache')
+    sweepOrphanedLosslessSources()
+
+    expect(existsSync(orphanA)).toBe(false)
+    expect(existsSync(orphanB)).toBe(false)
+    expect(existsSync(unrelated)).toBe(true)
+    expect(existsSync(wrongPrefix)).toBe(true)
+    expect(existsSync(wrongSuffix)).toBe(true)
+  })
+
+  it('only looks at the first MAX_SWEEP_ENTRIES names in a huge tmpdir and leaves the rest alone', async () => {
+    const extra = 3
+    const { sweepOrphanedLosslessSources, MAX_SWEEP_ENTRIES } = await import('../LosslessSourceCache')
+    const names = Array.from({ length: MAX_SWEEP_ENTRIES + extra }, (_, i) => `autotape_big-${i}.wav`)
+    for (const n of names) writeFileSync(join(testTmpDir, n), '')
+
+    sweepOrphanedLosslessSources()
+
+    // Which names fall past the limit depends on the filesystem's listing order, so count them.
+    expect(readdirSync(testTmpDir)).toHaveLength(extra)
+  }, 60_000)
+
+  it('does nothing, without throwing, when tmpdir cannot be listed', async () => {
+    const gone = join(testTmpDir, 'missing')
+    const { sweepOrphanedLosslessSources } = await import('../LosslessSourceCache')
+    const real = testTmpDir
+    testTmpDir = gone
     try {
-      const { sweepOrphanedLosslessSources } = await import('../LosslessSourceCache')
-      sweepOrphanedLosslessSources()
-
-      expect(existsSync(orphanA)).toBe(false)
-      expect(existsSync(orphanB)).toBe(false)
-      expect(existsSync(unrelated)).toBe(true)
-      expect(existsSync(wrongPrefix)).toBe(true)
+      expect(() => sweepOrphanedLosslessSources()).not.toThrow()
     } finally {
-      for (const p of [orphanA, orphanB, unrelated, wrongPrefix]) {
-        try { rmSync(p) } catch { /* already deleted by the sweep, or never existed */ }
-      }
+      testTmpDir = real // afterEach removes the real folder, not the missing one
     }
   })
 })

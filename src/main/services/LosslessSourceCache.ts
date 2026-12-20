@@ -91,7 +91,7 @@ export class LosslessSourceCache {
 const ORPHAN_PREFIX = 'autotape_'
 const ORPHAN_SUFFIX = '.wav'
 /** Defensive cap on how many tmpdir entries a single sweep will process. */
-const MAX_SWEEP_ENTRIES = 5000
+export const MAX_SWEEP_ENTRIES = 5000
 
 /**
  * Delete leftover autotape_*.wav temp files in os.tmpdir() from a prior
