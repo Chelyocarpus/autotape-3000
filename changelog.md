@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.4] - 2026-12-21
+
+### Fixed
+
+- **A song's start is cut from the position your player reports again** Version 2.7.2 added the time since the player's last update before cutting the start of each song. In the logs checked, that moved the cut about 0.17 seconds earlier, which can let the end of the previous song into the start of a file. Autotape cuts from the reported position again, as it did before 2.7.2. The other uses of the current position, such as the mid-song choice, are unchanged.
+
 ## [2.7.3] - 2026-12-20
 
 ### Fixed

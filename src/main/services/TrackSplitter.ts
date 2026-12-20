@@ -109,6 +109,17 @@ export class TrackSplitter extends EventEmitter {
   /** Extra seconds to keep at the start of a warm-promoted recording as a safety buffer. */
   private static readonly WARM_PAD_SEC = 0.1
   /**
+   * The position the start trim of a warm-promoted recording is measured from: the one the player
+   * reported, with no time added. The helper's estimate of where the song is now put the cut about
+   * 170 ms earlier than this on average, which can let the end of the previous song into the
+   * start of the file. A missing, negative or non-finite value counts as 0, as it did before the estimate
+   * existed.
+   */
+  private static _trimPositionMs(track: GsmtcTrack): number {
+    const raw = track.rawPositionMs ?? track.positionMs ?? 0
+    return Number.isFinite(raw) && raw > 0 ? raw : 0
+  }
+  /**
    * How long nothing may be playing before the warm recorder is stopped and its file deleted. A pause
    * shorter than this (or a player that reports "paused" for a moment while it jumps) changes nothing,
    * so a song change right after still finds a warm recorder.
@@ -765,7 +776,7 @@ export class TrackSplitter extends EventEmitter {
       if (warm?.isRunning) {
         // Promote warm recorder as sentinel; trimSec computed using reported position
         // so we keep any new-song audio already buffered in the warm file.
-        const positionSec = (newTrack.positionMs ?? 0) / 1000
+        const positionSec = TrackSplitter._trimPositionMs(newTrack) / 1000
         this._recorder = warm
         this._wireRecorderToSplitter(this._recorder)
         this._recordingStartedAt = warmStartedAt
@@ -783,7 +794,7 @@ export class TrackSplitter extends EventEmitter {
       if (warm?.isRunning) {
         // Subtract the new track's current position so we keep new-song audio
         // that was already captured in the warm file before detection.
-        const positionSec = (newTrack.positionMs ?? 0) / 1000
+        const positionSec = TrackSplitter._trimPositionMs(newTrack) / 1000
         const trimSec = Math.max(0, (Date.now() - warmStartedAt) / 1000 - positionSec - TrackSplitter.WARM_PAD_SEC)
         log(`[Splitter] warm recorder promoted for "${newTrack.title}" (pre-roll=${(trimSec * 1000).toFixed(0)}ms, position=${(positionSec * 1000).toFixed(0)}ms)`)
         this._recorder = warm

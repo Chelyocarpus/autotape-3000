@@ -165,6 +165,22 @@ describe('GsmtcService sentinel position', () => {
     expect(sentinel.title).toBe('')
     expect(sentinel.positionMs).toBe(220)
   })
+
+  it('carries the raw position through the sentinel too, since the start trim is measured from it', () => {
+    const service = new GsmtcService()
+    const trackChanged = vi.fn()
+    service.on('trackChanged', trackChanged)
+    service.start()
+
+    latestLineHandler!(JSON.stringify(track({ positionMs: 180_000, rawPositionMs: 179_000, isPlaying: true })))
+    // The helper's estimate says 700 ms, the player's own last report says 270 ms.
+    latestLineHandler!(JSON.stringify(track({ positionMs: 700, rawPositionMs: 270, isPlaying: true })))
+
+    const sentinel = trackChanged.mock.calls[1][1] as GsmtcTrack
+    expect(sentinel.title).toBe('')
+    expect(sentinel.positionMs).toBe(700)
+    expect(sentinel.rawPositionMs).toBe(270)
+  })
 })
 
 describe('GsmtcService display preview while metadata is pending', () => {
@@ -649,9 +665,10 @@ describe('GsmtcService jump back to the start that this app asked for', () => {
   it('with expectRestart(), the jump is not a track change and the position is updated', () => {
     const { svc, changed } = startedMidSong()
     svc.expectRestart(5_000)
-    latestLineHandler!(line({ positionMs: 100 }))
+    latestLineHandler!(line({ positionMs: 100, rawPositionMs: 90 }))
     expect(changed).not.toHaveBeenCalled()
     expect(svc.currentTrack.positionMs).toBe(100)
+    expect(svc.currentTrack.rawPositionMs).toBe(90)
     // ...and the next ordinary updates carry on as before.
     latestLineHandler!(line({ positionMs: 1_100 }))
     expect(changed).not.toHaveBeenCalled()

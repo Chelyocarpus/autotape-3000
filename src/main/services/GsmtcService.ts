@@ -566,6 +566,7 @@ export class GsmtcService extends EventEmitter {
       this._currentTrack = {
         ...prev,
         positionMs: track.positionMs,
+        rawPositionMs: track.rawPositionMs,
         durationMs: track.durationMs,
         canSeek: track.canSeek,
         isPlaying: track.isPlaying
@@ -588,7 +589,8 @@ export class GsmtcService extends EventEmitter {
           // TrackSplitter uses this to compute how much warm-recorder pre-roll to trim,
           // and treating an already-nonzero reset position as 0 over-trims into the
           // start of the new track's real audio.
-          positionMs: track.positionMs
+          positionMs: track.positionMs,
+          rawPositionMs: track.rawPositionMs
         }
         this._prevTrackBeforeReset = { ...prev }
         this._metadataPending = true

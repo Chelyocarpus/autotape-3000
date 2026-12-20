@@ -300,10 +300,14 @@ static async Task<GsmtcTrack?> GetSessionTrackAsync(
     }
 
     long positionMs = 0;
+    long rawPositionMs = 0;
     long durationMs = 0;
     try
     {
         var timeline = session.GetTimelineProperties();
+        // As the player reported it, as of its last update, with no time added. The start trim of a
+        // recording uses this one; positionMs below is the estimate of where the song is now.
+        rawPositionMs = Math.Max(0, (long)timeline.Position.TotalMilliseconds);
         var now = DateTimeOffset.UtcNow;
         durationMs = TimelineMath.DurationMs(timeline.StartTime, timeline.EndTime);
         positionMs = TimelineMath.PositionMs(
@@ -336,6 +340,7 @@ static async Task<GsmtcTrack?> GetSessionTrackAsync(
         albumArtMime = "",
         sourceAppId = appId,
         positionMs = positionMs,
+        rawPositionMs = rawPositionMs,
         durationMs = durationMs,
         canSeek = canSeek,
         isPlaying = isPlaying
@@ -387,6 +392,7 @@ sealed class GsmtcTrack
     public string albumArtMime { get; set; } = "";
     public string sourceAppId { get; set; } = "";
     public long positionMs { get; set; }
+    public long rawPositionMs { get; set; }
     public long durationMs { get; set; }
     public bool canSeek { get; set; }
     public bool isPlaying { get; set; }

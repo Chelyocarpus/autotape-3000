@@ -294,6 +294,83 @@ describe('TrackSplitter', () => {
     expect(finished[0]).toMatchObject({ title: 'Song A', album: 'Album', status: 'ok', durationSec: 5 })
   })
 
+  describe('start trim of a warm-promoted recording', () => {
+    // The warm recorder started at T0 and the song is detected 2 s later. The helper's estimate of
+    // where the song is now (positionMs) is 170 ms larger than what the player last reported
+    // (rawPositionMs). The trim is measured from the reported one, so the cut is not 170 ms earlier.
+    async function songBTrim(songB: GsmtcTrack): Promise<number | undefined> {
+      const T0 = 5_000_000
+      vi.setSystemTime(T0)
+      const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      splitter.startListening(makeSettings())
+
+      vi.setSystemTime(T0 + 2_000)
+      gsmtc.emit('trackChanged', track({ isPlaying: false }), songB)
+      await flush()
+
+      vi.setSystemTime(T0 + 9_000)
+      gsmtc.emit('trackChanged', songB, track({ artist: 'Artist C', title: 'Song C', positionMs: 0, isPlaying: true }))
+      await flush()
+
+      expect(encodeMock).toHaveBeenCalledTimes(1)
+      return encodeMock.mock.calls[0][0].startSec
+    }
+
+    it('uses the reported position, not the estimate', async () => {
+      const trimSec = await songBTrim(track({ title: 'Song B', positionMs: 450, rawPositionMs: 280, isPlaying: true }))
+      // 2.000 s since the warm recorder started - 0.280 s reported position - 0.1 s pad
+      expect(trimSec).toBeCloseTo(1.62, 2)
+    })
+
+    it('uses the estimate when the helper sends no reported position', async () => {
+      const trimSec = await songBTrim(track({ title: 'Song B', positionMs: 450, isPlaying: true }))
+      // 2.000 - 0.450 - 0.1
+      expect(trimSec).toBeCloseTo(1.45, 2)
+    })
+
+    it('uses the reported position when it is 0, not the estimate', async () => {
+      const trimSec = await songBTrim(track({ title: 'Song B', positionMs: 450, rawPositionMs: 0, isPlaying: true }))
+      // 2.000 - 0 - 0.1
+      expect(trimSec).toBeCloseTo(1.9, 2)
+    })
+
+    it('treats an unusable reported position as 0 and never trims a negative amount', async () => {
+      const trimSec = await songBTrim(track({ title: 'Song B', positionMs: 450, rawPositionMs: -500, isPlaying: true }))
+      expect(trimSec).toBeCloseTo(1.9, 2)
+    })
+
+    it('keeps the cut inside the recording when the position is larger than what was captured', async () => {
+      const trimSec = await songBTrim(track({ title: 'Song B', positionMs: 450, rawPositionMs: 60_000, isPlaying: true }))
+      expect(trimSec).toBe(0)
+    })
+  })
+
+  it('measures the start trim of a sentinel capture from the reported position too', async () => {
+    const T0 = 6_000_000
+    vi.setSystemTime(T0)
+    const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    splitter.startListening(makeSettings())
+
+    vi.setSystemTime(T0 + 3_000)
+    const sentinel = track({ title: '', artist: '', isPlaying: true, positionMs: 700, rawPositionMs: 270 })
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), sentinel)
+    await flush()
+
+    // The real title arrives; the song then ends so the recording is encoded and its trim can be read.
+    vi.setSystemTime(T0 + 3_500)
+    gsmtc.emit('trackMetadataUpdated', track({ title: 'Song B', artist: 'Artist B', isPlaying: true }))
+    await flush()
+    vi.setSystemTime(T0 + 10_000)
+    gsmtc.emit('trackChanged', track({ title: 'Song B', artist: 'Artist B' }), track({ artist: 'Artist C', title: 'Song C', positionMs: 0, isPlaying: true }))
+    await flush()
+
+    expect(encodeMock).toHaveBeenCalledTimes(1)
+    // 3.000 s since the warm recorder started - 0.270 s reported position - 0.1 s pad
+    expect(encodeMock.mock.calls[0][0].startSec).toBeCloseTo(2.63, 2)
+  })
+
   it('drops a recording shorter than minSaveSeconds on track change and tags the reason accordingly', async () => {
     const T0 = 2_000_000
     vi.setSystemTime(T0)

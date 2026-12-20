@@ -37,6 +37,12 @@ export interface GsmtcTrack {
    * reported it, so this is the position as of the moment the line was written.
    */
   positionMs?: number
+  /**
+   * The position exactly as the player last reported it, with no time added. The start trim of a
+   * recording was built on this value, so it keeps using it. Absent from an older helper: use
+   * positionMs then.
+   */
+  rawPositionMs?: number
   /** Song length in ms; absent or 0 when the player doesn't say (live radio, some browsers). */
   durationMs?: number
   /** True when the player lets another app jump to a position. Absent means unknown (no). */
