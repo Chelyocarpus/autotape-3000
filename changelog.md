@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cover art no longer piles up in your temp folder** Autotape saved a new copy of the cover image each time the song changed and each time you opened Settings, and never deleted them. Now each picture is saved once. Autotape also clears old cover files when it starts, and every hour removes any that haven't been used for three days.
 - **The window says when the recorder has stopped** When the recorder stopped by itself during a song, the window kept showing "Recording" with a running counter although nothing was being saved. It now shows "Waiting for next song" and says why. The next song records as usual, and the button still stops everything.
 - **A song the recorder lost isn't saved from the middle** If the recorder stopped before the player had sent the song's title, the title arriving started a new recording of the rest of that song, right after Autotape had said the song wasn't saved. Autotape now waits for the next song.
-- **A recorder that can't start gives one clear message** Autotape lists the song as not saved and waits for the next one, instead of leaving a half-started recording behind.
+- **A recorder that fails to start no longer leaves a half-started recording** Autotape lists the song as not saved and waits for the next one.
 
 ## [2.7.2] - 2026-12-19
 

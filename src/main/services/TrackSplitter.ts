@@ -872,7 +872,22 @@ export class TrackSplitter extends EventEmitter {
     return !!track.title && track.title !== track.sourceAppId
   }
 
-  /** Forget the song that was being recorded: its timing, its length timer and the power-save blocker. */
+  /**
+   * Forget the song that was being recorded: its timing, its length timer and the power-save blocker.
+   * Used when the recorder dies (`_onActiveRecorderDied`) and when it cannot be started
+   * (`_abandonFailedStart`), where no save follows.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The PC kept awake for a song nobody records: the power-save blocker is released on both of those
+   *   paths. `_releasePowerSaveBlocker` does nothing when none is held, so a second call is harmless.
+   * - A length read that fires into the next song: the timer scheduled for the lost song is cleared,
+   *   so it cannot set `_songMs` for the song that follows.
+   * - Figures of one song leaking into the next: the song, its start time, the trim, the "started late"
+   *   and "missing start" counts and the pending-metadata flag are reset together, so no path can clear
+   *   some and forget others.
+   * - Called from event handlers: it only assigns, clears a timer and releases the blocker, so it does
+   *   not throw of its own accord.
+   */
   private _clearSongState(): void {
     this._currentTrack = null
     this._recordingStartedAt = 0
