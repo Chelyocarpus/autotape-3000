@@ -688,3 +688,168 @@ describe('GsmtcService jump back to the start that this app asked for', () => {
     expect(changed).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('GsmtcService telling a song that ran out from one changed by hand', () => {
+  const LENGTH = 217_160
+  const old = (overrides: Partial<GsmtcTrack> = {}): string =>
+    JSON.stringify(track({ title: 'Old', durationMs: LENGTH, ...overrides }))
+  const next = (overrides: Partial<GsmtcTrack> = {}): string =>
+    JSON.stringify(track({ title: 'New', durationMs: 256_986, ...overrides }))
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    latestLineHandler = null
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.mocked(console.log).mockRestore()
+  })
+
+  /** The old song is playing, `leftMs` before its end; returns the `info` of every change from here on. */
+  function playing(leftMs: number, overrides: Partial<GsmtcTrack> = {}): { svc: GsmtcService; ranOut: boolean[] } {
+    const svc = new GsmtcService()
+    svc.start()
+    latestLineHandler!(old({ positionMs: LENGTH - leftMs, ...overrides }))
+    const ranOut: boolean[] = []
+    svc.on('trackChanged', (_old, _new, info) => ranOut.push(info.ranOut))
+    return { svc, ranOut }
+  }
+  /** As the measured player does it: the position goes back first, the new title follows. */
+  function changeSong(): void {
+    latestLineHandler!(old({ positionMs: 27, durationMs: 256_986 }))
+    vi.advanceTimersByTime(53)
+    latestLineHandler!(old({ positionMs: 80, durationMs: 256_986 }))
+    vi.advanceTimersByTime(79)
+    latestLineHandler!(next({ positionMs: 158 }))
+  }
+
+  it('a song that reached its end has run out', () => {
+    const { ranOut } = playing(4_500)
+    vi.advanceTimersByTime(4_450)
+    changeSong()
+    expect(ranOut).toEqual([true])
+  })
+
+  it('so has one that ends 1.3 s short, as after a jump within the song', () => {
+    const { ranOut } = playing(4_500)
+    vi.advanceTimersByTime(3_200)
+    changeSong()
+    expect(ranOut).toEqual([true])
+  })
+
+  it('a song with minutes left was changed by hand', () => {
+    const { ranOut } = playing(150_000)
+    vi.advanceTimersByTime(4_000)
+    changeSong()
+    expect(ranOut).toEqual([false])
+  })
+
+  it('"next" pressed 2.5 s before the end is still by hand', () => {
+    const { ranOut } = playing(6_500)
+    vi.advanceTimersByTime(4_000)
+    changeSong()
+    expect(ranOut).toEqual([false])
+  })
+
+  it('is told apart when title and position change in one line', () => {
+    const { ranOut } = playing(1_000)
+    vi.advanceTimersByTime(950)
+    latestLineHandler!(next({ positionMs: 40 }))
+    expect(ranOut).toEqual([true])
+  })
+
+  it('claims nothing when the player gives no length', () => {
+    const { ranOut } = playing(1_000, { durationMs: 0 })
+    vi.advanceTimersByTime(950)
+    changeSong()
+    expect(ranOut).toEqual([false])
+  })
+
+  it('claims nothing when the new title comes while the position is still the old song', () => {
+    const { ranOut } = playing(1_000)
+    vi.advanceTimersByTime(500)
+    latestLineHandler!(next({ positionMs: LENGTH - 500, durationMs: LENGTH }))
+    expect(ranOut).toEqual([false])
+  })
+
+  it('does not count a paused song as playing on to its end', () => {
+    const { ranOut } = playing(60_000, { isPlaying: false })
+    vi.advanceTimersByTime(59_000)
+    latestLineHandler!(next({ positionMs: 40 }))
+    expect(ranOut).toEqual([false])
+  })
+
+  it('does not take a jump in one app for the start of a song in another', () => {
+    const { svc } = playing(1_000)
+    const infos: unknown[] = []
+    svc.on('trackChanged', (_old, _new, info) => infos.push(info))
+    vi.advanceTimersByTime(950)
+    latestLineHandler!(old({ positionMs: 2, isPlaying: false })) // the queue ended
+    vi.advanceTimersByTime(3_000)
+    latestLineHandler!(next({ positionMs: 100, sourceAppId: 'Other.exe' }))
+    expect(infos.at(-1)).toEqual({ ranOut: false, wentBackAt: null })
+  })
+
+  it('does not carry over to the next change: "next" right after a song ran out is by hand', () => {
+    const { ranOut } = playing(1_000)
+    vi.advanceTimersByTime(950)
+    changeSong()
+    vi.advanceTimersByTime(300)
+    latestLineHandler!(JSON.stringify(track({ title: 'Third', positionMs: 20, durationMs: 180_000 })))
+    expect(ranOut).toEqual([true, false])
+  })
+
+  it('tells when the position first went back, also when the player corrects it before the title', () => {
+    const { svc } = playing(150_000)
+    const seen: (number | null)[] = []
+    svc.on('trackChanged', (_old, _new, info) => seen.push(info.wentBackAt))
+    vi.advanceTimersByTime(683)
+    const jumpedAt = Date.now() - 2
+    // As logged: 2 ms, 63 ms, then corrected to 36 ms, and only then the new title.
+    latestLineHandler!(old({ positionMs: 2 }))
+    vi.advanceTimersByTime(82)
+    latestLineHandler!(old({ positionMs: 63 }))
+    vi.advanceTimersByTime(167)
+    latestLineHandler!(old({ positionMs: 36 }))
+    vi.advanceTimersByTime(242)
+    latestLineHandler!(next({ positionMs: 279 }))
+    expect(seen).toEqual([jumpedAt])
+  })
+
+  it('has no such moment when the position never went back', () => {
+    const { svc } = playing(150_000)
+    const seen: (number | null)[] = []
+    svc.on('trackChanged', (_old, _new, info) => seen.push(info.wentBackAt))
+    latestLineHandler!(next({ positionMs: LENGTH - 150_000 }))
+    expect(seen).toEqual([null])
+  })
+
+  it('forgets a jump to the start that no new title followed', () => {
+    const { ranOut } = playing(1_000, { positionMs: 2_500, durationMs: 3_000 })
+    latestLineHandler!(old({ positionMs: 0 }))
+    vi.advanceTimersByTime(6_000)
+    latestLineHandler!(next({ positionMs: 5_900 }))
+    expect(ranOut.at(-1)).toBe(false)
+  })
+
+  it('sees the position go back in an answer to a question, not only in a line', async () => {
+    const { svc, ranOut } = playing(1_000)
+    vi.advanceTimersByTime(950)
+    const asked = svc.snapshot()
+    latestLineHandler!(JSON.stringify({ reply: 1, ok: true, track: JSON.parse(old({ positionMs: 30, durationMs: 256_986 })) }))
+    await asked
+    latestLineHandler!(next({ positionMs: 40 }))
+    expect(ranOut).toEqual([true])
+  })
+
+  it('does not mix two apps: a song starting in another player did not end this one', () => {
+    const { ranOut } = playing(1_000)
+    vi.advanceTimersByTime(500)
+    latestLineHandler!(next({ positionMs: 40, sourceAppId: 'Other.exe' }))
+    expect(ranOut).toEqual([false])
+  })
+})
