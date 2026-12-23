@@ -4,6 +4,7 @@ import { createInterface } from 'readline'
 import { join } from 'path'
 import { app } from 'electron'
 import { log, logDebug } from './log'
+import { RAN_OUT_MAX_LEFT_MS } from './cutTiming'
 import type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
 
 export type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
@@ -59,14 +60,23 @@ export function isLikelyNextTrack(prev: GsmtcTrack, next: GsmtcTrack): boolean {
   return prevPos >= 15_000 && nextPos + 2_500 < prevPos
 }
 
+/** How a song change came about, sent along with 'trackChanged'. */
+export interface TrackChangeInfo {
+  /**
+   * The old song had played to its end. False when it was changed by hand, and also when that can't
+   * be told (the player gave no song length, or its position did not go back to the start).
+   */
+  ranOut: boolean
+}
+
 export declare interface GsmtcService {
-  on(event: 'trackChanged', listener: (oldTrack: GsmtcTrack, newTrack: GsmtcTrack) => void): this
+  on(event: 'trackChanged', listener: (oldTrack: GsmtcTrack, newTrack: GsmtcTrack, info: TrackChangeInfo) => void): this
   on(event: 'trackMetadataUpdated', listener: (track: GsmtcTrack) => void): this
   on(event: 'trackDisplayUpdated', listener: (track: GsmtcTrack) => void): this
   on(event: 'artworkUpdated', listener: (track: GsmtcTrack) => void): this
   on(event: 'playStateChanged', listener: (isPlaying: boolean) => void): this
   on(event: 'error', listener: (err: Error) => void): this
-  emit(event: 'trackChanged', oldTrack: GsmtcTrack, newTrack: GsmtcTrack): boolean
+  emit(event: 'trackChanged', oldTrack: GsmtcTrack, newTrack: GsmtcTrack, info: TrackChangeInfo): boolean
   emit(event: 'trackMetadataUpdated', track: GsmtcTrack): boolean
   emit(event: 'trackDisplayUpdated', track: GsmtcTrack): boolean
   emit(event: 'artworkUpdated', track: GsmtcTrack): boolean
@@ -84,6 +94,12 @@ export class GsmtcService extends EventEmitter {
   private static readonly HEALTHY_RUN_MS = 3_000
   private static readonly BASE_RESTART_DELAY_MS = 1_000
   private static readonly MAX_RESTART_DELAY_MS = 30_000
+  /** A position this close to 0:00 can be the beginning of a new song. */
+  private static readonly SONG_START_MAX_MS = 3_000
+  /** How far the position must fall behind where it should be to count as going back. */
+  private static readonly WENT_BACK_MIN_MS = 1_000
+  /** How long after the position went back a new title still belongs to that same change. */
+  private static readonly WENT_BACK_VALID_MS = 5_000
 
   private _currentTrack: GsmtcTrack = EMPTY_TRACK
   private _scriptPath: string
@@ -110,6 +126,9 @@ export class GsmtcService extends EventEmitter {
   // The newest line the helper wrote and when it arrived. `_currentTrack` only changes on song and
   // play-state changes, so it can be minutes old; this is what the position estimate is based on.
   private _latest: { track: GsmtcTrack; at: number } | null = null
+  // The last time the position went back to the start, and how much of the old song was left then
+  // (null = unknown length). Players report this a moment before the new title.
+  private _wentBack: { leftMs: number | null; at: number } | null = null
   // While set (an epoch ms deadline), a jump back to the start of the same song is something this
   // app asked for, not a repeat or a skip, and must not be reported as a track change.
   private _expectRestartUntil = 0
@@ -142,13 +161,40 @@ export class GsmtcService extends EventEmitter {
   }
 
   /**
+   * Remember the newest reading, and when it shows the position going back to the start, how much of
+   * the old song was left. Must see every reading (lines and snapshots), or a jump is missed.
+   */
+  private _noteReading(track: GsmtcTrack): void {
+    const at = Date.now()
+    const last = this._latest
+    const expectedMs = this.estimatePositionMs(at)
+    if (last && expectedMs !== null && (last.track.sourceAppId ?? '') === (track.sourceAppId ?? '')) {
+      const pos = track.positionMs ?? 0
+      if (pos <= GsmtcService.SONG_START_MAX_MS && pos + GsmtcService.WENT_BACK_MIN_MS < expectedMs) {
+        const lengthMs = last.track.durationMs ?? 0
+        this._wentBack = { leftMs: lengthMs > 0 ? Math.max(0, lengthMs - expectedMs) : null, at }
+      }
+    }
+    this._latest = { track, at }
+  }
+
+  /** Whether the song change being reported now is the old song running out. Answers once per change. */
+  private _takeChangeInfo(): TrackChangeInfo {
+    const back = this._wentBack
+    this._wentBack = null
+    const ageMs = back ? Date.now() - back.at : -1
+    const current = back !== null && ageMs >= 0 && ageMs <= GsmtcService.WENT_BACK_VALID_MS
+    return { ranOut: current && back.leftMs !== null && back.leftMs <= RAN_OUT_MAX_LEFT_MS }
+  }
+
+  /**
    * Ask the helper for the player's state right now, instead of the last line it happened to send.
    * Resolves to null if the helper doesn't answer in time or has no session; never rejects.
    */
   async snapshot(timeoutMs = 1_000): Promise<GsmtcTrack | null> {
     const reply = await this._sendCommand({ cmd: 'snapshot' }, timeoutMs)
     if (!reply.ok || !reply.track) return null
-    this._latest = { track: reply.track, at: Date.now() }
+    this._noteReading(reply.track)
     return reply.track
   }
 
@@ -253,6 +299,7 @@ export class GsmtcService extends EventEmitter {
     const next = sourceFilter?.trim() || 'auto'
     if (next === this._sourceFilter) return
     this._sourceFilter = next
+    this._wentBack = null
     // Restart the persistent process so it picks up the new source filter
     if (this._process) {
       this._process.kill()
@@ -407,7 +454,10 @@ export class GsmtcService extends EventEmitter {
       this._settleAllCommands('helper-exited', proc)
       // The last line came from this process: once it is gone it says nothing about where the
       // player is now.
-      if (this._process === proc) this._latest = null
+      if (this._process === proc) {
+        this._latest = null
+        this._wentBack = null
+      }
       if (this._readline === rl) {
         this._readline.close()
         this._readline = null
@@ -506,7 +556,7 @@ export class GsmtcService extends EventEmitter {
   private _handleTrack(track: GsmtcTrack): void {
     const prev = this._currentTrack
     const pos = (track.positionMs ?? 0)
-    this._latest = { track, at: Date.now() }
+    this._noteReading(track)
     logDebug(`[GSMTC] update pos=${pos}ms isPlaying=${track.isPlaying} title="${track.title}" artist="${track.artist}" pending=${this._metadataPending}`)
 
     // Waiting for real metadata after a position-reset early-stop sentinel.
@@ -563,6 +613,7 @@ export class GsmtcService extends EventEmitter {
     // song is the same and still playing, so it is not a new track: just note the new position.
     if (this._expectRestartUntil > Date.now() && tracksEqual(prev, track) && isLikelyNextTrack(prev, track)) {
       log(`[GSMTC] position reset to ${pos}ms is the restart this app asked for — not a track change`)
+      this._wentBack = null
       this._currentTrack = {
         ...prev,
         positionMs: track.positionMs,
@@ -595,11 +646,11 @@ export class GsmtcService extends EventEmitter {
         this._metadataPendingPollCount = 0
         this._pendingPreviewSent = false
         this._currentTrack = sentinel
-        this.emit('trackChanged', prev, sentinel)
+        this.emit('trackChanged', prev, sentinel, this._takeChangeInfo())
       } else {
         log(`[GSMTC] trackChanged: "${prev.title}" → "${track.title}" by "${track.artist}"`)
         this._currentTrack = track
-        this.emit('trackChanged', prev, track)
+        this.emit('trackChanged', prev, track, this._takeChangeInfo())
         // Fetch artwork for real track changes (including initial empty→track detection on startup)
         if (track.title) void this._fetchArtworkForTrack(track)
       }

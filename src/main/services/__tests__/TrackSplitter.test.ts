@@ -102,6 +102,13 @@ vi.mock('../TempFileRemoval', () => ({
   removeTempWav: vi.fn().mockResolvedValue('removed')
 }))
 
+// At a song change the old recorder runs on until the cut. These tests are about what happens around
+// that, so the wait is switched off here; TrackSplitter.cut.test.ts covers it with the real values.
+vi.mock('../cutTiming', async (original) => ({
+  ...(await original<typeof import('../cutTiming')>()),
+  CUT_TAIL_MAX_MS: 0
+}))
+
 vi.mock('../LosslessSourceCache', () => ({
   LosslessSourceCache: { register: vi.fn(), get: vi.fn(() => null) }
 }))
@@ -281,14 +288,15 @@ describe('TrackSplitter', () => {
     // capture buffer — a fast stop here would risk truncating the tail of the song.
     expect(warmForSongA.stopCalls).toEqual([{ fast: false }])
 
-    // trimSec = (2000ms warm-to-trackChanged gap)/1000 - positionSec(0.05) - WARM_PAD(0.1) = 1.85
-    // actualSwitchAt = (T0+7000) - positionMs_B(80) = T0+6920
-    // durationSec = (actualSwitchAt - warmStartedAt(T0))/1000 - trimSec = 6.92 - 1.85 = 5.07 -> rounds to 5
+    // Both songs are cut 0.25 s after the player began the new one (changed by hand), and the file
+    // begins 0.34 s after the recorder was launched (the usual delay: there is no real file here).
+    // trimSec = 2.00 - positionSec(0.05) + 0.25 - 0.34 = 1.86
+    // durationSec = switch to switch = (7.00 - 0.08) - (2.00 - 0.05) = 4.97 -> rounds to 5
     expect(encodeMock).toHaveBeenCalledTimes(1)
     const { bitrateKbps: bitrate, startSec: trimSec, durationSec: maxDurationSec } = encodeMock.mock.calls[0][0]
     expect(bitrate).toBe(320)
-    expect(trimSec).toBeCloseTo(1.85, 2)
-    expect(maxDurationSec).toBeCloseTo(5.07, 2)
+    expect(trimSec).toBeCloseTo(1.86, 2)
+    expect(maxDurationSec).toBeCloseTo(4.97, 2)
 
     expect(finished).toHaveLength(1)
     expect(finished[0]).toMatchObject({ title: 'Song A', album: 'Album', status: 'ok', durationSec: 5 })
@@ -2280,9 +2288,9 @@ describe('TrackSplitter: recording started mid-song', () => {
       await splitter.stopListening()
       await flush()
       // Audio from before the jump is thrown away: 5 s of the warm file, less the 0.4 s of song already
-      // played and the safety pad.
+      // played, plus the 0.25 s the sound follows by, less the recorder's 0.34 s start delay.
       const trimSec = encodeMock.mock.calls[0][0].startSec as number
-      expect(trimSec).toBeCloseTo(5 - 0.4 - 0.1, 1)
+      expect(trimSec).toBeCloseTo(5 - 0.4 + 0.25 - 0.34, 1)
       expect(finished[0].startedLateSec).toBeUndefined()
     })
 
@@ -3546,8 +3554,8 @@ describe('TrackSplitter: incomplete songs', () => {
       gsmtc.emit('trackChanged', track({ isPlaying: true, title: '' }), songA)
       await flush()
 
-      // Started 10 s ago (OVERLAP + 8 s), minus the 0.1 s pad, not 310 s as for the old recorder.
-      expect(internals(splitter)._trimSec).toBeCloseTo(OVERLAP / 1000 + 8 - 0.1, 1)
+      // Started 10 s ago (OVERLAP + 8 s), plus the 0.25 s the sound follows by, not 310 s as for the old recorder.
+      expect(internals(splitter)._trimSec).toBeCloseTo(OVERLAP / 1000 + 8 + 0.25, 2)
     })
 
     it('promotes the old recorder for a song change during the overlap, and the replacement becomes the next warm one', async () => {

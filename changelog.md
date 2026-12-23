@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.4] - 2026-12-23
+
+### Fixed
+
+- **Songs are cut closer to where the sound changes** When a song plays to its end, your player keeps sounding for about a second after it reports the next song. Autotape cut too early, so the end of one song could land at the start of the next file. It now cuts later when a song ran out, and right away when you pick a song or press next.
+- **A song skipped right after it started is listed as skipped** If a song was over before its recording had begun, it could show up as an error.
+
 ## [2.7.3] - 2026-12-20
 
 ### Fixed

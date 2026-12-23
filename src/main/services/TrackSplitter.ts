@@ -1,13 +1,14 @@
 import { EventEmitter } from 'events'
 import { renameSync, unlinkSync } from 'fs'
 import { powerSaveBlocker } from 'electron'
-import type { GsmtcService, GsmtcTrack } from './GsmtcService'
+import type { GsmtcService, GsmtcTrack, TrackChangeInfo } from './GsmtcService'
 import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording } from './AudioEncoder'
 import { removeTempWav } from './TempFileRemoval'
+import { CUT_AFTER_BY_HAND_SEC, CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec } from './cutTiming'
 import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
@@ -55,8 +56,12 @@ interface FinalizeArgs {
   tmpWav: string
   durationSec: number
   dropIfShortOnTrackChange: boolean
+  /** Where the song starts in the file, in seconds. */
   trimSec?: number
+  /** The song's precise length in seconds. */
   maxDurationSec?: number
+  /** Save everything the file holds after the start instead of cutting at maxDurationSec. */
+  keepToEnd?: boolean
   /** Ms of the song's start that this recording is missing; 0 or absent when it has all of it. */
   startedLateMs?: number
   /** Ms of the song's start this recording is missing, however small; counted as covered by the end check. */
@@ -106,8 +111,6 @@ export declare interface TrackSplitter {
 
 export class TrackSplitter extends EventEmitter {
   private static readonly DEFAULT_MIN_SAVE_SECONDS = 0
-  /** Extra seconds to keep at the start of a warm-promoted recording as a safety buffer. */
-  private static readonly WARM_PAD_SEC = 0.1
   /**
    * How long nothing may be playing before the warm recorder is stopped and its file deleted. A pause
    * shorter than this (or a player that reports "paused" for a moment while it jumps) changes nothing,
@@ -175,7 +178,8 @@ export class TrackSplitter extends EventEmitter {
   private _warmIdleTimer: ReturnType<typeof setTimeout> | null = null
   // The warm recorder was stopped because nothing played for a while; it is not restarted until music does.
   private _warmIdle = false
-  // Seconds of pre-roll captured before the track actually started (warm-promotion offset).
+  // Seconds from launching the recorder to where this song is cut in. On the clock, not in the file:
+  // the file begins a little after the launch (see captureLagSec), which is taken off when it is saved.
   private _trimSec = 0
   private _powerSaveBlockerId: number | null = null
   // Pending restart timer for the warm recorder — prevents tight restart loops on ffmpeg exit.
@@ -631,12 +635,19 @@ export class TrackSplitter extends EventEmitter {
 
   private _onTrackChanged = (
     _old: GsmtcTrack,
-    newTrack: GsmtcTrack
+    newTrack: GsmtcTrack,
+    info?: TrackChangeInfo
   ): void => {
     if (!this._active) return
-    // Capture exact event timestamp — this is when position 0:00 of the new track
-    // was reported, which is the hard cut point for the outgoing recording.
     const trackChangedAt = Date.now()
+    // When the player began the new song: a position of 200 ms means 200 ms ago. Only when it is
+    // playing: a paused song's position is where it was left, not time that has passed since the
+    // switch, and subtracting it would cut the end off the song being saved.
+    const switchedAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
+    // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
+    // Both songs are cut at this one moment, so nothing is lost or doubled between them.
+    const ranOut = info?.ranOut === true
+    const cutAt = switchedAt + cutAfterSwitchSec(ranOut) * 1000
 
     // A prompt, a restart or a wait is open. The same song with late metadata (album, artwork) is
     // not a change; the helper's reading of our own jump to the start is not one either. Anything
@@ -741,10 +752,7 @@ export class TrackSplitter extends EventEmitter {
         missingStartMs: outgoingMissingStartMs,
         songMs: outgoingSongMs,
         endedBy: 'next-song',
-        // Back-date by the new song's position only when it is actually playing: a paused song's
-        // position is where it was left, not time that has passed since the switch, and
-        // subtracting it would cut the end off the song being saved.
-        stopAt: newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
+        stopAt: cutAt
       })
       return
     }
@@ -763,29 +771,23 @@ export class TrackSplitter extends EventEmitter {
     } else if (!newTrack.title && newTrack.isPlaying) {
       log('[Splitter] sentinel — starting immediate capture (no title yet)')
       if (warm?.isRunning) {
-        // Promote warm recorder as sentinel; trimSec computed using reported position
-        // so we keep any new-song audio already buffered in the warm file.
-        const positionSec = (newTrack.positionMs ?? 0) / 1000
         this._recorder = warm
         this._wireRecorderToSplitter(this._recorder)
         this._recordingStartedAt = warmStartedAt
-        this._trimSec = Math.max(0, (Date.now() - warmStartedAt) / 1000 - positionSec - TrackSplitter.WARM_PAD_SEC)
+        this._trimSec = Math.max(0, (cutAt - warmStartedAt) / 1000)
         this._noteMissingStart(newTrack.positionMs, Date.now() - warmStartedAt)
         this._pendingMetadataUpdate = true
         this._currentTrack = newTrack
-        log(`[Splitter] warm recorder promoted as sentinel (pre-roll=${(this._trimSec * 1000).toFixed(0)}ms, position=${(positionSec * 1000).toFixed(0)}ms)`)
+        log(`[Splitter] warm recorder promoted as sentinel (pre-roll=${(this._trimSec * 1000).toFixed(0)}ms, position=${newTrack.positionMs ?? 0}ms, ranOut=${ranOut})`)
         this._acquirePowerSaveBlocker()
         this._startWarmRecorder()
       } else {
-        this._startRecordingImmediate(newTrack)
+        this._startRecordingImmediate(newTrack, cutAt)
       }
     } else if (newTrack.isPlaying && newTrack.title) {
       if (warm?.isRunning) {
-        // Subtract the new track's current position so we keep new-song audio
-        // that was already captured in the warm file before detection.
-        const positionSec = (newTrack.positionMs ?? 0) / 1000
-        const trimSec = Math.max(0, (Date.now() - warmStartedAt) / 1000 - positionSec - TrackSplitter.WARM_PAD_SEC)
-        log(`[Splitter] warm recorder promoted for "${newTrack.title}" (pre-roll=${(trimSec * 1000).toFixed(0)}ms, position=${(positionSec * 1000).toFixed(0)}ms)`)
+        const trimSec = Math.max(0, (cutAt - warmStartedAt) / 1000)
+        log(`[Splitter] warm recorder promoted for "${newTrack.title}" (pre-roll=${(trimSec * 1000).toFixed(0)}ms, position=${newTrack.positionMs ?? 0}ms, ranOut=${ranOut})`)
         this._recorder = warm
         this._wireRecorderToSplitter(this._recorder)
         this._recordingStartedAt = warmStartedAt
@@ -799,7 +801,7 @@ export class TrackSplitter extends EventEmitter {
       } else {
         log(`[Splitter] starting recording for "${newTrack.title}" (no warm recorder)`)
         // Capture begins now, so whatever the player reports as already played is not on the file.
-        this._startRecording(newTrack, { startPositionMs: newTrack.positionMs })
+        this._startRecording(newTrack, { startPositionMs: newTrack.positionMs, cutAt })
       }
     } else {
       log(`[Splitter] not starting: isPlaying=${newTrack.isPlaying} title="${newTrack.title}"`)
@@ -811,13 +813,7 @@ export class TrackSplitter extends EventEmitter {
     // buffer before closing the file — prevents the tail of the song being cut off.
     // Since the new recording is already running via the warm recorder, both
     // ffmpeg processes can safely overlap on the same DirectShow device simultaneously.
-    // Back-calculate the true audio switch moment: if GSMTC fires with positionMs=200,
-    // the new song's audio was already playing for 200ms before we received the event.
-    // Subtract that offset so the outgoing recording is cut at the real crossover point,
-    // preventing any of the next song's audio from bleeding into the previous song's file.
-    // Only when the new song is playing: a paused song's position is where it was left, not time
-    // that has passed since the switch, and subtracting it would cut the end off the song being saved.
-    const actualSwitchAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
+    // It keeps capturing until the cut, which can be more than a second from now.
     void this._stopAndFinalizeDetached(outgoingRecorder, outgoingTrack, outgoingStartedAt, {
       dropIfShortOnTrackChange: true,
       fastStop: false,
@@ -826,7 +822,7 @@ export class TrackSplitter extends EventEmitter {
       missingStartMs: outgoingMissingStartMs,
       songMs: outgoingSongMs,
       endedBy: 'next-song',
-      stopAt: actualSwitchAt
+      stopAt: cutAt
     })
   }
 
@@ -1142,6 +1138,8 @@ export class TrackSplitter extends EventEmitter {
    *   row instead of throwing into the track-changed handler.
    * - Overwriting or doubling a file: resolveOutputPath() applies the duplicate rule and the
    *   reserved paths before anything starts; a duplicate becomes one "skipped" row, not two.
+   * - The old song in a recorder started just now: with `cutAt` still ahead, what is captured until
+   *   then is the end of the previous song, so it is trimmed off.
    * - Trim past the start of the warm recording: the trim is clamped at 0, and a start time
    *   before the warm recorder began is treated as "the audio is missing", which is what the late
    *   mark then reports.
@@ -1153,7 +1151,7 @@ export class TrackSplitter extends EventEmitter {
    * - A stale or leftover length from the previous recording: reset here, and read afresh a few
    *   seconds in (see _scheduleSongLengthRead).
    */
-  private _startRecording(track: GsmtcTrack, opts?: { songStartedAt?: number; startPositionMs?: number }): void {
+  private _startRecording(track: GsmtcTrack, opts?: { songStartedAt?: number; startPositionMs?: number; cutAt?: number }): void {
     if (!this._settings) return
     if (this._recorder.isRunning) {
       log(`[Splitter] _startRecording: SKIPPED — recorder already running (title="${track.title}")`)
@@ -1248,12 +1246,14 @@ export class TrackSplitter extends EventEmitter {
       // the audio from the song's start (when that is inside the file) and drop what came before.
       const warmStartedAt = this._warmStartedAt
       this._warmRecorder = null
-      const trimSec = Math.max(0, ((opts?.songStartedAt ?? warmStartedAt) - warmStartedAt) / 1000 - TrackSplitter.WARM_PAD_SEC)
+      const trimSec = Math.max(0, ((opts?.songStartedAt ?? warmStartedAt) - warmStartedAt) / 1000 + CUT_AFTER_BY_HAND_SEC)
       this._recorder = warm
       this._wireRecorderToSplitter(this._recorder)
       this._recordingStartedAt = warmStartedAt
       this._trimSec = trimSec
-      capturedFromAt = warmStartedAt + trimSec * 1000
+      // What is missing depends on when capture began, not on the trim: the trim only waits for the
+      // sound to follow the player.
+      capturedFromAt = warmStartedAt
       log(`[Splitter] _startRecording: warm recorder promoted (pre-roll trimmed=${(trimSec * 1000).toFixed(0)}ms)`)
       this._startWarmRecorder()
     } else {
@@ -1265,6 +1265,7 @@ export class TrackSplitter extends EventEmitter {
         this._abandonFailedStart(track, err)
         return
       }
+      if (opts?.cutAt !== undefined) this._trimSec = Math.max(0, (opts.cutAt - this._recordingStartedAt) / 1000)
       // This song had no warm recorder to promote (it was stopped while nothing played). Have one
       // ready for the next song change. Started after the song's own recorder, and a no-op when one
       // is already running.
@@ -1367,7 +1368,7 @@ export class TrackSplitter extends EventEmitter {
    *   so _finalizeStoppedRecording()'s "no real title" branch unlinks the temp
    *   WAV directly — no lossy encode call, no file left behind.
    */
-  private _startRecordingImmediate(placeholder: GsmtcTrack): void {
+  private _startRecordingImmediate(placeholder: GsmtcTrack, cutAt: number): void {
     if (!this._settings) return
     if (this._recorder.isRunning) {
       log(`[Splitter] _startRecordingImmediate: SKIPPED — recorder already running`)
@@ -1386,6 +1387,7 @@ export class TrackSplitter extends EventEmitter {
       this._abandonFailedStart(placeholder, err)
       return
     }
+    this._trimSec = Math.max(0, (cutAt - this._recordingStartedAt) / 1000)
     // No warm recorder was promoted for this song: have one ready for the next song change (a no-op
     // when one is running), started after the song's own recorder.
     this._abandonWarmRotation()
@@ -1838,6 +1840,32 @@ export class TrackSplitter extends EventEmitter {
   }
 
   /**
+   * Let a recorder run on until the audio up to `until` (epoch ms) is in its file. Returns the file's
+   * path when the recorder ended by itself meanwhile, else null (it is still running).
+   *
+   * Robustness / pitfalls guarded against:
+   * - Waiting on a wrong clock or position: the wait is at most CUT_TAIL_MAX_MS, whatever `until` says.
+   * - ffmpeg dying during the wait: stop() would then refuse ("not running") and the song would be
+   *   lost although its file is there. The path from 'stopped' is returned, so it can still be saved.
+   * - Leftovers: the timer and the listener are both removed, whichever ends the wait.
+   */
+  private _keepCapturing(recorder: AudioRecorder, until: number): Promise<string | null> {
+    const waitMs = Math.min(CUT_TAIL_MAX_MS, until + CUT_TAIL_MARGIN_MS - Date.now())
+    if (!(waitMs > 0)) return Promise.resolve(null)
+    return new Promise((resolve) => {
+      const onStopped = (path: string): void => {
+        clearTimeout(timer)
+        resolve(path)
+      }
+      const timer = setTimeout(() => {
+        recorder.off('stopped', onStopped)
+        resolve(null)
+      }, waitMs)
+      recorder.once('stopped', onStopped)
+    })
+  }
+
+  /**
    * Stop a specific recorder instance and finalize its recording independently
    * of the currently active recorder. Safe to fire-and-forget with `void`.
    *
@@ -1846,6 +1874,8 @@ export class TrackSplitter extends EventEmitter {
    *   swapped in a new recorder and cleared the open-stop marker, so neither `_recorder.isRunning` nor
    *   `_stopInFlight` shows this stop. The save counter is raised before the wait and lowered in
    *   `finally`, so `isBusy` stays true from the song change until the file is saved or has failed.
+   * - The end of the song missing: with `stopAt` still ahead, the recorder is kept running until then
+   *   (see _keepCapturing). The next song has its own recorder, so it is not held up.
    */
   private async _stopAndFinalizeDetached(
     recorder: AudioRecorder,
@@ -1869,9 +1899,13 @@ export class TrackSplitter extends EventEmitter {
     this._savesInFlight++
     try {
       const stopRequestedAt = options.stopAt ?? Date.now()
-      const tmpWav = await recorder.stop({ fast: options.fastStop === true })
-      const trimSec = options.trimSec ?? 0
-      const preciseDurationSec = Math.max(0, (stopRequestedAt - startedAt) / 1000 - trimSec)
+      const endedWav = options.stopAt === undefined ? null : await this._keepCapturing(recorder, options.stopAt)
+      if (endedWav !== null) log(`[Splitter] _stopAndFinalizeDetached: the recorder of "${track.title}" ended by itself — saving what it has`)
+      const tmpWav = endedWav ?? (await recorder.stop({ fast: options.fastStop === true }))
+      // From here on in file time: the file begins `lagSec` after the recorder was launched.
+      const lagSec = captureLagSec(tmpWav, startedAt)
+      const trimSec = Math.max(0, (options.trimSec ?? 0) - lagSec)
+      const preciseDurationSec = Math.max(0, (stopRequestedAt - startedAt) / 1000 - lagSec - trimSec)
       const durationSec = Math.round(preciseDurationSec)
       await this._finalizeStoppedRecording({
         settings,
@@ -1974,7 +2008,7 @@ export class TrackSplitter extends EventEmitter {
       return
     }
     const startedAt = this._recordingStartedAt
-    const trimSec = this._trimSec
+    const cutInSec = this._trimSec
     const startedLateMs = this._startedLateMs
     const missingStartMs = this._missingStartMs
     const songMs = this._songMs
@@ -1993,7 +2027,9 @@ export class TrackSplitter extends EventEmitter {
       const stopRequestedAt = Date.now()
       const tmpWav = await this._recorder.stop({ fast: options?.fastStop === true })
       this._releasePowerSaveBlocker()
-      const preciseDurationSec = Math.max(0, (stopRequestedAt - startedAt) / 1000 - trimSec)
+      const lagSec = captureLagSec(tmpWav, startedAt)
+      const trimSec = Math.max(0, cutInSec - lagSec)
+      const preciseDurationSec = Math.max(0, (stopRequestedAt - startedAt) / 1000 - lagSec - trimSec)
       const durationSec = Math.round(preciseDurationSec)
 
       const finalizeTask = this._finalizeStoppedRecording({
@@ -2005,6 +2041,8 @@ export class TrackSplitter extends EventEmitter {
         dropIfShortOnTrackChange: options?.dropIfShortOnTrackChange === true,
         trimSec,
         maxDurationSec: preciseDurationSec,
+        // No other song follows in this file, so the last moments before ffmpeg stopped are kept too.
+        keepToEnd: true,
         startedLateMs,
         missingStartMs,
         songMs,
@@ -2081,6 +2119,7 @@ export class TrackSplitter extends EventEmitter {
   private async _finalizeStoppedRecordingCore(args: FinalizeArgs): Promise<void> {
     const { settings, track, startedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
     const { trimSec = 0, maxDurationSec } = args
+    const cutLengthSec = args.keepToEnd ? undefined : maxDurationSec
     const startedLateSec = args.startedLateMs && args.startedLateMs > 0 ? Math.round(args.startedLateMs / 1000) : 0
     // Whether the whole song is here: the length the player gave against what was recorded. Without
     // a confirmed length nothing is claimed either way (see assessEnd).
@@ -2117,13 +2156,18 @@ export class TrackSplitter extends EventEmitter {
       // durationSec — see "Robustness / pitfalls guarded against" above.
       const preciseDurationForThreshold = maxDurationSec ?? durationSec
 
-      const shouldDropPartial =
-        preciseDurationForThreshold < minSaveSeconds
+      // Nothing is left when a song is changed or stopped before the moment it is cut in (the one
+      // before ran out less than about a second ago). ffmpeg fails on an empty range, so the song is
+      // skipped, not reported as an error. A stopped song with no cut-in keeps whatever was captured.
+      const nothingLeft = maxDurationSec !== undefined && maxDurationSec <= 0 && (!args.keepToEnd || trimSec > 0)
+      const shouldDropPartial = preciseDurationForThreshold < minSaveSeconds || nothingLeft
 
       if (shouldDropPartial) {
         log(`[Splitter] _finalize: DISCARD — too short (${durationSec}s < ${minSaveSeconds}s) dropIfShortOnTrackChange=${dropIfShortOnTrackChange}`)
         try { unlinkSync(tmpWav) } catch { /* ignore */ }
-        const reason = dropIfShortOnTrackChange
+        const reason = nothingLeft && minSaveSeconds === 0
+          ? 'The song ended before anything of it was recorded'
+          : dropIfShortOnTrackChange
           ? `Dropped short partial on track change (< ${minSaveSeconds}s)`
           : `Dropped recording below minimum duration (< ${minSaveSeconds}s)`
         this.emit('recordingFinished', {
@@ -2274,7 +2318,7 @@ export class TrackSplitter extends EventEmitter {
               output: encodedPath,
               bitrateKbps: settings.bitrate,
               startSec: trimSec,
-              durationSec: maxDurationSec,
+              durationSec: cutLengthSec,
               tags: buildEncodeTags(track)
             })
             if (formatSpec.lossy) {
@@ -2321,7 +2365,7 @@ export class TrackSplitter extends EventEmitter {
           if (trimSec > 0 || maxDurationSec !== undefined) {
             // Trim pre-roll / clamp duration via stream-copy (no re-encode).
             try {
-              await AudioRecorder.trimWav(tmpWav, outputPath, trimSec, maxDurationSec)
+              await AudioRecorder.trimWav(tmpWav, outputPath, trimSec, cutLengthSec)
             } catch {
               // Fallback: save untrimmed if trim failed.
               renameSync(tmpWav, outputPath)
