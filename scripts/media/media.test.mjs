@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { MEDIA_DIR, PLACEMENTS, SHOTS } from './manifest.mjs'
+import { MEDIA_DIR, NO_PICTURE, PLACEMENTS, SHOTS } from './manifest.mjs'
 import { applyMedia, findMarkers, renderPlacement } from './readme.mjs'
 import { changelogVersions, CLIP_AFTER_SEC, CLIP_BEFORE_SEC, makeCutClips, makeWaveform, TRACKS } from './fixtures.mjs'
 import * as calibration from '../../src/shared/cutCalibration'
@@ -114,6 +114,58 @@ describe('the committed README and pictures', () => {
     expect(new Set(SHOTS.map((s) => s.file)).size).toBe(SHOTS.length)
     const placed = new Set(PLACEMENTS.flatMap((p) => p.shots))
     for (const shot of SHOTS) expect(placed.has(shot.id), `${shot.id} is in no placement`).toBe(true)
+  })
+})
+
+/** The components in a source file that draw a window over the app, by the function the markup is in. */
+function windowsIn(source) {
+  const starts = [...source.matchAll(/^(?:export )?(?:default )?(?:async )?(?:function|const) ([A-Z]\w*)/gm)]
+  const marks = source.matchAll(/\brole=\{?["'`](?:alert)?dialog["'`]|\baria-modal\b|<dialog\b/g)
+  return [...new Set([...marks].map((m) => starts.filter((s) => s.index < m.index).pop()?.[1] ?? 'unknown'))]
+}
+
+/** What is wrong between the windows the app has, the shots and the list of windows without a picture. */
+function windowProblems(windows, shots, noPicture) {
+  const shown = shots.map((s) => s.window).filter(Boolean)
+  const listed = Object.keys(noPicture)
+  return [
+    ...windows.filter((w) => !shown.includes(w) && !listed.includes(w)).map((w) => `${w} has no README picture: add a shot with window: '${w}', or list it in NO_PICTURE with the reason`),
+    ...[...shown, ...listed].filter((w) => !windows.includes(w)).map((w) => `${w} is in the manifest, but the app has no such window`),
+    ...listed.filter((w) => shown.includes(w)).map((w) => `${w} has a picture and is in NO_PICTURE`),
+    ...listed.filter((w) => !noPicture[w].trim()).map((w) => `${w} is in NO_PICTURE without a reason`)
+  ]
+}
+
+describe('windows without a picture', () => {
+  it('are none, except those listed with a reason', () => {
+    const dir = join(ROOT, 'src', 'renderer', 'src')
+    const files = readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.tsx') && !f.endsWith('.test.tsx'))
+    const windows = files.flatMap((f) => windowsIn(readFileSync(join(dir, f), 'utf-8')))
+    // Finding none at all would mean the search is broken, not that all is well.
+    expect(windows).toContain('CutCalibration')
+    expect(windowProblems(windows, SHOTS, NO_PICTURE)).toEqual([])
+  })
+
+  it('are found by the component that draws them, however the window is marked', () => {
+    const source = [
+      'export function Page() {', '  return <main role="main" />', '}',
+      'function First() {', '  return <div role="dialog" aria-modal="true" />', '}',
+      'export const Second = () => (', "  <div role={'alertdialog'} />", ')',
+      'export default function Third() {', '  return <dialog open />', '}',
+      'function Fourth() {', '  return <div aria-modal="true" />', '}'
+    ].join('\n')
+    expect(windowsIn(source)).toEqual(['First', 'Second', 'Third', 'Fourth'])
+    expect(windowsIn('<div role="dialog" />')).toEqual(['unknown'])
+  })
+
+  it('are reported, as are names that no longer fit', () => {
+    const shot = { id: 's', window: 'Shown' }
+    expect(windowProblems(['Shown', 'Quiet'], [shot, { id: 'page' }], { Quiet: 'why' })).toEqual([])
+    expect(windowProblems(['Shown', 'New'], [shot], {})).toEqual([expect.stringMatching(/^New has no README picture/)])
+    expect(windowProblems(['Shown'], [shot], { Gone: 'why' })).toEqual([expect.stringMatching(/^Gone .* no such window/)])
+    expect(windowProblems([], [shot], {})).toEqual([expect.stringMatching(/^Shown .* no such window/)])
+    expect(windowProblems(['Shown'], [shot], { Shown: 'why' })).toEqual([expect.stringMatching(/^Shown has a picture and/)])
+    expect(windowProblems(['Quiet'], [], { Quiet: ' ' })).toEqual([expect.stringMatching(/without a reason/)])
   })
 })
 

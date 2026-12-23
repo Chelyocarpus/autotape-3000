@@ -245,6 +245,8 @@ When a change that touches the interface lands on `main`, the **README pictures*
 
 To add a picture, add it to `scripts/media/manifest.mjs`, add a scene for it in `scripts/media/host/scenes.cjs`, and put a `<!-- media:NAME -->` and `<!-- /media:NAME -->` pair in this file where it belongs. Text between the markers is generated, so don't edit it by hand. `pnpm media:readme` rewrites those blocks without taking pictures.
 
+A test fails when the app gets a new window that has no picture. Name the window in its picture's `window` field, or list it under `NO_PICTURE` in the manifest with the reason.
+
 ---
 
 ## Tech Stack
