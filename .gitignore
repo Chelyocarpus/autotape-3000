@@ -51,12 +51,7 @@ dev-app-update.yml
 DESIGN.md
 PRODUCT.md
 /.playwright-mcp
-<<<<<<< Updated upstream
 /.claude/skills
 /.claude/rules
 /.claude/agents
-=======
-/.claude/rules
-/.claude/skills
 CLAUDE.md
->>>>>>> Stashed changes
