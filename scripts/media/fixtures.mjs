@@ -96,6 +96,65 @@ export function makeWaveform(durationSec, sampleRate = 8000) {
   return Buffer.concat([header, data])
 }
 
+const CLIP_RATE = 8000
+/** What a clip covers around the reported change, as in src/shared/cutCalibration.ts (a test compares them). */
+export const CLIP_BEFORE_SEC = 1
+export const CLIP_AFTER_SEC = 3
+
+/**
+ * The sound around one pretend song change, 16-bit mono: the old song fades out until `endsAt`, then
+ * silence, then the new song from `beginsAt`. Both are seconds after the player reported the change.
+ */
+export function makeCutClip({ endsAt, beginsAt, seed }) {
+  const total = (CLIP_BEFORE_SEC + CLIP_AFTER_SEC) * CLIP_RATE
+  const pcm = Buffer.alloc(total * 2)
+  let state = seed
+  const rand = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 0x100000000
+  }
+  let accent = 1
+  for (let i = 0; i < total; i++) {
+    // Louder and quieter by up to 24 dB every 30 ms, as notes and words are.
+    if (i % (CLIP_RATE * 0.03) === 0) accent = 10 ** ((-24 * rand() * rand()) / 20)
+    const sec = i / CLIP_RATE - CLIP_BEFORE_SEC
+    let level = 0
+    let song = sec
+    if (sec < endsAt) level = 0.6 * Math.min(1, (endsAt - sec) / 1.2) ** 2
+    else if (sec >= beginsAt) {
+      song = sec - beginsAt
+      level = 0.15 + 0.5 * Math.min(1, song / 0.8)
+    }
+    // A beat every half second over tone and hiss.
+    const beat = Math.exp(-(((song % 0.5) + 0.5) % 0.5) * 9)
+    const x = level * Math.max(0.35 * accent, beat) * (0.6 * Math.sin(i * 0.35) + 0.4 * (rand() * 2 - 1))
+    pcm.writeInt16LE(Math.round(32767 * Math.max(-1, Math.min(1, x))), i * 2)
+  }
+  return pcm
+}
+
+/** The last song changes the calibration window shows, oldest first: each song of TRACKS running into the next. */
+export function makeCutClips() {
+  const changes = [
+    { endsAt: 0.86, beginsAt: 1.62 },
+    { endsAt: 1.02, beginsAt: 1.5 },
+    { endsAt: 0.7, beginsAt: 1.44 },
+    { endsAt: 0.95, beginsAt: 1.71 },
+    { endsAt: 0.8, beginsAt: 1.53 }
+  ]
+  return changes.map((change, i) => ({
+    id: i + 1,
+    ranOut: true,
+    at: NOW - (changes.length - i) * 240_000,
+    fromTitle: TRACKS[i].title,
+    toTitle: TRACKS[i + 1].title,
+    sampleRate: CLIP_RATE,
+    channels: 1,
+    // Text, because the fixtures travel to the window's host as JSON. demoApi.cjs turns it back into bytes.
+    pcmBase64: makeCutClip({ ...change, seed: 20261219 + i }).toString('base64')
+  }))
+}
+
 /** Version numbers in changelog.md, newest first. */
 export function changelogVersions(changelog) {
   return [...changelog.replace(/\r\n/g, '\n').matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map((m) => m[1])
@@ -175,6 +234,7 @@ export function writeFixtures(workDir, changelogPath) {
     outputDir: MUSIC_DIR,
     audioFile,
     trimEntryId: 'demo-4',
+    cutClips: makeCutClips(),
     library,
     demoRecorded,
     nowPlaying: nowPlaying('paper-satellites', 74_000),

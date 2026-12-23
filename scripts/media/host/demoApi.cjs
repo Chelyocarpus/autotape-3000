@@ -100,7 +100,8 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
       return ok(undefined)
     },
 
-    getCutClips: () => ok([]),
+    getCutClips: () =>
+      ok(fixtures.cutClips.map(({ pcmBase64, ...clip }) => ({ ...clip, pcm: new Uint8Array(Buffer.from(pcmBase64, 'base64')) }))),
 
     getAudioDevices: () =>
       ok([

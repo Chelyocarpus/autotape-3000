@@ -54,6 +54,12 @@ export const SHOTS = [
     alt: 'The trim editor: a waveform with a draggable start and end'
   },
   {
+    id: 'cut-calibration',
+    kind: 'png',
+    file: 'cut-calibration.png',
+    alt: 'The calibration window: the last five song changes as waveforms, with one line through the silence between the songs'
+  },
+  {
     id: 'update-prompt',
     kind: 'png',
     file: 'update-prompt.png',
@@ -71,5 +77,6 @@ export const PLACEMENTS = [
   { marker: 'mid-song', layout: 'single', shots: ['mid-song'] },
   { marker: 'update-prompt', layout: 'single', shots: ['update-prompt'] },
   { marker: 'settings', layout: 'single', shots: ['settings'] },
-  { marker: 'trim-editor', layout: 'single', shots: ['trim-editor'] }
+  { marker: 'trim-editor', layout: 'single', shots: ['trim-editor'] },
+  { marker: 'cut-calibration', layout: 'single', shots: ['cut-calibration'] }
 ]

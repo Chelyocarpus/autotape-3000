@@ -6,7 +6,8 @@ import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { MEDIA_DIR, PLACEMENTS, SHOTS } from './manifest.mjs'
 import { applyMedia, findMarkers, renderPlacement } from './readme.mjs'
-import { changelogVersions, makeWaveform, TRACKS } from './fixtures.mjs'
+import { changelogVersions, CLIP_AFTER_SEC, CLIP_BEFORE_SEC, makeCutClips, makeWaveform, TRACKS } from './fixtures.mjs'
+import * as calibration from '../../src/shared/cutCalibration'
 
 const require = createRequire(import.meta.url)
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -127,7 +128,8 @@ describe('the stand-in API', () => {
     now: 0,
     outputDir: 'C:\\Music',
     nowPlaying: { artist: 'A', title: 'T', album: 'L', albumArtFile: '', isPlaying: true },
-    update: { installedVersion: '1.0.0' }
+    update: { installedVersion: '1.0.0' },
+    cutClips: makeCutClips()
   }
   const { api, emit } = createDemoApi({ fixtures, readAudio: () => Promise.resolve(Buffer.alloc(2)) })
 
@@ -145,6 +147,18 @@ describe('the stand-in API', () => {
     expect(seen).toEqual(['one'])
   })
 
+  it('serves song changes the calibration window can read: all with sound, all silent at the default cut, and a suggestion', async () => {
+    const clips = await api.getCutClips()
+    const levels = clips.map(calibration.clipLevels)
+    expect(clips).toHaveLength(calibration.CLIPS_PER_KIND)
+    for (const clip of clips) expect(clip.pcm).toHaveLength((calibration.CLIP_BEFORE_SEC + calibration.CLIP_AFTER_SEC) * clip.sampleRate * 2)
+    for (const l of levels) {
+      expect(calibration.hasSound(l)).toBe(true)
+      expect(calibration.isSilentAt(l, calibration.DEFAULT_CUT_AFTER_RAN_OUT_SEC)).toBe(true)
+    }
+    expect(calibration.suggestCut(calibration.sharedGap(levels), levels.length)).not.toBeNull()
+  })
+
   it('remembers the track an event announced, so a window opened later sees it', async () => {
     emit('gsmtc:track-changed', { ...fixtures.nowPlaying, title: 'Next' })
     expect((await api.getCurrentTrack()).title).toBe('Next')
@@ -152,7 +166,7 @@ describe('the stand-in API', () => {
 })
 
 describe('scene helpers that build page code', () => {
-  const { jsString, tab, trimButtonOf } = require('./host/scenes.cjs')
+  const { jsString, tab, button, trimButtonOf } = require('./host/scenes.cjs')
   const awkward = ['plain', 'a</script>b', 'line\u2028break\u2029here', `it's "quoted" \\ back`, '`${x}`', '']
 
   it.each(awkward)('writes %j as a literal that reads back as the same text', (value) => {
@@ -165,7 +179,7 @@ describe('scene helpers that build page code', () => {
 
   it('puts the name of a tab and the title of a song into the code only as such literals', () => {
     const hostile = 'x"</script>\u2028'
-    for (const code of [tab(hostile), trimButtonOf(hostile)]) {
+    for (const code of [tab(hostile), button(hostile), trimButtonOf(hostile)]) {
       expect(code).toContain(jsString(hostile))
       expect(code).not.toContain('</script>')
       expect(code).not.toMatch(/[\u2028\u2029]/)
@@ -182,6 +196,11 @@ describe('fixtures', () => {
     expect(wav.readUInt32LE(40)).toBe(16000)
     expect(wav.length).toBe(44 + 16000)
     expect(makeWaveform(2, 8000).equals(wav)).toBe(true)
+  })
+
+  it('makes the same song changes every time, of the length the app uses', () => {
+    expect(makeCutClips()).toEqual(makeCutClips())
+    expect([CLIP_BEFORE_SEC, CLIP_AFTER_SEC]).toEqual([calibration.CLIP_BEFORE_SEC, calibration.CLIP_AFTER_SEC])
   })
 
   it('has songs with distinct keys and lengths the trim picture can show', () => {

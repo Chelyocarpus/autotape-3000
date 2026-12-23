@@ -18,6 +18,7 @@ const jsString = (value) =>
 /** The window's visible text contains this, ignoring case (many labels are drawn in capitals). */
 const hasText = (text) => `document.body.innerText.toLowerCase().includes(${jsString(text.toLowerCase())})`
 const tab = (name) => `[...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === ${jsString(name)})`
+const button = (name) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${jsString(name)})`
 const trimButtonOf = (title) =>
   `[...document.querySelectorAll('[data-track-row]')].find((r) => r.textContent.includes(${jsString(title)}))?.querySelector('[aria-label="Trim recording"]')`
 
@@ -76,6 +77,16 @@ async function runScenes(ctx) {
   await ctx.waitFor(`document.querySelector('[role=dialog] canvas') && ${hasText('total: 3:42')}`, 'the waveform to load')
   await ctx.shot('trim-editor')
 
+  // The calibration window, on made-up song changes. Its button is further down the Settings tab.
+  await ctx.load('light')
+  await saveSongs(fx.library)
+  await ctx.click(tab('Settings'), 'the Settings tab')
+  await ctx.waitFor(button('Calibrate cuts'), 'the calibration button')
+  await ctx.evalInPage(`${button('Calibrate cuts')}.scrollIntoView({ block: 'center' })`)
+  await ctx.click(button('Calibrate cuts'), 'the calibration button')
+  await ctx.waitFor(hasText('in silence in all 5'), 'the song changes to load')
+  await ctx.shot('cut-calibration')
+
   // The animation: record, a song ends and its row appears, stop after the next song.
   const [first, second] = fx.demoRecorded
   await ctx.load('light')
@@ -113,4 +124,4 @@ async function runScenes(ctx) {
   await ctx.frame(3000)
 }
 
-module.exports = { runScenes, jsString, tab, trimButtonOf }
+module.exports = { runScenes, jsString, tab, button, trimButtonOf }

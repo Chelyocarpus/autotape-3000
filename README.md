@@ -154,6 +154,10 @@ Players report a new song a moment before you hear it, and how long that takes d
 4. Do the same in the other tab. **Song ran out** and **Changed by hand** have separate lines, because players act differently in the two cases.
 5. Press **Save**. The new cut applies from the next song change. Songs you already saved stay as they are.
 
+<!-- media:cut-calibration -->
+![The calibration window: the last five song changes as waveforms, with one line through the silence between the songs](docs/media/cut-calibration.png)
+<!-- /media:cut-calibration -->
+
 A suggestion needs three song changes with a silence they share. Songs that blend into each other have none, so there you place the line by ear. **Reset** brings back the defaults.
 
 Autotape keeps the sound of the last five changes of each kind in memory, and drops it when you close the app.
