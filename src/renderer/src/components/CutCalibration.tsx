@@ -189,7 +189,7 @@ export function CutCalibration({ isRecording, onClose }: { isRecording: boolean;
   const heard = useMemo(() => lanes.map((l) => l.levels).filter(hasSound), [lanes])
   const gap = useMemo(() => sharedGap(heard), [heard])
   const suggested = suggestCut(gap, heard.length)
-  const inSound = lanes.filter((l) => !isSilentAt(l.levels, cut)).length
+  const inSound = heard.filter((levels) => !isSilentAt(levels, cut)).length
 
   const moveTo = useCallback((sec: number) => {
     const next = parseCutSec(Math.round(sec * 100) / 100)
@@ -238,8 +238,9 @@ export function CutCalibration({ isRecording, onClose }: { isRecording: boolean;
 
   const status = ((): string => {
     if (lanes.length === 0) return ''
-    if (inSound > 0) return `The line cuts into sound in ${inSound} of ${lanes.length}.`
-    return lanes.length === 1 ? 'The line is in silence.' : `The line is in silence in all ${lanes.length}.`
+    if (heard.length === 0) return 'There is no sound in these recordings.'
+    if (inSound > 0) return `The line cuts into sound in ${inSound} of ${heard.length}.`
+    return heard.length === 1 ? 'The line is in silence.' : `The line is in silence in all ${heard.length}.`
   })()
   const suggestionHint = ((): string => {
     if (heard.length < MIN_CLIPS_FOR_SUGGESTION) {

@@ -83,10 +83,12 @@ describe('CutCalibration', () => {
     const first = await open([mute(), mute(), mute()])
     expect(button('Use suggested')).toBeDisabled()
     expect(screen.getByText('A suggestion needs 3 song changes with sound in them.')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('There is no sound in these recordings.')
     first.unmount()
     await open([...three(), mute()])
     fireEvent.click(button('Use suggested'))
     expect(line()).toHaveAttribute('aria-valuenow', '1.2')
+    expect(screen.getByRole('status')).toHaveTextContent('The line is in silence in all 3.')
   })
 
   it('moves with the keyboard and stops at the limits', async () => {

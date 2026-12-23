@@ -127,7 +127,7 @@ export class CutClips extends EventEmitter {
         const toTitle = change.currentTitle()
         if (read === 'no-old-song' || toTitle === null) return
         if (read === 'unreadable') {
-          logWarn('[CutClips] no clip: the recording does not begin like a 16-bit WAV file')
+          logWarn('[CutClips] no clip: the recording is not a 16-bit mono or stereo WAV file')
           return
         }
         if (read !== 'too-early') {
