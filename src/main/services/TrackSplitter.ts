@@ -8,7 +8,7 @@ import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording } from './AudioEncoder'
 import { removeTempWav } from './TempFileRemoval'
-import { CUT_AFTER_BY_HAND_SEC, CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec } from './cutTiming'
+import { CUT_AFTER_BY_HAND_SEC, CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
 import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
@@ -640,15 +640,10 @@ export class TrackSplitter extends EventEmitter {
   ): void => {
     if (!this._active) return
     const trackChangedAt = Date.now()
-    // When the player began the new song: a position of 200 ms means 200 ms ago. Only when it is
-    // playing: a paused song's position is where it was left, not time that has passed since the
-    // switch, and subtracting it would cut the end off the song being saved.
-    const reportedAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
     const ranOut = info?.ranOut === true
-    // Changed by hand, the old song stops right after the position first went back. The player then
-    // corrects the position by about 0.25 s, sometimes before the title arrives and sometimes after,
-    // which would move the cut by as much. So those are counted from that first jump.
-    const switchedAt = newTrack.isPlaying && !ranOut ? Math.min(reportedAt, info?.wentBackAt ?? reportedAt) : reportedAt
+    // With no song before it there is no end to protect, so any position counts as time that has passed.
+    const elapsed = this._currentTrack === null || positionIsElapsed(newTrack.positionMs)
+    const switchedAt = songBeganAt(trackChangedAt, newTrack, elapsed, info)
     // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
     // Both songs are cut at this one moment, so nothing is lost or doubled between them.
     const cutAt = switchedAt + cutAfterSwitchSec(ranOut) * 1000

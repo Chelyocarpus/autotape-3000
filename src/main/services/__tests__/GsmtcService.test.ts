@@ -783,6 +783,17 @@ describe('GsmtcService telling a song that ran out from one changed by hand', ()
     expect(ranOut).toEqual([false])
   })
 
+  it('does not take a jump in one app for the start of a song in another', () => {
+    const { svc } = playing(1_000)
+    const infos: unknown[] = []
+    svc.on('trackChanged', (_old, _new, info) => infos.push(info))
+    vi.advanceTimersByTime(950)
+    latestLineHandler!(old({ positionMs: 2, isPlaying: false })) // the queue ended
+    vi.advanceTimersByTime(3_000)
+    latestLineHandler!(next({ positionMs: 100, sourceAppId: 'Other.exe' }))
+    expect(infos.at(-1)).toEqual({ ranOut: false, wentBackAt: null })
+  })
+
   it('does not carry over to the next change: "next" right after a song ran out is by hand', () => {
     const { ranOut } = playing(1_000)
     vi.advanceTimersByTime(950)

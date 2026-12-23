@@ -46,7 +46,7 @@ The kind of manual change (6 to 14) comes from the order of the test, not from t
 
 When you change a song by hand, the player first reports position 0:00 and corrects itself 0.18 to 0.28 s later. The new title can come before or after that correction. On 2026-12-23 it came before it in the evening test above, and after it in a later session with the same player.
 
-Autotape 2.7.4 counts a change by hand from the first jump to 0:00. Three changes from the later session:
+Autotape 2.7.4 counts a change by hand from the first jump to 0:00, as long as that jump is at most 0.5 s before the moment the title's position gives. An earlier jump is taken for something else, like the first of two presses on "previous". Three changes from the later session:
 
 | Change | Correction after | Silence from the title's position | Silence from the first jump |
 |---|---|---|---|

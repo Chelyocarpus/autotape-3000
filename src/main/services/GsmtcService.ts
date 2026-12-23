@@ -134,7 +134,7 @@ export class GsmtcService extends EventEmitter {
   private _latest: { track: GsmtcTrack; at: number } | null = null
   // The last time the position went back to the start, and how much of the old song was left then
   // (null = unknown length). Players report this a moment before the new title.
-  private _wentBack: { leftMs: number | null; at: number; startedAt: number } | null = null
+  private _wentBack: { leftMs: number | null; at: number; startedAt: number; sourceAppId: string } | null = null
   // While set (an epoch ms deadline), a jump back to the start of the same song is something this
   // app asked for, not a repeat or a skip, and must not be reported as a track change.
   private _expectRestartUntil = 0
@@ -178,18 +178,19 @@ export class GsmtcService extends EventEmitter {
       const pos = track.positionMs ?? 0
       if (pos <= GsmtcService.SONG_START_MAX_MS && pos + GsmtcService.WENT_BACK_MIN_MS < expectedMs) {
         const lengthMs = last.track.durationMs ?? 0
-        this._wentBack = { leftMs: lengthMs > 0 ? Math.max(0, lengthMs - expectedMs) : null, at, startedAt: at - pos }
+        this._wentBack = { leftMs: lengthMs > 0 ? Math.max(0, lengthMs - expectedMs) : null, at, startedAt: at - pos, sourceAppId: track.sourceAppId ?? '' }
       }
     }
     this._latest = { track, at }
   }
 
-  /** How the song change being reported now came about. Answers once per change. */
-  private _takeChangeInfo(): TrackChangeInfo {
+  /** How the change to `next` came about. Answers once per change. A jump in another app says nothing about it. */
+  private _takeChangeInfo(next: GsmtcTrack): TrackChangeInfo {
     const back = this._wentBack
     this._wentBack = null
     const ageMs = back ? Date.now() - back.at : -1
-    const current = back !== null && ageMs >= 0 && ageMs <= GsmtcService.WENT_BACK_VALID_MS
+    const sameApp = back !== null && back.sourceAppId === (next.sourceAppId ?? '')
+    const current = sameApp && ageMs >= 0 && ageMs <= GsmtcService.WENT_BACK_VALID_MS
     return {
       ranOut: current && back.leftMs !== null && back.leftMs <= RAN_OUT_MAX_LEFT_MS,
       wentBackAt: current ? back.startedAt : null
@@ -655,11 +656,11 @@ export class GsmtcService extends EventEmitter {
         this._metadataPendingPollCount = 0
         this._pendingPreviewSent = false
         this._currentTrack = sentinel
-        this.emit('trackChanged', prev, sentinel, this._takeChangeInfo())
+        this.emit('trackChanged', prev, sentinel, this._takeChangeInfo(sentinel))
       } else {
         log(`[GSMTC] trackChanged: "${prev.title}" → "${track.title}" by "${track.artist}"`)
         this._currentTrack = track
-        this.emit('trackChanged', prev, track, this._takeChangeInfo())
+        this.emit('trackChanged', prev, track, this._takeChangeInfo(track))
         // Fetch artwork for real track changes (including initial empty→track detection on startup)
         if (track.title) void this._fetchArtworkForTrack(track)
       }
