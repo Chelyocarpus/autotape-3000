@@ -3,17 +3,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const statSync = vi.hoisted(() => vi.fn())
 vi.mock('fs', () => ({ statSync, default: { statSync } }))
 
-import { CUT_AFTER_BY_HAND_SEC, CUT_AFTER_RAN_OUT_SEC, captureLagSec, cutAfterSwitchSec } from '../cutTiming'
+import { CLIP_AFTER_SEC, MAX_CUT_SEC } from '../../../shared/cutCalibration'
+import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec } from '../cutTiming'
 
 describe('cutAfterSwitchSec', () => {
   it('cuts inside the silence measured for each kind of song change', () => {
-    expect(cutAfterSwitchSec(true)).toBe(CUT_AFTER_RAN_OUT_SEC)
-    expect(cutAfterSwitchSec(false)).toBe(CUT_AFTER_BY_HAND_SEC)
     // The clean ranges from docs/cut-timing-measurements.md.
-    expect(CUT_AFTER_RAN_OUT_SEC).toBeGreaterThan(0.92)
-    expect(CUT_AFTER_RAN_OUT_SEC).toBeLessThan(1.43)
-    expect(CUT_AFTER_BY_HAND_SEC).toBeGreaterThan(0.17)
-    expect(CUT_AFTER_BY_HAND_SEC).toBeLessThan(0.3)
+    expect(cutAfterSwitchSec(true)).toBeGreaterThan(0.92)
+    expect(cutAfterSwitchSec(true)).toBeLessThan(1.43)
+    expect(cutAfterSwitchSec(false)).toBeGreaterThan(0.17)
+    expect(cutAfterSwitchSec(false)).toBeLessThan(0.3)
+  })
+
+  it('uses the times the user set, each for its own kind, and keeps them in range', () => {
+    const times = { cutAfterRanOutSec: 0.8, cutAfterByHandSec: 0 }
+    expect(cutAfterSwitchSec(true, times)).toBe(0.8)
+    expect(cutAfterSwitchSec(false, times)).toBe(0)
+    expect(cutAfterSwitchSec(true, { cutAfterRanOutSec: 60 })).toBe(MAX_CUT_SEC)
+    expect(cutAfterSwitchSec(true, { cutAfterRanOutSec: 'x' as unknown as number })).toBe(1.2)
+    expect(cutAfterSwitchSec(false, {})).toBe(0.25)
+  })
+
+  it('lets the old recorder reach even the latest cut, and a clip show the sound after it', () => {
+    expect(MAX_CUT_SEC * 1000 + CUT_TAIL_MARGIN_MS).toBeLessThanOrEqual(CUT_TAIL_MAX_MS)
+    expect(CLIP_AFTER_SEC).toBeGreaterThan(MAX_CUT_SEC)
   })
 })
 

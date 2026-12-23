@@ -4,6 +4,7 @@ import { createHash } from 'crypto'
 import { join } from 'path'
 import { homedir } from 'os'
 import type { UserSettings } from '../../shared/types'
+import { DEFAULT_CUT_AFTER_BY_HAND_SEC, DEFAULT_CUT_AFTER_RAN_OUT_SEC } from '../../shared/cutCalibration'
 import { fitFormatAndBitrate } from './settingsValidation'
 import { logWarn } from './log'
 
@@ -21,6 +22,8 @@ const DEFAULTS: UserSettings = {
   ffmpegPath: '',
   midSongStart: 'ask',
   partialSongs: 'keep',
+  cutAfterRanOutSec: DEFAULT_CUT_AFTER_RAN_OUT_SEC,
+  cutAfterByHandSec: DEFAULT_CUT_AFTER_BY_HAND_SEC,
   autoCheckUpdates: true
 }
 

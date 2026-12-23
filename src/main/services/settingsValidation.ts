@@ -1,3 +1,4 @@
+import { parseCutSec } from '../../shared/cutCalibration'
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
 import { MEDIA_FORMAT_IDS, getAudioFormat, nearestBitrate, usesBitrate } from '../../shared/audioFormats'
@@ -90,6 +91,8 @@ export function sanitizeSettings(
   )
   field('midSongStart', (v) => MID_SONG_STARTS.find((m) => m === v))
   field('partialSongs', (v) => PARTIAL_SONGS.find((p) => p === v))
+  field('cutAfterRanOutSec', parseCutSec)
+  field('cutAfterByHandSec', parseCutSec)
   field('autoCheckUpdates', (v) => (typeof v === 'boolean' ? v : undefined))
   field('folderTemplate', (v) => (typeof v === 'string' && v.length <= MAX_TEMPLATE_LENGTH ? v : undefined))
   field('ffmpegPath', (v) => {

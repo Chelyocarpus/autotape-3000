@@ -59,6 +59,11 @@ function trapTab(event: KeyboardEvent, container: HTMLElement | null): void {
   }
 }
 
+/** The dialogs that are open, the one on top last. */
+const openTraps: symbol[] = []
+/** Escape presses a dialog already took, in case closing it uncovers the next one mid-press. */
+const takenEscapes = new WeakSet<KeyboardEvent>()
+
 /**
  * Traps Tab/Shift+Tab focus inside a modal dialog container, moves initial
  * focus into it, restores focus to whatever had it beforehand on unmount,
@@ -69,6 +74,8 @@ function trapTab(event: KeyboardEvent, container: HTMLElement | null): void {
  * Pass `refocusKey` for dialogs whose content is swapped in place (e.g. a
  * multi-step wizard) — changing it re-runs the initial-focus step, since the
  * previous focus target no longer exists once the content swaps.
+ *
+ * With two dialogs open (a warning over the trim window), one Escape closes only the one on top.
  */
 export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
@@ -76,6 +83,12 @@ export function useFocusTrap(
 ): void {
   const { onEscape, refocusKey } = options
   const previouslyFocused = useRef<HTMLElement | null>(null)
+  const trap = useRef(Symbol('focus trap')).current
+
+  useEffect(() => {
+    openTraps.push(trap)
+    return () => void openTraps.splice(openTraps.indexOf(trap), 1)
+  }, [trap])
 
   // Remember whatever had focus before the dialog opened so it can be
   // restored on close, rather than leaving focus stranded on <body>.
@@ -96,7 +109,9 @@ export function useFocusTrap(
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
-        if (onEscape) onEscape()
+        if (openTraps.at(-1) !== trap || takenEscapes.has(e)) return
+        takenEscapes.add(e)
+        onEscape?.()
         return
       }
       if (e.key === 'Tab') trapTab(e, containerRef.current)

@@ -27,6 +27,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **MP3, FLAC, Opus, AAC (M4A) and WAV output**: pick the format and, for MP3, Opus and AAC, the bitrate. Title, artist, album and cover are saved inside the file in one step (Opus keeps no cover)
 - **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
+- **Cut calibration**: see your last song changes as waveforms and drag the cut into the silence between the songs
 - **Session filter**: lock recording to a specific source or follow whichever app is active
 - **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
@@ -143,6 +144,22 @@ You can trim any recorded track after Autotape saves it. Open a track from the *
 
 ---
 
+## Calibrating Cuts
+
+Players report a new song a moment before you hear it, and how long that takes depends on your player and audio device. If your songs start with a bit of the one before, or lose their first moment, set the cut yourself:
+
+1. Record a few songs. Let some play to the end, and change some by hand.
+2. Stop recording and press **Calibrate cuts** under **Settings → Behavior**. Each row shows the sound around one song change: the old song left of the line, the new one right of it.
+3. Drag the line into the silence, or press **Use suggested**. You can also move it with the arrow keys. The buttons beside each row play the end of the old song and the start of the new one.
+4. Do the same in the other tab. **Song ran out** and **Changed by hand** have separate lines, because players act differently in the two cases.
+5. Press **Save**. The new cut applies from the next song change. Songs you already saved stay as they are.
+
+A suggestion needs three song changes with a silence they share. Songs that blend into each other have none, so there you place the line by ear. **Reset** brings back the defaults.
+
+Autotape keeps the sound of the last five changes of each kind in memory, and drops it when you close the app.
+
+---
+
 ## Configuration
 
 All settings are in the **Settings** tab:
@@ -163,6 +180,7 @@ All settings are in the **Settings** tab:
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
 | Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
 | When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
+| Where songs are cut | 1.2 s, by hand 0.25 s | How long after your player reports a new song the cut falls, from 0 to 2.5 s. See [Calibrating Cuts](#calibrating-cuts) |
 | Check for updates automatically | On | Looks for a new version when Autotape starts and every six hours. Nothing downloads until you press **Download** |
 | ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
 

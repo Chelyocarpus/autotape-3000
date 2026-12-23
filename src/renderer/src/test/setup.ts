@@ -68,9 +68,12 @@ function makeElectronApiMock(): Window['electronAPI'] {
       minSaveSeconds: 0,
       folderTemplate: '',
       ffmpegPath: '',
-      midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+      midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
     }),
     saveSettings: () => Promise.resolve(),
+
+    getCutClips: () => Promise.resolve([]),
+    onCutClipsChanged: () => () => {},
 
     getAudioDevices: () => Promise.resolve([]),
 

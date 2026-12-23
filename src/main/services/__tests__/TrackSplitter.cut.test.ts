@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GsmtcService, GsmtcTrack } from '../GsmtcService'
+import type { SongSwitch } from '../CutClips'
 import type { RecordingEntry, TrackSplitterSettings } from '../TrackSplitter'
 
 // Where two songs are cut apart, with the real timing values and the real wait for the cut.
@@ -27,6 +28,9 @@ vi.mock('../AudioRecorder', async () => {
     constructor() {
       super()
       recorders.all.push(this as unknown as FakeRecorder)
+    }
+    get filePath(): string | null {
+      return this.isRunning ? this.path : null
     }
     start(): string {
       this.isRunning = true
@@ -137,6 +141,33 @@ describe('where songs are cut', () => {
     // The next song starts exactly where the one before ended.
     expect(saved(1).from).toBeCloseTo(60.25, 3)
     expect(saved(1).to).toBeCloseTo(101.2, 3)
+  })
+
+  it('uses the cut times from the settings, also when they change while recording', async () => {
+    const { splitter, change, saved } = setup({ cutAfterRanOutSec: 0.8, cutAfterByHandSec: 0.4 })
+    await change(10, 'A', false)
+    splitter.updateSettings({ cutAfterRanOutSec: 2 })
+    await change(60, 'B', true)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(0).from).toBeCloseTo(10.4, 3)
+    expect(saved(0).to).toBeCloseTo(62, 3)
+  })
+
+  it('announces a song change whose sound is in the new recording, until that recording ends', async () => {
+    const { splitter, change } = setup()
+    const seen: SongSwitch[] = []
+    splitter.on('songSwitched', (s) => seen.push(s))
+    await change(10, 'A', false)
+    expect(seen).toHaveLength(0) // nothing was recorded before it, so no two songs met
+    await change(60, 'B', true)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ switchedAt: T0 + 60_000, ranOut: true, fromTitle: 'A' })
+    expect(seen[0].currentTitle()).toBe('B')
+    await change(90, 'C', false)
+    expect(seen[0].currentTitle()).toBeNull()
+    expect(seen[1].currentTitle()).toBe('C')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(encode.mock.calls[1][0].input).toBe(seen[0].wavPath) // B's own recording
   })
 
   it('keeps the old recorder running until the cut is in its file, and starts the next song meanwhile', async () => {

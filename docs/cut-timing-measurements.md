@@ -2,7 +2,7 @@
 
 When the sound really changes at a song change, compared with when the player reports it.
 
-Autotape does not read this file. Changing a number here changes only these notes. The values Autotape uses are in `src/main/services/cutTiming.ts`.
+Autotape does not read this file. Changing a number here changes only these notes. The values Autotape starts with are in `src/shared/cutCalibration.ts`, and **Settings → Calibrate cuts** sets your own.
 
 - **Measured:** 2026-12-23
 - **Setup:** one Chromium-based player, recorded through VB-Audio Virtual Cable at 44.1 kHz

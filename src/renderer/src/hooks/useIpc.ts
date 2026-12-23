@@ -11,6 +11,7 @@ import type {
   UpdateOutcome
 } from '../types'
 import type { ElectronAPI } from '../../../preload'
+import type { CutClip } from '../../../shared/cutCalibration'
 import { describeError } from '../../../shared/errors'
 
 // The electronAPI is injected by the preload script via contextBridge — its
@@ -398,6 +399,33 @@ export function useSettings() {
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
 
   return { settings, save, loadError, retry }
+}
+
+/** The sound around the last few song changes, kept up to date while the caller is on screen. */
+export function useCutClips(): { clips: CutClip[]; loading: boolean; failed: boolean } {
+  const [state, setState] = useState<{ clips: CutClip[]; loading: boolean; failed: boolean }>({ clips: [], loading: true, failed: false })
+  useEffect(() => {
+    let latest = 0
+    const load = (): void => {
+      // Two changes close together: only the answer to the newest question counts.
+      const mine = ++latest
+      window.electronAPI.getCutClips().then(
+        (clips) => {
+          if (mine === latest) setState({ clips, loading: false, failed: false })
+        },
+        () => {
+          if (mine === latest) setState((s) => ({ ...s, loading: false, failed: true }))
+        }
+      )
+    }
+    const unsubscribe = window.electronAPI.onCutClipsChanged(load)
+    load()
+    return () => {
+      latest = -1
+      unsubscribe()
+    }
+  }, [])
+  return state
 }
 
 /** Load audio devices list */

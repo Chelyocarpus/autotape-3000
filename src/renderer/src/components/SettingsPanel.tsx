@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import type { ComponentType } from 'react'
 import {
   FolderOpen, RefreshCw, FileAudio, Gauge, Radio, Timer, Headphones, FileMinus2, Cpu, Clapperboard,
-  Disc3, Waves, SlidersHorizontal, Wrench, CassetteTape, ImageIcon, FolderTree, SkipBack, FolderInput
+  Disc3, Waves, SlidersHorizontal, Wrench, CassetteTape, ImageIcon, FolderTree, SkipBack, FolderInput, AudioWaveform
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
@@ -52,12 +52,14 @@ function SectionHeader({
 
 export function SettingsPanel({
   onOpenWizard,
+  onOpenCalibration,
   recordStyle = 'cassette',
   onRecordStyleChange,
   thumbSize = 'big',
   onThumbSizeChange
 }: {
   onOpenWizard?: () => void
+  onOpenCalibration?: () => void
   recordStyle?: RecordStyle
   onRecordStyleChange?: (style: RecordStyle) => void
   thumbSize?: ThumbSize
@@ -428,6 +430,17 @@ export function SettingsPanel({
             "Don't save them" drops songs your player skipped past and songs you start recording
             partway through. A recording you stop or pause yourself goes to the _partial folder instead,
             even if it started partway through.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label className="flex items-center gap-1.5"><AudioWaveform className="w-3.5 h-3.5 text-zinc-500" />Where Songs Are Cut</Label>
+          <Button variant="outline" size="sm" className="w-fit" onClick={() => onOpenCalibration?.()}>
+            Calibrate cuts
+          </Button>
+          <p className="text-xs text-zinc-500">
+            If songs start with a bit of the one before, or lose their first moment, set the cut by eye on
+            your own recordings.
           </p>
         </div>
 
