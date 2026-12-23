@@ -792,6 +792,31 @@ describe('GsmtcService telling a song that ran out from one changed by hand', ()
     expect(ranOut).toEqual([true, false])
   })
 
+  it('tells when the position first went back, also when the player corrects it before the title', () => {
+    const { svc } = playing(150_000)
+    const seen: (number | null)[] = []
+    svc.on('trackChanged', (_old, _new, info) => seen.push(info.wentBackAt))
+    vi.advanceTimersByTime(683)
+    const jumpedAt = Date.now() - 2
+    // As logged: 2 ms, 63 ms, then corrected to 36 ms, and only then the new title.
+    latestLineHandler!(old({ positionMs: 2 }))
+    vi.advanceTimersByTime(82)
+    latestLineHandler!(old({ positionMs: 63 }))
+    vi.advanceTimersByTime(167)
+    latestLineHandler!(old({ positionMs: 36 }))
+    vi.advanceTimersByTime(242)
+    latestLineHandler!(next({ positionMs: 279 }))
+    expect(seen).toEqual([jumpedAt])
+  })
+
+  it('has no such moment when the position never went back', () => {
+    const { svc } = playing(150_000)
+    const seen: (number | null)[] = []
+    svc.on('trackChanged', (_old, _new, info) => seen.push(info.wentBackAt))
+    latestLineHandler!(next({ positionMs: LENGTH - 150_000 }))
+    expect(seen).toEqual([null])
+  })
+
   it('forgets a jump to the start that no new title followed', () => {
     const { ranOut } = playing(1_000, { positionMs: 2_500, durationMs: 3_000 })
     latestLineHandler!(old({ positionMs: 0 }))

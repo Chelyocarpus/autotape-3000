@@ -649,10 +649,14 @@ export class TrackSplitter extends EventEmitter {
     // When the player began the new song: a position of 200 ms means 200 ms ago. Only when it is
     // playing: a paused song's position is where it was left, not time that has passed since the
     // switch, and subtracting it would cut the end off the song being saved.
-    const switchedAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
+    const reportedAt = newTrack.isPlaying ? trackChangedAt - (newTrack.positionMs ?? 0) : trackChangedAt
+    const ranOut = info?.ranOut === true
+    // Changed by hand, the old song stops right after the position first went back. The player then
+    // corrects the position by about 0.25 s, sometimes before the title arrives and sometimes after,
+    // which would move the cut by as much. So those are counted from that first jump.
+    const switchedAt = newTrack.isPlaying && !ranOut ? Math.min(reportedAt, info?.wentBackAt ?? reportedAt) : reportedAt
     // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
     // Both songs are cut at this one moment, so nothing is lost or doubled between them.
-    const ranOut = info?.ranOut === true
     const cutAt = switchedAt + cutAfterSwitchSec(ranOut, this._settings) * 1000
 
     // A prompt, a restart or a wait is open. The same song with late metadata (album, artwork) is
