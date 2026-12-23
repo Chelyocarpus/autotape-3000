@@ -227,6 +227,11 @@ export class AudioRecorder extends EventEmitter {
     return this._running
   }
 
+  /** The file being recorded to, or null when nothing is. */
+  get filePath(): string | null {
+    return this._running ? this._tmpPath : null
+  }
+
   /**
    * How the most recent capture process ended; null until one has ended. Set before 'stopped' is
    * emitted, so a caller that has just awaited stop() can read it. `abnormal` means ffmpeg ended on

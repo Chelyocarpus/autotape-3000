@@ -11,6 +11,7 @@ import type {
   UpdateState,
   UserSettings
 } from '../shared/types'
+import type { CutClip } from '../shared/cutCalibration'
 
 // The renderer imports `ElectronAPI` (inferred from `api` below) to type
 // `window.electronAPI` — see useIpc.ts — so this object's shape is the one
@@ -118,6 +119,14 @@ const api = {
   // Settings
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<UserSettings>,
   saveSettings: (s: UserSettings) => ipcRenderer.invoke('settings:save', s) as Promise<void>,
+
+  // The sound around the last few song changes, for setting where songs are cut
+  getCutClips: () => ipcRenderer.invoke('cut-clips:list') as Promise<CutClip[]>,
+  onCutClipsChanged: (cb: () => void) => {
+    const handler = () => cb()
+    ipcRenderer.on('cut-clips:changed', handler)
+    return (): void => void ipcRenderer.off('cut-clips:changed', handler)
+  },
 
   // Audio devices
   getAudioDevices: () => ipcRenderer.invoke('audio:devices') as Promise<AudioDevice[]>,

@@ -15,6 +15,7 @@ export const WINDOW = { width: 860, height: 600 }
 /**
  * `kind: 'png'` is one still. `kind: 'gif'` is an animation made from the frames its scene records.
  * `alt` is the text a screen reader or a broken image shows, so it says what the picture shows.
+ * `window` names the component of the window it shows, if it shows one (see NO_PICTURE).
  */
 export const SHOTS = [
   {
@@ -51,15 +52,33 @@ export const SHOTS = [
     id: 'trim-editor',
     kind: 'png',
     file: 'trim-editor.png',
+    window: 'SongTrimModal',
     alt: 'The trim editor: a waveform with a draggable start and end'
+  },
+  {
+    id: 'cut-calibration',
+    kind: 'png',
+    file: 'cut-calibration.png',
+    window: 'CutCalibration',
+    alt: 'The calibration window: the last five song changes as waveforms, with one line through the silence between the songs'
   },
   {
     id: 'update-prompt',
     kind: 'png',
     file: 'update-prompt.png',
+    window: 'UpdateDialog',
     alt: 'The update window: the new version, its size, what is new and a Download button'
   }
 ]
+
+/**
+ * Windows that open over the app and have no picture on purpose, with the reason. A test fails for a
+ * window that is neither here nor the `window` of a shot, so a new one can't miss its picture unnoticed.
+ */
+export const NO_PICTURE = {
+  OnboardingWizard: 'It opens by itself on the first start and explains each step; Getting Started mentions it',
+  SilenceDialog: 'A short warning that says what to do; there is nothing to learn from a picture of it'
+}
 
 /**
  * `layout: 'single'` puts the first shot on its own. `layout: 'table'` puts the shots side by side
@@ -71,5 +90,6 @@ export const PLACEMENTS = [
   { marker: 'mid-song', layout: 'single', shots: ['mid-song'] },
   { marker: 'update-prompt', layout: 'single', shots: ['update-prompt'] },
   { marker: 'settings', layout: 'single', shots: ['settings'] },
-  { marker: 'trim-editor', layout: 'single', shots: ['trim-editor'] }
+  { marker: 'trim-editor', layout: 'single', shots: ['trim-editor'] },
+  { marker: 'cut-calibration', layout: 'single', shots: ['cut-calibration'] }
 ]

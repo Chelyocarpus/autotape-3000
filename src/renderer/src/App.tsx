@@ -6,6 +6,7 @@ import { RecordingLog, THUMB_SIZE_KEY, parseThumbSize, type ThumbSize } from './
 import { SettingsPanel } from './components/SettingsPanel'
 import { OnboardingWizard, ONBOARDING_KEY } from './components/OnboardingWizard'
 import { SongTrimModal } from './components/SongTrimModal'
+import { CutCalibration } from './components/CutCalibration'
 import { UpdatePrompt } from './components/UpdatePrompt'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './components/ui/tabs'
 import { Card, CardContent } from './components/ui/card'
@@ -101,6 +102,7 @@ export function App() {
   }, [])
 
   const [trimEntry, setTrimEntry] = useState<RecordingEntry | null>(null)
+  const [showCalibration, setShowCalibration] = useState(false)
 
   const { isRecording, stopPending, phase, elapsed, silenceWarning, finalizingTrack, start, stop, chooseMidSong } =
     useRecording(onEntry)
@@ -201,6 +203,7 @@ export function App() {
                   onRecordStyleChange={changeRecordStyle}
                   thumbSize={thumbSize}
                   onThumbSizeChange={changeThumbSize}
+                  onOpenCalibration={() => setShowCalibration(true)}
                   onOpenWizard={() => {
                     setOnboardingCancelable(true)
                     setShowOnboarding(true)
@@ -239,10 +242,12 @@ export function App() {
         />
       )}
 
+      {showCalibration && <CutCalibration isRecording={isRecording} onClose={() => setShowCalibration(false)} />}
+
       {showSilenceDialog && <SilenceDialog onDismiss={dismissSilence} />}
 
       {/* Never over a recording or another dialog: it waits and shows when the window is free. */}
-      <UpdatePrompt suppressed={isRecording || stopPending || showOnboarding || trimEntry !== null || showSilenceDialog} />
+      <UpdatePrompt suppressed={isRecording || stopPending || showOnboarding || trimEntry !== null || showCalibration || showSilenceDialog} />
     </div>
     </TooltipProvider>
   )

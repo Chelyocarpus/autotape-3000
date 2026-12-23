@@ -17,10 +17,22 @@ const current: UserSettings = {
   ffmpegPath: '',
   midSongStart: 'ask',
   partialSongs: 'keep',
+  cutAfterRanOutSec: 1.2,
+  cutAfterByHandSec: 0.25,
   autoCheckUpdates: true
 }
 
 describe('sanitizeSettings', () => {
+  it('keeps the cut times in range and refuses what is not a number', () => {
+    const save = (v: unknown) => sanitizeSettings({ cutAfterRanOutSec: v }, current)
+    expect(save(-4).settings.cutAfterRanOutSec).toBe(0)
+    expect(save(99).settings.cutAfterRanOutSec).toBe(2.5)
+    expect(save(1.23456).settings.cutAfterRanOutSec).toBe(1.235)
+    for (const bad of [Number.NaN, '1', null]) {
+      expect(save(bad)).toMatchObject({ rejected: ['cutAfterRanOutSec'], settings: { cutAfterRanOutSec: 1.2 } })
+    }
+  })
+
   it('passes a valid full settings object through unchanged', () => {
     const input: UserSettings = {
       outputDir: 'D:\\Tapes',
@@ -34,6 +46,8 @@ describe('sanitizeSettings', () => {
       ffmpegPath: 'C:\\Tools\\ffmpeg.exe',
       midSongStart: 'wait',
       partialSongs: 'folder',
+      cutAfterRanOutSec: 0.9,
+      cutAfterByHandSec: 0.4,
       autoCheckUpdates: false
     }
     const { settings, rejected } = sanitizeSettings(input, current)

@@ -1,17 +1,21 @@
 import { statSync } from 'fs'
+import { DEFAULT_CUT_AFTER_BY_HAND_SEC, DEFAULT_CUT_AFTER_RAN_OUT_SEC, parseCutSec } from '../../shared/cutCalibration'
 
 /**
  * Where two songs are cut apart. The player says when the new song began, but the sound follows
- * later, and how much later depends on how the old song ended. The numbers come from
+ * later, and how much later depends on how the old song ended: a song that played to its end is
+ * played out from the player's buffer, one changed by hand is dropped at once. The two cut times are
+ * settings (see shared/cutCalibration.ts for the defaults); the other numbers here come from
  * docs/cut-timing-measurements.md (one player, one virtual cable).
  *
  * The cut times are seconds after the moment the new song began (see songBeganAt).
  */
 
-/** The old song played to its end: the player still plays out what it had buffered. Clean in the first test: 0.92 to 1.52. */
-export const CUT_AFTER_RAN_OUT_SEC = 1.2
-/** The song was changed by hand (picked, next button, media key): the buffer is dropped. Clean in the first test: 0.17 to 0.48. */
-export const CUT_AFTER_BY_HAND_SEC = 0.25
+/** The cut times the user can set. A missing or unusable one falls back to its default. */
+export interface CutTimes {
+  cutAfterRanOutSec?: number
+  cutAfterByHandSec?: number
+}
 
 /**
  * A song with at most this much left when the next one began has run out. Measured: 0.05 to 1.3 s.
@@ -76,8 +80,10 @@ export function songBeganAt(
   return correctionMs > 0 && correctionMs <= MAX_JUMP_CORRECTION_MS ? jumpedAt : beganAt
 }
 
-export function cutAfterSwitchSec(ranOut: boolean): number {
-  return ranOut ? CUT_AFTER_RAN_OUT_SEC : CUT_AFTER_BY_HAND_SEC
+export function cutAfterSwitchSec(ranOut: boolean, times?: CutTimes | null): number {
+  return ranOut
+    ? (parseCutSec(times?.cutAfterRanOutSec) ?? DEFAULT_CUT_AFTER_RAN_OUT_SEC)
+    : (parseCutSec(times?.cutAfterByHandSec) ?? DEFAULT_CUT_AFTER_BY_HAND_SEC)
 }
 
 /**

@@ -2,7 +2,7 @@
 
 When the sound really changes at a song change, compared with when the player reports it.
 
-Autotape does not read this file. Changing a number here changes only these notes. The values Autotape uses are in `src/main/services/cutTiming.ts`.
+Autotape does not read this file. Changing a number here changes only these notes. The values Autotape starts with are in `src/shared/cutCalibration.ts`, and **Settings → Calibrate cuts** sets your own.
 
 - **Measured:** 2026-12-23
 - **Setup:** one Chromium-based player, recorded through VB-Audio Virtual Cable at 44.1 kHz
@@ -54,7 +54,7 @@ Autotape 2.7.4 counts a change by hand from the first jump to 0:00, as long as t
 | 2 | 0.27 | -0.12 to 0.18 | 0.15 to 0.45 |
 | 3 | 0.21 | -0.07 to 0.10 | 0.14 to 0.31 |
 
-Changes 1 and 2 were read off a picture of the waveforms, so they are good to about 0.02 s. Change 3 was measured in the recording.
+Changes 1 and 2 were read off the calibration window, so they are good to about 0.02 s. Change 3 was measured in the recording.
 
 A fourth change came 2 s after recording was switched on, 7 s into a song. Its silence was at -0.03 to 0.09 s from the first jump, so the 0.25 s cut falls 0.16 s into the new song. The reason is not known.
 

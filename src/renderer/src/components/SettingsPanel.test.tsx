@@ -44,7 +44,7 @@ describe('SettingsPanel', () => {
       .mockRejectedValueOnce(new Error('ipc down'))
       .mockResolvedValue({
         outputDir: 'C:\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
-        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
       })
     renderPanel()
 
@@ -69,7 +69,7 @@ describe('SettingsPanel', () => {
     it(hasBitrate ? 'shows the Bitrate selector' : 'hides the Bitrate selector, which does not apply', async () => {
       window.electronAPI.getSettings = vi.fn().mockResolvedValue({
         outputDir: 'C:\\Music', format, bitrate: 128, deviceId: 'default',
-        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
       })
       renderPanel()
       await screen.findByText('Output Folder')
@@ -80,7 +80,7 @@ describe('SettingsPanel', () => {
     it('shows the extension in the folder example', async () => {
       window.electronAPI.getSettings = vi.fn().mockResolvedValue({
         outputDir: 'C:\\Music', format, bitrate: 128, deviceId: 'default',
-        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+        duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
       })
       renderPanel()
       await screen.findByText('Output Folder')
@@ -99,7 +99,7 @@ describe('SettingsPanel', () => {
   describe('values the app will not accept', () => {
     const settingsWith = (patch: Partial<UserSettings>): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true, ...patch
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true, ...patch
     })
 
     it('shows no warning for a full output folder and an empty or full .exe ffmpeg path', async () => {
@@ -127,7 +127,7 @@ describe('SettingsPanel', () => {
   describe('Save Into Folders', () => {
     const settingsWith = (folderTemplate: string): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
     })
 
     it('defaults to one folder, with a preview showing the plain file path', async () => {
@@ -177,7 +177,7 @@ describe('SettingsPanel', () => {
 describe('SettingsPanel saving', () => {
   const stored: UserSettings = {
     outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
-    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', autoCheckUpdates: true
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
   }
   beforeEach(() => {
     resetSettingsCache()

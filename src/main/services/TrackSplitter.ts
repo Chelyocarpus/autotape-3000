@@ -8,7 +8,8 @@ import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording } from './AudioEncoder'
 import { removeTempWav } from './TempFileRemoval'
-import { CUT_AFTER_BY_HAND_SEC, CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
+import type { SongSwitch } from './CutClips'
+import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
 import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
@@ -84,6 +85,9 @@ export interface TrackSplitterSettings {
   folderTemplate?: string
   /** What to do when recording is started well into a song. Anything unknown counts as 'ask'. */
   midSongStart?: MidSongStart
+  /** Where two songs are cut apart, in seconds after the player began the new one (see cutTiming.ts). */
+  cutAfterRanOutSec?: number
+  cutAfterByHandSec?: number
   /**
    * What to do with a song that is missing its start or end. Anything but exactly 'folder' or
    * 'skip' counts as 'keep': an unknown value never moves or drops a recording.
@@ -105,6 +109,8 @@ export declare interface TrackSplitter {
   on(event: 'audioDetected', listener: () => void): this
   /** A "stop after this song" request has run its course and recording is now fully off. */
   on(event: 'sessionEnded', listener: () => void): this
+  /** Two songs met in a recording that began before the change, so its sound can be looked at. */
+  on(event: 'songSwitched', listener: (change: SongSwitch) => void): this
   /** The mid-song prompt, restart or wait started, changed or ended — see RecorderPhase. */
   on(event: 'phaseChanged', listener: (phase: RecorderPhase) => void): this
 }
@@ -646,7 +652,7 @@ export class TrackSplitter extends EventEmitter {
     const switchedAt = songBeganAt(trackChangedAt, newTrack, elapsed, info)
     // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
     // Both songs are cut at this one moment, so nothing is lost or doubled between them.
-    const cutAt = switchedAt + cutAfterSwitchSec(ranOut) * 1000
+    const cutAt = switchedAt + cutAfterSwitchSec(ranOut, this._settings) * 1000
 
     // A prompt, a restart or a wait is open. The same song with late metadata (album, artwork) is
     // not a change; the helper's reading of our own jump to the start is not one either. Anything
@@ -807,6 +813,10 @@ export class TrackSplitter extends EventEmitter {
       warm && this._stopWarmRecorder(warm)
     }
 
+    if (warm && this._recorder === warm && outgoingTrack) {
+      this._announceSwitch(warm, warmStartedAt, switchedAt, ranOut, outgoingTrack.title)
+    }
+
     // Stop and finalize the outgoing recorder in the background.
     // Use graceful stop (not fast) so ffmpeg has time to flush its DirectShow capture
     // buffer before closing the file — prevents the tail of the song being cut off.
@@ -823,6 +833,20 @@ export class TrackSplitter extends EventEmitter {
       endedBy: 'next-song',
       stopAt: cutAt
     })
+  }
+
+  /** Tell listeners about a song change whose sound is in `recorder`'s file (see CutClips). */
+  private _announceSwitch(recorder: AudioRecorder, launchedAt: number, switchedAt: number, ranOut: boolean, fromTitle: string): void {
+    const wavPath = recorder.filePath
+    if (!wavPath) return
+    this.emit('songSwitched', {
+      wavPath,
+      launchedAt,
+      switchedAt,
+      ranOut,
+      fromTitle,
+      currentTitle: () => (this._recorder === recorder && recorder.isRunning ? (this._currentTrack?.title ?? null) : null)
+    } satisfies SongSwitch)
   }
 
   private _onArtworkUpdated = (track: GsmtcTrack): void => {
@@ -1245,7 +1269,7 @@ export class TrackSplitter extends EventEmitter {
       // the audio from the song's start (when that is inside the file) and drop what came before.
       const warmStartedAt = this._warmStartedAt
       this._warmRecorder = null
-      const trimSec = Math.max(0, ((opts?.songStartedAt ?? warmStartedAt) - warmStartedAt) / 1000 + CUT_AFTER_BY_HAND_SEC)
+      const trimSec = Math.max(0, ((opts?.songStartedAt ?? warmStartedAt) - warmStartedAt) / 1000 + cutAfterSwitchSec(false, this._settings))
       this._recorder = warm
       this._wireRecorderToSplitter(this._recorder)
       this._recordingStartedAt = warmStartedAt

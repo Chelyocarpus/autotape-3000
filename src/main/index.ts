@@ -10,6 +10,7 @@ import { GithubSource, UpdateManager, VelopackApp } from 'velopack'
 import { GsmtcService } from './services/GsmtcService'
 import { UpdateService } from './services/UpdateService'
 import { TrackSplitter } from './services/TrackSplitter'
+import { CutClips } from './services/CutClips'
 import { AudioRecorder } from './services/AudioRecorder'
 import { retrimFile } from './services/AudioEncoder'
 import { AUDIO_FORMATS } from '../shared/audioFormats'
@@ -131,6 +132,7 @@ const trimsInFlight = new Set<string>()
 let _flushWindowState: (() => void) | null = null
 const gsmtcService = new GsmtcService()
 const trackSplitter = new TrackSplitter(gsmtcService)
+const cutClips = new CutClips()
 
 const updateService = new UpdateService({
   createManager: createUpdateManager,
@@ -493,6 +495,11 @@ function wireSplitter(): void {
     logError('[Splitter] error', err)
   })
 
+  trackSplitter.on('songSwitched', (change) => void cutClips.capture(change))
+  cutClips.on('changed', () => {
+    mainWindow?.webContents.send('cut-clips:changed')
+  })
+
   trackSplitter.on('silenceWarning', () => {
     mainWindow?.webContents.send('recorder:silence-warning')
 
@@ -627,7 +634,9 @@ function registerIpcHandlers(): void {
       minSaveSeconds: settings.minSaveSeconds,
       folderTemplate: settings.folderTemplate,
       midSongStart: settings.midSongStart,
-      partialSongs: settings.partialSongs
+      partialSongs: settings.partialSongs,
+      cutAfterRanOutSec: settings.cutAfterRanOutSec,
+      cutAfterByHandSec: settings.cutAfterByHandSec
     })
   })
 
@@ -683,6 +692,9 @@ function registerIpcHandlers(): void {
     // Update splitter settings without stopping
     trackSplitter.updateSettings(settings)
   })
+
+  // The sound around the last few song changes, for the window that sets the cut by eye.
+  handleTrusted('cut-clips:list', () => cutClips.list)
 
   // ffmpeg path detection — clears any override, re-runs detection, returns resolved path
   handleTrusted('ffmpeg:detect', async () => {

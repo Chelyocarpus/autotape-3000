@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.7.4] - 2026-12-23
 
+### Added
+
+- **Set where songs are cut, by eye** Every player and audio device has its own delay. Record a few songs, then press **Calibrate cuts** in Settings. You see your last song changes as waveforms and drag one line into the silence between the songs, or let Autotape suggest the spot. Songs that play to their end and songs you change by hand each have their own line, and you can listen to both sides before you save.
+
 ### Fixed
 
 - **Songs are cut closer to where the sound changes** When a song plays to its end, your player keeps sounding for about a second after it reports the next song. Autotape cut too early, so the end of one song could land at the start of the next file. It now cuts later when a song ran out, and right away when you pick a song or press next.
 - **A song skipped right after it started is listed as skipped** If a song was over before its recording had begun, it could show up as an error.
 - **A song keeps its end when another app takes over** If the next song was already well under way when it was reported, Autotape cut that much off the end of the song before it, or didn't save it at all.
+- **Escape closes one window at a time** If the "no sound" warning opened over the trim window, Escape closed both.
 
 ## [2.7.3] - 2026-12-20
 

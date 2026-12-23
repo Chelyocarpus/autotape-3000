@@ -63,6 +63,12 @@ export interface UserSettings {
   midSongStart: MidSongStart
   /** What to do with a song that is missing its start or its end. */
   partialSongs: PartialSongs
+  /**
+   * Where two songs are cut apart, in seconds after the player began the new one: when the old song
+   * ran out, and when it was changed by hand. See shared/cutCalibration.ts for limits and defaults.
+   */
+  cutAfterRanOutSec: number
+  cutAfterByHandSec: number
   /** Look for a newer version in the background (on start, then every few hours). */
   autoCheckUpdates: boolean
 }

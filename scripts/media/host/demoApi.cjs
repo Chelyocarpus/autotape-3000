@@ -21,7 +21,8 @@ const LISTENER_CHANNELS = {
   onRecordingFinished: 'recorder:finished',
   onRecordingFinalizing: 'recorder:finalizing',
   onSilenceWarning: 'recorder:silence-warning',
-  onAudioDetected: 'recorder:audio-detected'
+  onAudioDetected: 'recorder:audio-detected',
+  onCutClipsChanged: 'cut-clips:changed'
 }
 
 function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
@@ -41,6 +42,8 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
       ffmpegPath: '',
       midSongStart: 'ask',
       partialSongs: 'keep',
+      cutAfterRanOutSec: 1.2,
+      cutAfterByHandSec: 0.25,
       autoCheckUpdates: true
     }
   }
@@ -96,6 +99,9 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
       state.settings = { ...settings }
       return ok(undefined)
     },
+
+    getCutClips: () =>
+      ok(fixtures.cutClips.map(({ pcmBase64, ...clip }) => ({ ...clip, pcm: new Uint8Array(Buffer.from(pcmBase64, 'base64')) }))),
 
     getAudioDevices: () =>
       ok([
