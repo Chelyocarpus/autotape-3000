@@ -195,6 +195,31 @@ describe('where songs are cut', () => {
     expect(encode.mock.calls[1][0].input).toBe(seen[0].wavPath) // B's own recording
   })
 
+  it('keeps the whole old song when the next one is reported far in, as from another app', async () => {
+    const { change, saved, finished } = setup()
+    await change(10, 'A', false)
+    await change(170, 'B', false, { positionMs: 90_000, sourceAppId: 'other' }) // heard of at 260 s
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(0).to).toBeCloseTo(260.25, 3)
+    expect(finished[0]).toMatchObject({ title: 'A', status: 'ok' })
+  })
+
+  it('saves an old song shorter than the position the next one is reported at', async () => {
+    const { change, finished } = setup()
+    await change(10, 'A', false)
+    await change(-20, 'B', false, { positionMs: 90_000 }) // heard of at 70 s
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(finished[0]).toMatchObject({ title: 'A', status: 'ok', durationSec: 60 })
+  })
+
+  it('counts from the title when the jump came too long before it, as with "previous" pressed twice', async () => {
+    const { change, saved } = setup()
+    await change(10, 'A', false)
+    await change(60, 'B', false, {}, 59.2)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(0).to).toBeCloseTo(60.25, 3)
+  })
+
   it('keeps the old recorder running until the cut is in its file, and starts the next song meanwhile', async () => {
     const { splitter, change, finished } = setup()
     await change(10, 'A', false)

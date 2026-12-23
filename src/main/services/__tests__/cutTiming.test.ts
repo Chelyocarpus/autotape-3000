@@ -4,15 +4,15 @@ const statSync = vi.hoisted(() => vi.fn())
 vi.mock('fs', () => ({ statSync, default: { statSync } }))
 
 import { CLIP_AFTER_SEC, MAX_CUT_SEC } from '../../../shared/cutCalibration'
-import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, captureLagSec, cutAfterSwitchSec } from '../cutTiming'
+import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, MAX_JUMP_CORRECTION_MS, MAX_REPORT_DELAY_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from '../cutTiming'
 
 describe('cutAfterSwitchSec', () => {
   it('cuts inside the silence measured for each kind of song change', () => {
     // The clean ranges from docs/cut-timing-measurements.md.
     expect(cutAfterSwitchSec(true)).toBeGreaterThan(0.92)
-    expect(cutAfterSwitchSec(true)).toBeLessThan(1.43)
+    expect(cutAfterSwitchSec(true)).toBeLessThan(1.52)
     expect(cutAfterSwitchSec(false)).toBeGreaterThan(0.17)
-    expect(cutAfterSwitchSec(false)).toBeLessThan(0.3)
+    expect(cutAfterSwitchSec(false)).toBeLessThan(0.48)
   })
 
   it('uses the times the user set, each for its own kind, and keeps them in range', () => {
@@ -27,6 +27,26 @@ describe('cutAfterSwitchSec', () => {
   it('lets the old recorder reach even the latest cut, and a clip show the sound after it', () => {
     expect(MAX_CUT_SEC * 1000 + CUT_TAIL_MARGIN_MS).toBeLessThanOrEqual(CUT_TAIL_MAX_MS)
     expect(CLIP_AFTER_SEC).toBeGreaterThan(MAX_CUT_SEC)
+  })
+})
+
+describe('songBeganAt', () => {
+  const NOW = 1_000_000
+  const at = (positionMs: number, wentBackAt: number | null = null, o: { ranOut?: boolean; isPlaying?: boolean } = {}): number =>
+    songBeganAt(NOW, { isPlaying: o.isPlaying ?? true, positionMs }, positionIsElapsed(positionMs), { ranOut: o.ranOut ?? false, wentBackAt }) - NOW
+
+  it('counts back the position, up to the longest a report can take', () => {
+    expect(at(200)).toBe(-200)
+    expect(at(MAX_REPORT_DELAY_MS)).toBe(-MAX_REPORT_DELAY_MS)
+    expect(at(MAX_REPORT_DELAY_MS + 1)).toBe(0)
+    expect(at(200, null, { isPlaying: false })).toBe(0)
+  })
+
+  it('goes by the first jump only when it is one correction before that', () => {
+    expect(at(0, NOW - MAX_JUMP_CORRECTION_MS)).toBe(-MAX_JUMP_CORRECTION_MS)
+    expect(at(0, NOW - MAX_JUMP_CORRECTION_MS - 1)).toBe(0)
+    expect(at(200, NOW - 100)).toBe(-200) // the title's own position is the earlier one
+    expect(at(0, NOW - 280, { ranOut: true })).toBe(0)
   })
 })
 

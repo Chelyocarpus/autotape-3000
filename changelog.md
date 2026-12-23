@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Songs are cut closer to where the sound changes** When a song plays to its end, your player keeps sounding for about a second after it reports the next song. Autotape cut too early, so the end of one song could land at the start of the next file. It now cuts later when a song ran out, and right away when you pick a song or press next.
 - **A song skipped right after it started is listed as skipped** If a song was over before its recording had begun, it could show up as an error.
+- **A song keeps its end when another app takes over** If the next song was already well under way when it was reported, Autotape cut that much off the end of the song before it, or didn't save it at all.
 - **Escape closes one window at a time** If the "no sound" warning opened over the trim window, Escape closed both.
 
 ## [2.7.3] - 2026-12-20
