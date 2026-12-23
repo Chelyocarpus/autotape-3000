@@ -42,6 +42,24 @@ The kind of manual change (6 to 14) comes from the order of the test, not from t
 | 13 | Media key | 0.11 | 5.37 | 150.1 | New song loaded paused and started about 5 s later |
 | 14 | Media key | 0.15 | 0.56 | 256.6 | |
 
+## Two zero points at a change by hand
+
+When you change a song by hand, the player first reports position 0:00 and corrects itself 0.18 to 0.28 s later. The new title can come before or after that correction. On 2026-12-23 it came before it in the evening test above, and after it in a later session with the same player.
+
+Autotape 2.7.4 counts a change by hand from the first jump to 0:00. Three changes from the later session:
+
+| Change | Correction after | Silence from the title's position | Silence from the first jump |
+|---|---|---|---|
+| 1 | 0.28 | -0.12 to 0.09 | 0.16 to 0.37 |
+| 2 | 0.27 | -0.12 to 0.18 | 0.15 to 0.45 |
+| 3 | 0.21 | -0.07 to 0.10 | 0.14 to 0.31 |
+
+Changes 1 and 2 were read off a picture of the waveforms, so they are good to about 0.02 s. Change 3 was measured in the recording.
+
+A fourth change came 2 s after recording was switched on, 7 s into a song. Its silence was at -0.03 to 0.09 s from the first jump, so the 0.25 s cut falls 0.16 s into the new song. The reason is not known.
+
+Songs that ran out are counted from the position that comes with the title. The correction there is 0.4 to 0.5 s and came after the title in nearly all changes.
+
 ## Recorder start delay
 
 Time from launching ffmpeg to the first captured audio.

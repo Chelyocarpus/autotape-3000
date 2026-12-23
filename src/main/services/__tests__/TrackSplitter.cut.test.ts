@@ -93,13 +93,13 @@ function setup(settings: Partial<TrackSplitterSettings> = {}) {
     sessionFilter: 'auto', minSaveSeconds: 0, ...settings
   })
   /** The player began `title` at `sec`; Autotape hears of it `positionMs` later. */
-  const change = async (sec: number, title: string, ranOut: boolean, over: Partial<GsmtcTrack> = {}): Promise<void> => {
+  const change = async (sec: number, title: string, ranOut: boolean, over: Partial<GsmtcTrack> = {}, wentBackSec?: number): Promise<void> => {
     const positionMs = over.positionMs ?? 200
     await vi.advanceTimersByTimeAsync(T0 + sec * 1000 + Math.max(0, positionMs) - Date.now())
     const next = track({ title, positionMs, ...over })
     const old = gsmtc.currentTrack
     gsmtc.currentTrack = next
-    gsmtc.emit('trackChanged', old, next, { ranOut })
+    gsmtc.emit('trackChanged', old, next, { ranOut, wentBackAt: wentBackSec === undefined ? null : T0 + wentBackSec * 1000 })
     await vi.advanceTimersByTimeAsync(0)
   }
   /** Where the saved song starts and ends, in seconds after T0. */
@@ -137,6 +137,28 @@ describe('where songs are cut', () => {
     // The next song starts exactly where the one before ended.
     expect(saved(1).from).toBeCloseTo(60.25, 3)
     expect(saved(1).to).toBeCloseTo(101.2, 3)
+  })
+
+  it('counts a change by hand from the first jump to 0:00, not from a corrected position', async () => {
+    const { change, saved } = setup()
+    await change(10, 'A', false)
+    await change(60.28, 'B', false, { positionMs: 134 }, 60) // corrected before the title came
+    await change(120, 'C', false, {}, 120.01) // title first: the title's own position is the earlier one
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(0).to).toBeCloseTo(60.25, 3)
+    expect(saved(1).from).toBeCloseTo(60.25, 3)
+    expect(saved(1).to).toBeCloseTo(120.25, 3)
+  })
+
+  it('leaves a song that ran out, and one that loads paused, where they were', async () => {
+    const { change, saved } = setup()
+    await change(10, 'A', false)
+    await change(60.2, 'B', true, {}, 60)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(0).to).toBeCloseTo(61.4, 3)
+    await change(120, 'C', false, { isPlaying: false, positionMs: 0 }, 119)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(1).to).toBeGreaterThanOrEqual(120)
   })
 
   it('keeps the old recorder running until the cut is in its file, and starts the next song meanwhile', async () => {
