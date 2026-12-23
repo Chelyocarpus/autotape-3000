@@ -13,6 +13,7 @@ import {
   MIN_CLIPS_FOR_SUGGESTION,
   MIN_CUT_SEC,
   clipLevels,
+  hasSound,
   isSilentAt,
   parseCutSec,
   sharedGap,
@@ -185,8 +186,9 @@ export function CutCalibration({ isRecording, onClose }: { isRecording: boolean;
         }),
     [clips, kind]
   )
-  const gap = useMemo(() => sharedGap(lanes.map((l) => l.levels)), [lanes])
-  const suggested = suggestCut(gap, lanes.length)
+  const heard = useMemo(() => lanes.map((l) => l.levels).filter(hasSound), [lanes])
+  const gap = useMemo(() => sharedGap(heard), [heard])
+  const suggested = suggestCut(gap, heard.length)
   const inSound = lanes.filter((l) => !isSilentAt(l.levels, cut)).length
 
   const moveTo = useCallback((sec: number) => {
@@ -240,7 +242,9 @@ export function CutCalibration({ isRecording, onClose }: { isRecording: boolean;
     return lanes.length === 1 ? 'The line is in silence.' : `The line is in silence in all ${lanes.length}.`
   })()
   const suggestionHint = ((): string => {
-    if (lanes.length < MIN_CLIPS_FOR_SUGGESTION) return `A suggestion needs ${MIN_CLIPS_FOR_SUGGESTION} song changes.`
+    if (heard.length < MIN_CLIPS_FOR_SUGGESTION) {
+      return `A suggestion needs ${MIN_CLIPS_FOR_SUGGESTION} song changes${heard.length < lanes.length ? ' with sound in them' : ''}.`
+    }
     if (suggested === null) return 'These songs have no silence in common, so there is no suggestion.'
     return ''
   })()

@@ -21,6 +21,8 @@ export const CLIP_AFTER_SEC = 3
 export const CLIPS_PER_KIND = 5
 /** Clips needed before a cut is suggested: one song's own quiet start would mislead it. */
 export const MIN_CLIPS_FOR_SUGGESTION = 3
+/** A shorter silence than this is chance, not the break between two songs. The shortest measured break is 0.17 s. */
+export const MIN_GAP_SEC = 0.05
 
 /** The sound around one song change, taken from the recording. */
 export interface CutClip {
@@ -76,6 +78,12 @@ function silenceLevel(levels: Float32Array): number {
   return Math.min(LOUDEST_SILENCE, Math.max(SILENCE, floor * 2))
 }
 
+/** Whether anything can be heard in this clip. A muted player or the wrong device records none, and says nothing about the cut. */
+export function hasSound(levels: Float32Array): boolean {
+  const limit = silenceLevel(levels)
+  return levels.some((l) => l > limit)
+}
+
 /** Whether a cut at this moment falls in silence, so nothing audible is split. */
 export function isSilentAt(levels: Float32Array, sec: number): boolean {
   const level = levels[Math.floor((sec + CLIP_BEFORE_SEC) / LEVEL_STEP_SEC + 1e-6)]
@@ -89,7 +97,8 @@ export interface Gap {
 
 /**
  * The longest stretch within the allowed cut times in which every clip is silent, or null when there
- * is none (songs that blend into each other, or changes that differ too much for one cut).
+ * is none of at least MIN_GAP_SEC (songs that blend into each other, or changes that differ too much
+ * for one cut).
  */
 export function sharedGap(clipsLevels: readonly Float32Array[]): Gap | null {
   if (clipsLevels.length === 0) return null
@@ -106,7 +115,7 @@ export function sharedGap(clipsLevels: readonly Float32Array[]): Gap | null {
       start = -1
     }
   }
-  if (!best) return null
+  if (!best || best.to - best.from < Math.round(MIN_GAP_SEC / LEVEL_STEP_SEC)) return null
   const toSec = (i: number): number => Math.round((i * LEVEL_STEP_SEC - CLIP_BEFORE_SEC) * 1000) / 1000
   return { from: toSec(best.from), to: toSec(best.to) }
 }

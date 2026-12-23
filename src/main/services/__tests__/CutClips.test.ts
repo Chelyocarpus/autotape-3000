@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'fs'
+import { appendFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,7 +76,8 @@ describe('CutClips', () => {
   async function settle(work: Promise<unknown>): Promise<void> {
     let done = false
     void work.finally(() => (done = true))
-    for (let i = 0; i < 2_000 && !done; i++) {
+    const giveUpAt = performance.now() + 4_000 // real time: only the waits are faked
+    while (!done && performance.now() < giveUpAt) {
       await vi.advanceTimersByTimeAsync(100)
       await new Promise((r) => setImmediate(r))
     }
@@ -113,10 +114,31 @@ describe('CutClips', () => {
     ['the file never gets far enough', () => change(11, 10)],
     ['the recorder began too late to have the old song', () => change(20, 0.5)],
     ['the song was changed or stopped again', () => change(20, 10, { currentTitle: () => null })],
+    ['the song was changed during the read', () => change(20, 10, { currentTitle: vi.fn().mockReturnValueOnce('B').mockReturnValue(null) })],
     ['the file is gone', () => ({ ...change(20, 10), wavPath: join(dir, 'missing.wav') })]
   ])('keeps nothing when %s, and does not throw', async (_name, make) => {
     await run(make())
     expect(clips.list).toHaveLength(0)
+  })
+
+  it('reads again when the sound was not all there the first time', async () => {
+    const c = change(12, 10) // 1 s short
+    let asked = 0
+    const currentTitle = (): string => {
+      if (++asked === 2) appendFileSync(c.wavPath, samples(2)) // after the first read
+      return 'B'
+    }
+    await run({ ...c, currentTitle })
+    expect(clips.list).toHaveLength(1)
+    expect(clips.list[0].pcm.byteLength).toBe(4 * RATE * 2)
+  })
+
+  it('says so when a recording is no file it can read', async () => {
+    const c = change(20, 10)
+    writeFileSync(c.wavPath, Buffer.alloc(200_000))
+    await run(c)
+    expect(clips.list).toHaveLength(0)
+    expect(console.warn).toHaveBeenCalledTimes(1)
   })
 
   it('takes a recorder that began too late as normal, not as a file it could not read', async () => {

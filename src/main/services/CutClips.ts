@@ -61,7 +61,7 @@ export function parseWavHeader(head: Buffer): WavFormat | null {
   return null
 }
 
-type Read = { pcm: Buffer; format: WavFormat } | 'too-early' | 'impossible'
+type Read = { pcm: Buffer; format: WavFormat } | 'too-early' | 'no-old-song' | 'unreadable'
 
 /** Reads `CLIP_BEFORE_SEC + CLIP_AFTER_SEC` seconds from a recording that is still being written. */
 async function readClip(wavPath: string, switchSec: number): Promise<Read> {
@@ -70,10 +70,10 @@ async function readClip(wavPath: string, switchSec: number): Promise<Read> {
     const head = Buffer.alloc(HEADER_BYTES)
     const { bytesRead } = await file.read(head, 0, HEADER_BYTES, 0)
     const format = parseWavHeader(head.subarray(0, bytesRead))
-    if (!format) return 'impossible'
+    if (!format) return 'unreadable'
     const frameBytes = format.channels * 2
     const fromFrame = Math.round((switchSec - CLIP_BEFORE_SEC) * format.sampleRate)
-    if (fromFrame < 0) return 'impossible' // the recorder began too late to have the old song's end
+    if (fromFrame < 0) return 'no-old-song' // the recorder began too late to have the old song's end
     const pcm = Buffer.alloc(Math.round((CLIP_BEFORE_SEC + CLIP_AFTER_SEC) * format.sampleRate) * frameBytes)
     const got = await file.read(pcm, 0, pcm.length, format.dataAt + fromFrame * frameBytes)
     return got.bytesRead === pcm.length ? { pcm, format } : 'too-early'
@@ -125,7 +125,11 @@ export class CutClips extends EventEmitter {
         const switchSec = (change.switchedAt - change.launchedAt) / 1000 - captureLagSec(change.wavPath, change.launchedAt)
         const read = await readClip(change.wavPath, switchSec)
         const toTitle = change.currentTitle()
-        if (read === 'impossible' || toTitle === null) return
+        if (read === 'no-old-song' || toTitle === null) return
+        if (read === 'unreadable') {
+          logWarn('[CutClips] no clip: the recording does not begin like a 16-bit WAV file')
+          return
+        }
         if (read !== 'too-early') {
           this._add({
             id: this._nextId++,

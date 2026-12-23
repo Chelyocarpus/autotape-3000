@@ -78,6 +78,17 @@ describe('CutCalibration', () => {
     expect(screen.getByText(/no silence in common/)).toBeInTheDocument()
   })
 
+  it('leaves recordings without any sound out of the suggestion', async () => {
+    const mute = (): CutClip => clip(true, -1, 3)
+    const first = await open([mute(), mute(), mute()])
+    expect(button('Use suggested')).toBeDisabled()
+    expect(screen.getByText('A suggestion needs 3 song changes with sound in them.')).toBeInTheDocument()
+    first.unmount()
+    await open([...three(), mute()])
+    fireEvent.click(button('Use suggested'))
+    expect(line()).toHaveAttribute('aria-valuenow', '1.2')
+  })
+
   it('moves with the keyboard and stops at the limits', async () => {
     await open(three())
     fireEvent.keyDown(line(), { key: 'ArrowRight' })

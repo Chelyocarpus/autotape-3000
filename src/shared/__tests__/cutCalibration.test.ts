@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipLevels, isSilentAt, sharedGap, suggestCut } from '../cutCalibration'
+import { clipLevels, hasSound, isSilentAt, sharedGap, suggestCut } from '../cutCalibration'
 
 /** Levels for a 4 s clip (from 1 s before the change), silent only between the given times. */
 function clip(...silences: [from: number, to: number][]): Float32Array {
@@ -30,6 +30,20 @@ describe('isSilentAt', () => {
     expect([0.89, 0.9, 1.49, 1.5].map((sec) => isSilentAt(levels, sec))).toEqual([false, true, true, false])
     expect(isSilentAt(levels, 50)).toBe(false)
   })
+
+  it('takes sound under -55 dB for silence in a clean clip, and none above', () => {
+    const faint = (level: number): Float32Array => clip([0.9, 1.5]).map((l, i) => (l === 0 && i % 2 ? level : l))
+    expect(isSilentAt(faint(0.0017), 1.11)).toBe(true) // -55.4 dB
+    expect(isSilentAt(faint(0.0019), 1.11)).toBe(false) // -54.4 dB
+  })
+})
+
+describe('hasSound', () => {
+  it('is false for a clip of silence or of nothing but hiss', () => {
+    expect(hasSound(clip([-1, 3]))).toBe(false)
+    expect(hasSound(Float32Array.from({ length: 400 }, (_, i) => (i % 2 ? 0.004 : 0.006)))).toBe(false)
+    expect(hasSound(clip([-1, 2.9]))).toBe(true)
+  })
 })
 
 describe('sharedGap', () => {
@@ -39,6 +53,11 @@ describe('sharedGap', () => {
 
   it('takes the longest when there are several', () => {
     expect(sharedGap([clip([0.1, 0.2], [0.8, 1.4])])).toEqual({ from: 0.8, to: 1.4 })
+  })
+
+  it('needs a silence of at least 50 ms', () => {
+    expect(sharedGap([clip([0.8, 0.84])])).toBeNull()
+    expect(sharedGap([clip([0.8, 0.85])])).toEqual({ from: 0.8, to: 0.85 })
   })
 
   it('stays within the allowed cut times', () => {
@@ -52,7 +71,7 @@ describe('sharedGap', () => {
   })
 
   it('sees the gap on a device that hisses, but does not take quiet music for silence', () => {
-    const hiss = clip([0.9, 1.5]).map((l) => (l === 0 ? 0.004 : l))
+    const hiss = clip([0.9, 1.5]).map((l, i) => (l === 0 ? (i % 2 ? 0.004 : 0.006) : l)) // never quite even
     expect(sharedGap([hiss])).toEqual({ from: 0.9, to: 1.5 })
     expect(sharedGap([clip([0.9, 1.5]).map((l) => (l === 0 ? 0.03 : l))])).toBeNull()
   })
