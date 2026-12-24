@@ -13,6 +13,7 @@ import { UpdateService } from './services/UpdateService'
 import { TrackSplitter } from './services/TrackSplitter'
 import { CutClips } from './services/CutClips'
 import { AudioRecorder } from './services/AudioRecorder'
+import { SongFiles } from './services/SongFiles'
 import { trimSong } from './services/SongTrim'
 import { AUDIO_FORMATS } from '../shared/audioFormats'
 import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
@@ -128,17 +129,18 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 let mainWindow: BrowserWindow | null = null
-/** Trims being applied right now, by file. An update must not quit the app halfway through one. */
-const trimsInFlight = new Set<string>()
 let _flushWindowState: (() => void) | null = null
 const gsmtcService = new GsmtcService()
-const trackSplitter = new TrackSplitter(gsmtcService)
+/** Shared, so a save and a trim of the same song never run at once. */
+const songFiles = new SongFiles()
+const trackSplitter = new TrackSplitter(gsmtcService, songFiles)
 const cutClips = new CutClips()
 
 const updateService = new UpdateService({
   createManager: createUpdateManager,
   currentVersion: app.getVersion(),
-  isBusy: () => trackSplitter.isBusy || trimsInFlight.size > 0,
+  // An update must not quit the app halfway through a trim either.
+  isBusy: () => trackSplitter.isBusy || songFiles.isTrimming,
   quit: () => app.quit(),
   pending: {
     read: () => {
@@ -760,6 +762,7 @@ function registerIpcHandlers(): void {
     if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
       throw new Error('Unsupported file')
     }
+    songFiles.shown(filePath)
     return new Uint8Array(await readFile(filePath))
   })
 
@@ -772,24 +775,17 @@ function registerIpcHandlers(): void {
   //   (RecordingRegistry) and one of the formats we save (audioFormats.ts), so a bad or compromised caller can't point the
   //   re-encode at an arbitrary file.
   // - Nonsense ranges (NaN, negative, end before start, enormous): rejected before ffmpeg runs.
-  // - Two trims of the same file at once: the second is refused (trimsInFlight) rather than racing
-  //   the first's in-place replacement.
+  // - Another trim or a save of the same file at once, or a file that was recorded again since the
+  //   window opened: refused with a message (SongFiles).
   // - Reporting success that didn't happen: the result is only returned after trimSong resolves;
-  //   a failure propagates as a rejection, and the in-flight claim is always released.
+  //   a failure propagates as a rejection, and the file is always free again afterwards.
   handleTrusted('trim:apply', async (_event, filePath: string, startSec: number, endSec: number) => {
     if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
       throw new Error('That file can’t be trimmed')
     }
     assertValidTrimRange(startSec, endSec)
-    const claimKey = resolve(filePath).toLowerCase()
-    if (trimsInFlight.has(claimKey)) throw new Error('A trim of this file is already in progress')
-    trimsInFlight.add(claimKey)
-    try {
-      await trimSong(filePath, startSec, endSec)
-      return { durationSec: Math.round(endSec - startSec) }
-    } finally {
-      trimsInFlight.delete(claimKey)
-    }
+    await songFiles.trim(filePath, () => trimSong(filePath, startSec, endSec))
+    return { durationSec: Math.round(endSec - startSec) }
   })
 
   // Whether a lossless source WAV is still retained for this output path — used by

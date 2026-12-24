@@ -7,6 +7,7 @@ import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording, placeSong, placeUncut } from './AudioEncoder'
+import { SongFiles } from './SongFiles'
 import { removeTempWav } from './TempFileRemoval'
 import type { SongSwitch } from './CutClips'
 import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, LOADING_PAUSE_MS, MAX_JUMP_CORRECTION_MS, MIN_PIECE_SEC, NEXT_AFTER_PAUSE_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
@@ -211,9 +212,6 @@ export class TrackSplitter extends EventEmitter {
   private _powerSaveBlockerId: number | null = null
   // Pending restart timer for the warm recorder — prevents tight restart loops on ffmpeg exit.
   private _warmRestartTimer: ReturnType<typeof setTimeout> | null = null
-  // Output paths currently claimed by an in-flight (not-yet-on-disk) finalize —
-  // see resolveOutputPath's doc comment for the race this closes.
-  private _reservedOutputPaths = new Set<string>()
   // Ms of the song's beginning that the current recording is missing (0 = none worth a mark).
   private _startedLateMs = 0
   // Ms of the song's beginning the current recording is missing, however small (0 = none known).
@@ -232,7 +230,8 @@ export class TrackSplitter extends EventEmitter {
   private _flowId = 0
   private _beginInFlight = false
 
-  constructor(private readonly _gsmtc: GsmtcService) {
+  /** `_songFiles` knows which files are being written, and lets one write at a time touch each. */
+  constructor(private readonly _gsmtc: GsmtcService, private readonly _songFiles = new SongFiles()) {
     super()
     this._wireRecorderToSplitter(this._recorder)
   }
@@ -1340,7 +1339,7 @@ export class TrackSplitter extends EventEmitter {
           folderTemplate: settings.folderTemplate,
           format: settings.format,
           duplicateAction: settings.duplicateAction,
-          reservedPaths: this._reservedOutputPaths
+          reservedPaths: this._songFiles
         }) === null
       )
     } catch (err) {
@@ -1419,7 +1418,7 @@ export class TrackSplitter extends EventEmitter {
         folderTemplate: this._settings.folderTemplate,
         format: this._settings.format,
         duplicateAction: this._settings.duplicateAction,
-        reservedPaths: this._reservedOutputPaths
+        reservedPaths: this._songFiles
       })
     } catch (err) {
       const reason = describeError(err)
@@ -1667,7 +1666,7 @@ export class TrackSplitter extends EventEmitter {
             folderTemplate: settings.folderTemplate,
             format: settings.format,
             duplicateAction: settings.duplicateAction,
-            reservedPaths: this._reservedOutputPaths
+            reservedPaths: this._songFiles
           }) === null
       } catch (err) {
         // "Cannot check" must not escape the event handler and leave the capture unannounced. Keep
@@ -2516,7 +2515,7 @@ export class TrackSplitter extends EventEmitter {
         recordedAt: recordedAt || Date.now(),
         folderTemplate: settings.folderTemplate,
         format: settings.format,
-        reservedPaths: this._reservedOutputPaths
+        reservedPaths: this._songFiles
       }
       const outputPath = resolveOutputPath({ ...target, duplicateAction: settings.duplicateAction })
 
@@ -2555,19 +2554,20 @@ export class TrackSplitter extends EventEmitter {
       // this closes (two detached finalizes for the same artist+title, e.g. a
       // replayed song, otherwise both resolving to the same not-yet-on-disk
       // candidate and clobbering each other instead of getting distinct names).
-      this._reservedOutputPaths.add(outputPath)
+      // With 'overwrite' they do share it: the later one waits, then replaces the earlier (#72).
       let savedPath = outputPath
       let oldFileKept = false
       const placeWith = (how: typeof placeSong) => (from: string, to: string): void => {
         savedPath = how(from, to, () => resolveOutputPath({ ...target, duplicateAction: 'increment' }))
         oldFileKept = savedPath !== to
+        this._songFiles.replaced(savedPath)
       }
       const place = placeWith(placeSong)
       const savedFields = (): Pick<RecordingEntry, 'filePath' | 'oldFileKept'> => ({
         filePath: savedPath,
         ...(oldFileKept ? { oldFileKept } : {})
       })
-      try {
+      await this._songFiles.save(outputPath, async () => {
         // Subfolders are only created now, once the recording is certain to be saved — not
         // when the path was first worked out, which would leave empty folders behind for
         // recordings that are then skipped or discarded.
@@ -2678,8 +2678,6 @@ export class TrackSplitter extends EventEmitter {
             ...completenessFields
           } satisfies RecordingEntry)
         }
-      } finally {
-        this._reservedOutputPaths.delete(outputPath)
-      }
+      })
   }
 }

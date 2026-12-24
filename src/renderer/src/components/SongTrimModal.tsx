@@ -628,7 +628,9 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
       onSaved({ ...entry, durationSec: result.durationSec })
     } catch (err: unknown) {
       console.error('[SongTrimModal] save failed', err)
-      setSaveError((err instanceof Error ? err.message : String(err)) || 'Could not save the trimmed file.')
+      // Electron puts its own words before a message from the main process.
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+      setSaveError(message || 'Could not save the trimmed file.')
       setIsSaving(false)
     }
   }, [isSaving, entry, startSec, endSec, onSaved])

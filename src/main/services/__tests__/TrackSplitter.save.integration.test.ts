@@ -1,5 +1,6 @@
 // A song is saved by the real splitter, file manager and bundled ffmpeg; only the capture is faked.
 // Checks what is on disk together with what the list is told. Skipped when no ffmpeg binary is installed.
+import { spawnSync } from 'child_process'
 import { EventEmitter } from 'events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -10,8 +11,8 @@ import type { GsmtcService, GsmtcTrack } from '../GsmtcService'
 import type { RecordingEntry } from '../TrackSplitter'
 
 const ffmpeg: string = typeof ffmpegStatic === 'string' ? ffmpegStatic : ''
-/** What the recorder leaves behind when it stops: the text of an unreadable file, or null for no file at all. */
-const capture = vi.hoisted(() => ({ dir: '', count: 0, leaves: '' as string | null }))
+/** What a recorder that starts now leaves behind when it stops: a file's content, or null for no file at all. */
+const capture = vi.hoisted(() => ({ dir: '', count: 0, leaves: '' as string | Buffer | null }))
 
 vi.mock('electron', () => ({ powerSaveBlocker: { start: vi.fn(() => 1), stop: vi.fn() } }))
 vi.mock('../FfmpegResolver', async () => {
@@ -27,22 +28,26 @@ vi.mock('../AudioRecorder', async (original) => {
     static trimWav = real.AudioRecorder.trimWav
     isRunning = false
     private _path = `${capture.dir}/capture-${capture.count++}.wav`
+    private _leaves: string | Buffer | null = null
     get filePath(): string | null {
       return this.isRunning ? this._path : null
     }
     start(): string {
       this.isRunning = true
+      this._leaves = capture.leaves
       return this._path
     }
     async stop(): Promise<string> {
       this.isRunning = false
-      if (capture.leaves !== null) write(this._path, capture.leaves)
+      if (this._leaves !== null) write(this._path, this._leaves)
       return this._path
     }
   }
   return { ...real, AudioRecorder }
 })
 
+import { SongFiles } from '../SongFiles'
+import { trimSong } from '../SongTrim'
 import { TrackSplitter } from '../TrackSplitter'
 
 const OLD = 'the old song'
@@ -56,7 +61,32 @@ class FakeGsmtc extends EventEmitter {
   estimatePositionMs = vi.fn(() => null)
 }
 
-describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('a save that fails, with "Replace the old file" (#70)', () => {
+/** A silent stereo WAV of this many seconds. Its length tells which recording ended up in a file. */
+function silence(sec: number): Buffer {
+  const data = sec * 44_100 * 4
+  const head = Buffer.alloc(44)
+  head.write('RIFF', 0)
+  head.writeUInt32LE(36 + data, 4)
+  head.write('WAVEfmt ', 8)
+  head.writeUInt32LE(16, 16)
+  head.writeUInt16LE(1, 20)
+  head.writeUInt16LE(2, 22)
+  head.writeUInt32LE(44_100, 24)
+  head.writeUInt32LE(44_100 * 4, 28)
+  head.writeUInt16LE(4, 32)
+  head.writeUInt16LE(16, 34)
+  head.write('data', 36)
+  head.writeUInt32LE(data, 40)
+  return Buffer.concat([head, Buffer.alloc(data)])
+}
+
+function lengthOf(file: string): number {
+  const r = spawnSync(ffmpeg, ['-v', 'error', '-i', file, '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], { maxBuffer: 64 * 1024 * 1024 })
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr}`)
+  return r.stdout.length / 2 / 8000
+}
+
+describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the old file"', () => {
   let root = ''
   let music = ''
 
@@ -72,11 +102,11 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('a save that fails, with "
     rmSync(root, { recursive: true, force: true })
   })
 
-  /** Records ten seconds of "Artist - Song", stops, and returns the row the list gets. */
-  async function record(format: 'mp3' | 'wav', leaves: string | null): Promise<RecordingEntry> {
+  /** Records "Artist - Song" for ten seconds. Calling the result stops, saves, and gives the row the list gets. */
+  async function recording(format: 'mp3' | 'wav', leaves: string | Buffer | null, songFiles = new SongFiles()): Promise<() => Promise<RecordingEntry>> {
     capture.leaves = leaves
     const gsmtc = new FakeGsmtc()
-    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService, songFiles)
     splitter.on('error', () => {})
     const row = new Promise<RecordingEntry>((resolve) => splitter.once('recordingFinished', resolve))
     splitter.startListening({
@@ -86,16 +116,20 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('a save that fails, with "
     gsmtc.emit('trackChanged', nothing, gsmtc.currentTrack)
     await new Promise((resolve) => setTimeout(resolve, 0))
     vi.setSystemTime(Date.now() + 10_000)
-    await splitter.stopListening()
-    return row
+    return async () => {
+      await splitter.stopListening()
+      return row
+    }
   }
+  const record = async (format: 'mp3' | 'wav', leaves: string | Buffer | null, songFiles?: SongFiles): Promise<RecordingEntry> =>
+    (await recording(format, leaves, songFiles))()
 
   const read = (name: string): string => readFileSync(join(music, name), 'utf8')
 
   it.each([
     ['mp3', 'the recording cannot be read', BROKEN],
     ['wav', 'the recording is gone', null]
-  ] as const)('%s: reports the error and leaves the old song as it was when %s', async (format, _why, leaves) => {
+  ] as const)('%s: reports the error and leaves the old song as it was when %s (#70)', async (format, _why, leaves) => {
     writeFileSync(join(music, `Artist - Song.${format}`), OLD)
     const row = await record(format, leaves)
     expect(row).toMatchObject({ title: 'Song', status: 'error', filePath: '' })
@@ -104,7 +138,7 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('a save that fails, with "
     expect(read(`Artist - Song.${format}`)).toBe(OLD)
   }, 20_000)
 
-  it('wav: saves a recording that cannot be cut next to the old song, not over it, and says so', async () => {
+  it('wav: saves a recording that cannot be cut next to the old song, not over it, and says so (#70)', async () => {
     writeFileSync(join(music, 'Artist - Song.wav'), OLD)
     const row = await record('wav', BROKEN)
     expect(read('Artist - Song.wav')).toBe(OLD)
@@ -119,4 +153,54 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('a save that fails, with "
     expect(row).not.toHaveProperty('oldFileKept')
     expect(readdirSync(music)).toEqual(['Artist - Song.wav'])
   }, 20_000)
+
+  describe('while the same song is being written already (#72)', () => {
+    it.each(['mp3', 'wav'] as const)('%s: a second save waits, and its recording is the one that stays', async (format) => {
+      const songFiles = new SongFiles()
+      const first = await recording(format, silence(8), songFiles)
+      const second = await recording(format, silence(4), songFiles)
+      const rows = await Promise.all([first(), second()])
+      const file = join(music, `Artist - Song.${format}`)
+      expect(rows.map((r) => [r.status, r.filePath, r.error])).toEqual([['ok', file, undefined], ['ok', file, undefined]])
+      expect(readdirSync(music)).toEqual([`Artist - Song.${format}`])
+      expect(lengthOf(file)).toBeCloseTo(4, 0)
+    }, 20_000)
+
+    it('a second save still works when the first one fails, and each row says what happened to its own', async () => {
+      const songFiles = new SongFiles()
+      const first = await recording('mp3', BROKEN, songFiles)
+      const second = await recording('mp3', silence(4), songFiles)
+      const rows = await Promise.all([first(), second()])
+      expect(rows.map((r) => r.status)).toEqual(['error', 'ok'])
+      expect(lengthOf(join(music, 'Artist - Song.mp3'))).toBeCloseTo(4, 0)
+    }, 20_000)
+
+    it('a new recording that ends during a trim replaces the trimmed song, not the other way round', async () => {
+      const songFiles = new SongFiles()
+      const file = (await record('mp3', silence(8), songFiles)).filePath
+      songFiles.shown(file)
+      const stop = await recording('mp3', silence(4), songFiles)
+      const trim = songFiles.trim(file, () => trimSong(file, 0, 2))
+      const [row] = await Promise.all([stop(), trim])
+      expect(row).toMatchObject({ status: 'ok', filePath: file })
+      expect(lengthOf(file)).toBeCloseTo(4, 0)
+      expect(readdirSync(music)).toEqual(['Artist - Song.mp3'])
+    }, 20_000)
+
+    it('a trim that was picked on the old recording leaves the new one alone and says why', async () => {
+      const songFiles = new SongFiles()
+      const file = (await record('mp3', silence(8), songFiles)).filePath
+      songFiles.shown(file)
+      const saving = (await recording('mp3', silence(4), songFiles))()
+      await vi.waitFor(() => expect(songFiles.has(file)).toBe(true), { interval: 1 })
+      await expect(songFiles.trim(file, () => trimSong(file, 0, 2))).rejects.toThrow('being saved again')
+      await saving
+      await expect(songFiles.trim(file, () => trimSong(file, 0, 2))).rejects.toThrow('recorded again')
+      expect(lengthOf(file)).toBeCloseTo(4, 0)
+      // Opened again, the window shows the new recording, and that can be trimmed.
+      songFiles.shown(file)
+      await songFiles.trim(file, () => trimSong(file, 0, 2))
+      expect(lengthOf(file)).toBeCloseTo(2, 0)
+    }, 20_000)
+  })
 })

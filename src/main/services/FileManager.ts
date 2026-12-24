@@ -24,7 +24,7 @@ export interface OutputFileOptions {
    * still running) but that don't exist on disk yet. Treated as taken alongside
    * existsSync() — see resolveOutputPath's doc comment for why this is needed.
    */
-  reservedPaths?: ReadonlySet<string>
+  reservedPaths?: Pick<ReadonlySet<string>, 'has'>
   /**
    * The song is missing its start or its end: save it under "_partial" inside outputDir (the folder
    * template still applies inside it). Duplicates are judged there, apart from whole songs.
@@ -145,7 +145,8 @@ export function ensureParentDir(filePath: string): void {
  *   clobbers the first instead of getting "(2)". `reservedPaths` lets a caller
  *   that holds a path for an in-flight write make later calls see it as taken,
  *   closing that gap. It's the caller's responsibility to reserve/release it
- *   (see TrackSplitter._reservedOutputPaths) — this function only reads it.
+ *   (see SongFiles) — this function only reads it. 'overwrite' returns the path
+ *   all the same, and SongFiles makes the second write wait for the first.
  */
 export function resolveOutputPath(opts: OutputFileOptions): string | null {
   const { outputDir, artist, title, format, duplicateAction, reservedPaths } = opts

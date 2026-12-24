@@ -126,6 +126,7 @@ import { AudioRecorder } from '../AudioRecorder'
 import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
+import { SongFiles } from '../SongFiles'
 import { buildEncodeTags } from '../MetadataTagger'
 import { encodeRecording, placeSong, placeUncut } from '../AudioEncoder'
 import { removeTempWav } from '../TempFileRemoval'
@@ -563,7 +564,7 @@ describe('TrackSplitter', () => {
   it('reserves the output path for the duration of a write, so a second concurrent finalize for the same artist+title does not resolve to the identical not-yet-on-disk path', async () => {
     // Mirrors resolveOutputPath's real increment behavior, but keyed off reservedPaths
     // instead of the filesystem (these tests never touch real files) — this is the
-    // exact race TrackSplitter._reservedOutputPaths exists to close: two detached,
+    // exact race the reservation in SongFiles exists to close: two detached,
     // unserialized finalizes for the same track identity (e.g. a replayed song)
     // must not both resolve to "Song A.mp3" while the first is still encoding it.
     vi.mocked(resolveOutputPath).mockImplementation(({ outputDir, artist, title, format, reservedPaths }) => {
@@ -582,7 +583,8 @@ describe('TrackSplitter', () => {
     vi.setSystemTime(T0)
     const songA = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
     const gsmtc = new FakeGsmtc(songA)
-    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const songFiles = new SongFiles()
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService, songFiles)
     const finished: RecordingEntry[] = []
     splitter.on('recordingFinished', (e) => finished.push(e))
 
@@ -617,7 +619,7 @@ describe('TrackSplitter', () => {
     const paths = songAResults.map((e) => e.filePath).sort()
     expect(paths).toEqual(['C:\\Music\\Artist - Song A (2).mp3', 'C:\\Music\\Artist - Song A.mp3'])
     // The reservation must not leak past its write completing.
-    expect((splitter as unknown as { _reservedOutputPaths: Set<string> })._reservedOutputPaths.size).toBe(0)
+    expect(songFiles.has('C:\\Music\\Artist - Song A.mp3')).toBe(false)
   })
 
   it('skips starting a recording when the resolved output path is already taken (duplicate, action=skip)', () => {

@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"Replace the old file" keeps the old song until the new one is saved** If saving failed, both were gone. A WAV recording that can't be cut to its song is now saved next to the old one.
 - **A new recording is no longer lost when the old song is open in another program** Autotape saves it as a numbered copy and marks it in the list.
 - **Trimming keeps the part you picked** When you trimmed an MP3, AAC or Opus song soon after recording it, the file could end up with the wrong part, even with sound from the song before.
+- **Two recordings of the same song no longer get mixed up** With "Replace the old file", this could happen when a song was saved while it was still being saved or trimmed. If a song is recorded again while its trim window is open, the trim is refused and you are told why.
 - **"Stop after this song" no longer loses the song** It could happen when you pressed it in the first seconds of a song and your player told Autotape the song's position late.
 - **You can clear "Skip recordings under" to type a new number** It used to jump to 0 as soon as it was empty.
 - **A setting changed while Autotape looks for ffmpeg is kept** It used to jump back when the search finished.

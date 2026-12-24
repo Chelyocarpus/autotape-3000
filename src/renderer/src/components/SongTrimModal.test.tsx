@@ -477,6 +477,14 @@ describe('SongTrimModal', () => {
     expect(await screen.findByText('disk full')).toBeInTheDocument()
     await waitFor(() => expect(saveButton).toBeEnabled())
   })
+  it('shows the message of the main process without the words Electron puts before it', async () => {
+    window.electronAPI.trimApply = vi.fn(() => Promise.reject(new Error("Error invoking remote method 'trim:apply': Error: This song was recorded again")))
+    render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    const saveButton = await screen.findByRole('button', { name: /save trimmed file/i })
+    await waitFor(() => expect(saveButton).toBeEnabled())
+    fireEvent.click(saveButton)
+    expect(await screen.findByText('This song was recorded again')).toBeInTheDocument()
+  })
   it('keeps the header Close button off while a save runs, so the result is never hidden', async () => {
     let finishSave: (r: { durationSec: number }) => void = () => {}
     window.electronAPI.trimApply = vi.fn(() => new Promise<{ durationSec: number }>((r) => { finishSave = r }))
