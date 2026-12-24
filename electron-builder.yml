@@ -20,10 +20,6 @@ asarUnpack:
   - node_modules/ffmpeg-static/**
   - node_modules/velopack/lib/native/velopack_nodeffi_win_x64_msvc.node
 extraResources:
-  - from: scripts/
-    to: scripts/
-    filter:
-      - 'gsmtc.ps1'
   - from: resources/gsmtc-helper/
     to: gsmtc-helper/
     filter:

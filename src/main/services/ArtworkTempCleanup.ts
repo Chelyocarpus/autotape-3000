@@ -4,9 +4,9 @@ import { join } from 'path'
 import { log, logWarn } from './log'
 
 /**
- * Cover art is written to the temp folder by scripts/gsmtc.ps1 as `autotape_art_<16 hex>.<ext>`
- * (older builds used 8 hex), plus `autotape_art_cache.json` and, for a moment while a file is being
- * written, `<name>.<8 hex>.part`. Nothing else removed them, so they piled up.
+ * Cover art is written to the temp folder by the player helper (native/gsmtc-helper/CoverArt.cs) as
+ * `autotape_art_<16 hex>.<ext>` and, for a moment while a file is being written, `<name>.<8 hex>.part`.
+ * Older builds used 8 hex and also left an `autotape_art_cache.json`. Nothing else removes them.
  */
 const ART_FILE = /^autotape_art_[0-9a-f]{8,16}\.(jpg|png|gif|webp)(\.[0-9a-f]{8}\.part)?$/
 const ART_CACHE_FILE = 'autotape_art_cache.json'
@@ -16,7 +16,7 @@ export const MAX_ART_SWEEP_ENTRIES = 5000
 /** How often the running app looks for stale art. */
 export const ART_PRUNE_INTERVAL_MS = 60 * 60 * 1000
 /**
- * How long an unused cover stays. The script refreshes a file's time whenever it reuses it, and a
+ * How long an unused cover stays. The helper refreshes a file's time whenever it reuses it, and a
  * recording tags itself with a cover within minutes. The window is long so a player paused for a day
  * or two still has its cover when it resumes; a cover pruned past it is skipped, not an error
  * (MetadataTagger checks that the file exists).
@@ -34,9 +34,9 @@ export interface ArtSweepResult {
 export interface ArtSweepOptions {
   /** Delete only files not modified for this long; 0 deletes every one. Must be a finite number >= 0. */
   olderThanMs: number
-  /** Also delete autotape_art_cache.json. Only for startup: the running script rewrites it on every run. */
+  /** Also delete autotape_art_cache.json. Only older builds wrote it. */
   removeCache?: boolean
-  /** The folder to sweep. Defaults to os.tmpdir(), where the script writes. */
+  /** The folder to sweep. Defaults to os.tmpdir(), where the helper writes. */
   dir?: string
   /** The clock, for tests. */
   now?: number
@@ -51,7 +51,7 @@ export interface ArtSweepOptions {
  * - Deleting a file that is not ours: only names that match ART_FILE (or the cache file name) are
  *   considered, and only regular files, checked with lstat so a symlink or folder of that name is left.
  * - Deleting a cover still in use: unless olderThanMs is 0, a file must have gone unmodified that long
- *   (the script refreshes the time on reuse). olderThanMs 0 is for startup, before any recording holds
+ *   (the helper refreshes the time on reuse). olderThanMs 0 is for startup, before any recording holds
  *   a path. A bad value (NaN, negative, Infinity) deletes nothing and reports incomplete, rather than
  *   being read as "everything is old".
  * - A file that changes or vanishes between the check and the delete: unlink errors are counted, not

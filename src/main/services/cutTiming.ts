@@ -51,6 +51,18 @@ export const MAX_REPORT_DELAY_MS = 5_000
  */
 export const MAX_JUMP_CORRECTION_MS = 500
 
+/**
+ * A piece shorter than this that ended by itself (a song change, a pause) is not saved: it is what a
+ * player leaves behind while it loads a song, not music. One the user stopped is always kept.
+ */
+export const MIN_PIECE_SEC = 1
+
+/**
+ * A player can report a song as paused for a moment while it loads it (measured: 12 ms). A pause this
+ * soon after a song change is not acted on until it has lasted as long.
+ */
+export const LOADING_PAUSE_MS = 1_000
+
 /** Whether the position of a song that replaced another one is the time that has passed since then. */
 export function positionIsElapsed(positionMs: number | undefined): boolean {
   return (positionMs ?? 0) <= MAX_REPORT_DELAY_MS

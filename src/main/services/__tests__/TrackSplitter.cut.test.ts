@@ -195,6 +195,20 @@ describe('where songs are cut', () => {
     expect(encode.mock.calls[1][0].input).toBe(seen[0].wavPath) // B's own recording
   })
 
+  // On Auto, another player is only taken over about 5 s after the first one went quiet (SourceSelector.cs).
+  it('keeps the beginning of a song in another app that is reported 5 s after the first app paused', async () => {
+    const { gsmtc, change, saved } = setup()
+    await change(10, 'A', true)
+    await vi.advanceTimersByTimeAsync(T0 + 30_000 - Date.now())
+    gsmtc.currentTrack = track({ title: 'A', positionMs: 20_000, isPlaying: false })
+    gsmtc.emit('playStateChanged', false)
+    await change(31, 'B', false, { sourceAppId: 'Other.exe', positionMs: 4_000 })
+    await change(90, 'C', false, { sourceAppId: 'Other.exe' })
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(saved(1).from).toBeCloseTo(31.25, 3)
+    expect(saved(1).to).toBeCloseTo(90.25, 3)
+  })
+
   it('keeps the whole old song when the next one is reported far in, as from another app', async () => {
     const { change, saved, finished } = setup()
     await change(10, 'A', false)
@@ -324,5 +338,427 @@ describe('where songs are cut', () => {
     const [, , start, length] = vi.mocked(AudioRecorder.trimWav).mock.calls.at(-1)!
     expect(start).toBeCloseTo(11.2 - LAG, 3)
     expect(length).toBeCloseTo(60.25 - 11.2, 3)
+  })
+
+  describe('when a new title comes with the old position', () => {
+    /** B's title at `sec`, 4.5 s after A began, still with A's position. */
+    const skipEarly = async (gsmtc: FakeGsmtc, sec: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(T0 + sec * 1000 - Date.now())
+      gsmtc.currentTrack = track({ title: 'B', positionMs: 4_500 })
+      gsmtc.emit('trackChanged', track({ title: 'A' }), gsmtc.currentTrack, { ranOut: false, wentBackAt: null, oldPosition: true })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    it('leaves the sound of a song skipped in its first seconds to that song', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await skipEarly(gsmtc, 14.5)
+      await change(60, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      expect(saved(0).to).toBeCloseTo(14.75, 3)
+      expect(saved(1).from).toBeCloseTo(14.75, 3)
+    })
+
+    it('does not call the start of the new song missing', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await vi.advanceTimersByTimeAsync(T0 + 90_000 - Date.now())
+      gsmtc.currentTrack = track({ title: 'B', positionMs: 900_000 })
+      gsmtc.emit('trackChanged', track({ title: 'A' }), gsmtc.currentTrack, { ranOut: false, wentBackAt: null, oldPosition: true })
+      await change(150, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished[1]).toMatchObject({ title: 'B', status: 'ok' })
+      expect(finished[1].startedLateSec).toBeUndefined()
+    })
+  })
+
+  describe('when the player corrects where the song began', () => {
+    /** The new title came with the old position; `ms` later the player says it is at `positionMs`. */
+    const correct = async (gsmtc: FakeGsmtc, ms: number, positionMs: number, ranOut = false): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms)
+      const t = { ...gsmtc.currentTrack, positionMs }
+      gsmtc.currentTrack = t
+      gsmtc.emit('startCorrected', t, { ranOut, wentBackAt: Date.now() - positionMs })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const stale = { positionMs: 50_000 } // B is heard of 50 s after the second given to change()
+
+    it.each([
+      ['changed by hand', 10, 6, false, 60.254],
+      ['ran out', 10, 10, true, 61.2],
+      ['a slower player', 480, 80, true, 61.6],
+      ['a song a bit further in', 100, 400, false, 59.95]
+    ])('cuts both songs at the corrected moment and saves no piece between them: %s', async (_what, ms, pos, ranOut, cutAt) => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await change(10, 'B', false, stale)
+      await correct(gsmtc, ms, pos, ranOut)
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      expect(saved(0).to).toBeCloseTo(cutAt, 3)
+      expect(saved(1).from).toBeCloseTo(cutAt, 3)
+      expect(saved(1).to).toBeCloseTo(120.25, 3)
+      // Its start is all there: 50 s in was the old song's position.
+      expect(finished[1].startedLateSec).toBeUndefined()
+    })
+
+    it('lets the old recorder run on to a cut that moved later', async () => {
+      const { gsmtc, change } = setup()
+      await change(10, 'A', false)
+      const recorderOfA = recorders.all[1]
+      await change(10, 'B', false, stale) // cut at 60.25
+      await correct(gsmtc, 10, 10, true) // cut at 61.2
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(recorderOfA.isRunning).toBe(true)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(recorderOfA.stoppedAt! - T0).toBeGreaterThanOrEqual(61_500)
+      expect(recorderOfA.stoppedAt! - T0).toBeLessThanOrEqual(61_600)
+    })
+
+    it('still saves the old song when its recorder dies before the later cut', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      const recorderOfA = recorders.all[1]
+      await change(10, 'B', false, stale)
+      await correct(gsmtc, 10, 10, true)
+      recorderOfA.die()
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(finished).toMatchObject([{ title: 'A', status: 'ok' }])
+    })
+
+    it('does not hang on a position that is no number', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await change(10, 'B', false, stale)
+      await correct(gsmtc, 10, Number.NaN)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(finished.map((e) => e.title)).toEqual(['A'])
+    })
+
+    it('moves the clip of the change along with it', async () => {
+      const { splitter, gsmtc, change } = setup()
+      const seen: SongSwitch[] = []
+      splitter.on('songSwitched', (x) => seen.push(x))
+      await change(10, 'A', false)
+      await change(10, 'B', false, stale)
+      await correct(gsmtc, 100, 40, true)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ switchedAt: T0 + 60_060, ranOut: true })
+    })
+
+    it('never moves the cut of a song that was already playing', async () => {
+      const { gsmtc, change, saved } = setup()
+      await change(10, 'A', false)
+      await vi.advanceTimersByTimeAsync(40_000)
+      await correct(gsmtc, 0, 0)
+      await change(60, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(saved(0).from).toBeCloseTo(10.25, 3)
+    })
+
+    it('only corrects the missing start of a song that was resumed', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false, { isPlaying: false })
+      gsmtc.currentTrack = track({ title: 'A', positionMs: 9_000 })
+      gsmtc.emit('playStateChanged', true)
+      await vi.advanceTimersByTimeAsync(1)
+      gsmtc.currentTrack = track({ title: 'A', positionMs: 70 })
+      gsmtc.emit('startCorrected', gsmtc.currentTrack, null)
+      await change(60, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished).toMatchObject([{ title: 'A', status: 'ok' }])
+      expect(finished[0].startedLateSec).toBeUndefined()
+      expect(saved(0).from).toBeCloseTo(10.2 + LAG, 3)
+    })
+
+    it('starts nothing for a song that is not being recorded', async () => {
+      const { splitter, gsmtc, change } = setup({ sessionFilter: 'other.exe' })
+      await change(10, 'A', false)
+      const started = vi.fn()
+      splitter.on('recordingStarted', started)
+      await correct(gsmtc, 10, 0)
+      await change(60, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(started).not.toHaveBeenCalled()
+      expect(encode).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('pieces of less than a second', () => {
+    const pause = async (gsmtc: FakeGsmtc, afterMs: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(afterMs)
+      gsmtc.currentTrack = { ...gsmtc.currentTrack, isPlaying: false }
+      gsmtc.emit('playStateChanged', false)
+      await vi.advanceTimersByTimeAsync(1_100) // a pause this soon after a change is waited out
+    }
+
+    // A is cut in 0.25 s after it began and heard of at 0.2 s.
+    it.each([
+      [500, 'skipped'],
+      [1_040, 'skipped'],
+      [1_060, 'ok']
+    ])('are not saved when the player pauses %i ms after the change: %s', async (ms, status) => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await pause(gsmtc, ms)
+      expect(finished).toMatchObject([{ title: 'A', status }])
+      expect(encode).toHaveBeenCalledTimes(status === 'ok' ? 1 : 0)
+      if (status === 'skipped') expect(finished[0].error).toBe('Less than a second of the song was recorded')
+    })
+
+    it('are not saved when the song is changed again at once', async () => {
+      const { change, finished } = setup()
+      await change(10, 'A', false)
+      await change(60, 'B', false)
+      await change(60.9, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`).sort()).toEqual(['A ok', 'B skipped'])
+    })
+
+    it('are saved when the user stops the recording', async () => {
+      const { splitter, change, finished } = setup()
+      await change(10, 'A', false)
+      await vi.advanceTimersByTimeAsync(500)
+      await splitter.stopListening()
+      expect(finished).toMatchObject([{ title: 'A', status: 'ok' }])
+    })
+
+    it('name the minimum from the settings when that is what they miss', async () => {
+      const { gsmtc, change, finished } = setup({ minSaveSeconds: 5 })
+      await change(10, 'A', false)
+      await pause(gsmtc, 500)
+      expect(finished[0]).toMatchObject({ status: 'skipped', error: 'Dropped recording below minimum duration (< 5s)' })
+    })
+  })
+
+  describe('when a player reports a song as paused while it loads it', () => {
+    const play = async (gsmtc: FakeGsmtc, afterMs: number, isPlaying: boolean, positionMs = 0): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(afterMs)
+      gsmtc.currentTrack = { ...gsmtc.currentTrack, isPlaying, positionMs }
+      gsmtc.emit('playStateChanged', isPlaying)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    it('keeps the recording that already runs, with the start of the song and no extra row', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await change(60, 'B', false)
+      const count = recorders.all.length
+      await play(gsmtc, 10, false)
+      await play(gsmtc, 990, true)
+      expect(recorders.all).toHaveLength(count)
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      expect(saved(1).from).toBeCloseTo(60.25, 3)
+      expect(saved(1).to).toBeCloseTo(120.25, 3)
+    })
+
+    it('takes the missing start from where the song goes on', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await change(0, 'B', false, { positionMs: 90_000 }) // a wrong position, heard of at 90 s
+      await play(gsmtc, 10, false)
+      await play(gsmtc, 12, true, 2)
+      gsmtc.estimatePositionMs.mockReturnValue(null)
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished[1]).toMatchObject({ title: 'B', status: 'ok' })
+      expect(finished[1].startedLateSec).toBeUndefined()
+    })
+
+    it('ends the song at the pause when it was a real one', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      // Heard of 3 s after it began, so what there is of it is long enough to keep.
+      await change(60, 'B', false, { positionMs: 3_000 })
+      await play(gsmtc, 500, false)
+      await vi.advanceTimersByTimeAsync(900)
+      expect(finished.map((e) => e.title)).toEqual(['A'])
+      await vi.advanceTimersByTimeAsync(200)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      expect(saved(1).from).toBeCloseTo(60.25, 3)
+      expect(saved(1).to).toBeCloseTo(63.5, 3)
+    })
+
+    it('ends the song at the pause when another one follows', async () => {
+      const { gsmtc, change, saved } = setup()
+      await change(10, 'A', false)
+      await change(60, 'B', false, { positionMs: 3_000 })
+      await play(gsmtc, 500, false)
+      await change(64, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(saved(1).to).toBeCloseTo(63.5, 3)
+    })
+
+    it('still stops at once for a pause later in the song', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await play(gsmtc, 1_001, false)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(finished).toHaveLength(1)
+    })
+
+    it('ends "stop after this song" when the pause was a real one', async () => {
+      const { splitter, gsmtc, change } = setup()
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      await change(10, 'A', false)
+      await splitter.stopAfterTrack()
+      await play(gsmtc, 10, false)
+      expect(ended).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(ended).toHaveBeenCalledTimes(1)
+    })
+
+    it('does nothing more once listening is off', async () => {
+      const { splitter, gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await play(gsmtc, 500, false)
+      await splitter.stopListening()
+      expect(finished).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(finished).toHaveLength(1)
+      expect(recorders.all.some((r) => r.isRunning)).toBe(false)
+    })
+
+    it('records on when the title comes for a song that is playing again', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await change(60, '', false)
+      await play(gsmtc, 10, false)
+      await change(60.3, 'B', false)
+      await play(gsmtc, 500, false) // a second pause, still within a second of the change
+      await play(gsmtc, 100, true)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(finished.map((e) => e.title)).toEqual(['A'])
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+    })
+
+    it.each([
+      ['its title', ''],
+      ['the same title again', 'B']
+    ])('forgets the pause when %s comes for a song that plays again', async (_what, first) => {
+      const { gsmtc, change, saved } = setup()
+      await change(10, 'A', false)
+      await change(60, first, false, { positionMs: 3_000 })
+      await play(gsmtc, 10, false)
+      await change(63.3, 'B', false, { positionMs: 0 })
+      await change(63.8, 'C', false, { positionMs: 0 })
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(saved(1).to).toBeCloseTo(64.05, 3)
+    })
+
+    it('records on when the player plays again without saying so', async () => {
+      const { gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await play(gsmtc, 10, false)
+      gsmtc.currentTrack = { ...gsmtc.currentTrack, isPlaying: true }
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished).toHaveLength(0)
+    })
+
+    it('does not carry over to a new session', async () => {
+      const { splitter, gsmtc, change, finished } = setup()
+      await change(10, 'A', false)
+      await play(gsmtc, 10, false)
+      await splitter.stopListening()
+      gsmtc.currentTrack = { ...gsmtc.currentTrack, isPlaying: true }
+      splitter.startListening({
+        outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+        sessionFilter: 'auto', minSaveSeconds: 0
+      })
+      const before = finished.length
+      await play(gsmtc, 300, false)
+      expect(finished).toHaveLength(before + 1)
+    })
+
+    it('has the start of a song that was loaded paused', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await change(60, 'B', false, { isPlaying: false, positionMs: 0 })
+      await play(gsmtc, 5_000, true, 100) // it began at 64.9 s
+      gsmtc.estimatePositionMs.mockReturnValue(null)
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      expect(saved(1).from).toBeCloseTo(65.15, 3)
+    })
+
+    it('does not take the pause before a resume in the middle of a song into the file', async () => {
+      const { gsmtc, change, saved } = setup()
+      await change(10, 'A', false)
+      await play(gsmtc, 20_000, false, 20_000)
+      await play(gsmtc, 10_000, true, 20_000)
+      await change(120, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(saved(1).from).toBeCloseTo(40.2 + LAG, 3)
+    })
+
+    it('stops the waiting recorder when a song that was loaded paused never starts', async () => {
+      const { change } = setup()
+      await change(10, 'A', false)
+      await change(60, 'B', false, { isPlaying: false })
+      expect(recorders.all.some((r) => r.isRunning)).toBe(true)
+      await vi.advanceTimersByTimeAsync(TrackSplitter.WARM_IDLE_GRACE_MS + 3_000)
+      expect(recorders.all.some((r) => r.isRunning)).toBe(false)
+    })
+  })
+
+  describe('when a song starts over', () => {
+    /** The app hears of it 5 s after it happened at `sec`. */
+    const repeat = async (gsmtc: FakeGsmtc, sec: number, ranOut: boolean): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(T0 + (sec + 5.1) * 1000 - Date.now())
+      const old = gsmtc.currentTrack
+      gsmtc.currentTrack = { ...old, positionMs: 5_100 }
+      const at = T0 + sec * 1000
+      gsmtc.emit('trackChanged', old, gsmtc.currentTrack, { ranOut, wentBackAt: at, repeatedAt: at })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+
+    it.each([
+      ['ran out', true, 61.2],
+      ['was restarted by hand', false, 60.25]
+    ])('saves both plays, cut where the first one %s', async (_what, ranOut, cutAt) => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await repeat(gsmtc, 60, ranOut)
+      await change(120, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'A ok'])
+      expect(finished[1].startedLateSec).toBeUndefined()
+      expect(saved(0).to).toBeCloseTo(cutAt, 3)
+      expect(saved(1).from).toBeCloseTo(cutAt, 3)
+      expect(saved(1).to).toBeCloseTo(120.25, 3)
+    })
+
+    it('keeps both plays in one file when no other recorder has the start of the second', async () => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await vi.advanceTimersByTimeAsync(52_000) // the waiting recorder ends 2 s after the repeat, and is replaced
+      recorders.all.at(-1)!.die()
+      await repeat(gsmtc, 60, true)
+      await change(120, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok'])
+      expect(saved(0).from).toBeCloseTo(10.25, 3)
+      expect(saved(0).to).toBeCloseTo(120.25, 3)
+    })
+
+    it('records it when the user chose to wait for the next song', async () => {
+      const { splitter, gsmtc, change, saved } = setup()
+      await change(10, 'A', false)
+      recorders.all[1].die() // the song is lost, and the next one is waited for
+      await vi.advanceTimersByTimeAsync(10)
+      expect(splitter.phase.phase).toBe('waiting')
+      await repeat(gsmtc, 60, true)
+      await change(120, 'B', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(saved(0).from).toBeCloseTo(61.2, 3)
+    })
   })
 })

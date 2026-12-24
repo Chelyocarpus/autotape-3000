@@ -5,14 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.5] - 2026-12-24
+
+### Changed
+
+- **Auto no longer puts Spotify first** When several players run at once, Autotape starts with the one that is playing a song. To always record Spotify, pick it under Media Source.
+
+### Fixed
+
+- **No more 0-second files at a song change** Some players send the new title first and the right position a moment later. Autotape took that for two song changes and saved the instant between them as a file of its own. Pieces under a second that a song change or a pause leaves behind are no longer saved. If you press stop yourself, everything is still kept.
+- **A song you skip right away keeps its own name** With the same players, a song skipped in its first 5 seconds was saved under the name of the next one.
+- **Songs no longer lose their first moments while they load** Some players show a new song as paused for an instant. Autotape stopped recording at that point and started again too late, or skipped a short song as "too short". It now keeps recording.
+- **A song on repeat is saved once per play** Autotape used to record all plays as one long song. Starting a song over by hand also begins a new recording. Set **Duplicate action** to `skip` if you only want the first play.
+
 ## [2.7.4] - 2026-12-23
 
 ### Added
 
 - **Set where songs are cut, by eye** Every player and audio device has its own delay. Record a few songs, then press **Calibrate cuts** in Settings. You see your last song changes as waveforms and drag one line into the silence between the songs, or let Autotape suggest the spot. Songs that play to their end and songs you change by hand each have their own line, and you can listen to both sides before you save.
 
+### Changed
+
+- **Settings name the app next to its song** The Media Source list used to show only the song, so you couldn't tell which app you were picking. The app you picked now also stays visible while it is closed.
+
 ### Fixed
 
+- **Autotape stays with the player whose song is playing** With Media Source on Auto, starting a video in another app could make Autotape jump to it and cut your song. It now stays with your player and moves on only about 5 seconds after that one stops.
+- **A player that doesn't answer for a moment no longer ends your song** Autotape took one failed answer for "the music stopped" and split the recording. It now asks again for up to 2 seconds.
+- **A restarted player is picked up again** Autotape could keep listening to the closed one.
+- **Covers appear right away** Autotape used to start PowerShell at every song change to fetch the cover, and gave up when that took too long. Covers now follow right after the song change.
+- **A song no longer gets another song's cover** This could happen when the song changed while Autotape was fetching the picture, or when the player still held the old one.
+- **The rest of a song keeps its cover after a pause** It used to be saved without one.
 - **Songs are cut closer to where the sound changes** When a song plays to its end, your player keeps sounding for about a second after it reports the next song. Autotape cut too early, so the end of one song could land at the start of the next file. It now cuts later when a song ran out, and right away when you pick a song or press next.
 - **A song skipped right after it started is listed as skipped** If a song was over before its recording had begun, it could show up as an error.
 - **A song keeps its end when another app takes over** If the next song was already well under way when it was reported, Autotape cut that much off the end of the song before it, or didn't save it at all.
