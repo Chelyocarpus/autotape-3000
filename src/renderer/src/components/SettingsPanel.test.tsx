@@ -395,8 +395,22 @@ describe('SettingsPanel: every field can be told apart without seeing it', () =>
 
   it('announces the example path when the folder settings change it', async () => {
     renderPanel()
-    await screen.findByText('Save to')
-    expect(document.getElementById('folder-example')).toHaveAttribute('aria-live', 'polite')
+    const folders = await screen.findByRole('combobox', { name: 'Sort into folders' })
+    const example = document.getElementById('folder-example')!
+    expect(example).toHaveAttribute('aria-live', 'polite')
+    expect(example).toHaveTextContent(/C:\\Music\\Daft Punk \(\d{4}\)\\Daft Punk - One More Time\.mp3/)
+    openList(folders)
+    fireEvent.click(screen.getByRole('option', { name: 'By artist, then album' }))
+    // The same element with a new text: a replaced element would not be read out.
+    expect(document.getElementById('folder-example')).toBe(example)
+    expect(example).toHaveTextContent('C:\\Music\\Daft Punk\\Discovery\\Daft Punk - One More Time.mp3')
+  })
+
+  it('describes the Bitrate list with the help of its row', async () => {
+    renderPanel()
+    expect(await screen.findByRole('combobox', { name: 'Bitrate' })).toHaveAccessibleDescription(
+      /a higher bitrate sounds better and makes larger files/i
+    )
   })
 
   it('puts the settings of a section in a named group', async () => {
@@ -458,13 +472,38 @@ describe('SettingsPanel: a choice says what it costs before it is picked', () =>
       // The label itself contains the words "virtual cable", which must not count as having one.
       ['Automatic, which stands for a microphone', 'default', [{ id: 'default', name: `Automatic: ${mic.name} (no virtual cable found)` }, mic], /may be a microphone, which records the room/i],
       ['Automatic with no devices', 'default', [{ id: 'default', name: 'Automatic (no capture device found)' }], /pick a device that carries your music/i],
-      ['a device that is unplugged', 'dshow:audio=Gone', [{ id: 'default', name: `Automatic: ${cable.name}` }, cable], /isn’t in the list right now/i]
+      ['a device that is unplugged', 'dshow:audio=Gone', [{ id: 'default', name: `Automatic: ${cable.name}` }, cable], /isn’t in the list right now/i],
+      ['an unplugged device when no other is left', 'dshow:audio=Gone', [{ id: 'default', name: 'Automatic (no capture device found)' }], /isn’t in the list right now/i],
+      ['a device missing from a list that was cut short', 'dshow:audio=Gone', [{ id: 'default', name: 'Automatic', listing: 'incomplete' as const }, mic], /^the device search was cut short, so your device may be missing/i],
+      ['a device that is in a list that was cut short', cable.id, [{ id: 'default', name: 'Automatic', listing: 'incomplete' as const }, cable], /carries what your PC plays/i],
+      ['Automatic, which stands for a microphone because the list was cut short', 'default', [{ id: 'default', name: 'Automatic', listing: 'incomplete' as const }, mic], /may be a microphone, .* the device search was cut short, so a cable may be missing/i],
+      ['a chosen device when the list could not be read', cable.id, [{ id: 'default', name: 'Automatic', listing: 'failed' as const }], /^autotape couldn’t read your audio devices/i],
+      ['Automatic when the list could not be read', 'default', [{ id: 'default', name: 'Automatic', listing: 'failed' as const }], /^autotape couldn’t read your audio devices/i]
     ])('says what is known about the chosen device: %s', async (_case, deviceId, devices, says) => {
       window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ deviceId })))
       window.electronAPI.getAudioDevices = vi.fn(() => Promise.resolve(devices))
       renderPanel()
       const field = await screen.findByRole('combobox', { name: 'Audio device' })
       await waitFor(() => expect(field).toHaveAccessibleDescription(says))
+    })
+
+    it('says so when asking for the devices fails, and still offers Automatic', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ deviceId: cable.id })))
+      window.electronAPI.getAudioDevices = vi.fn(() => Promise.reject(new Error('no answer')))
+      renderPanel()
+      const field = await screen.findByRole('combobox', { name: 'Audio device' })
+      await waitFor(() => expect(field).toHaveAccessibleDescription(/^autotape couldn’t read your audio devices/i))
+      openList(field)
+      expect(screen.getByRole('option', { name: /^automatic/i })).toBeInTheDocument()
+    })
+
+    it('does not call a device missing while the list is still loading', async () => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ deviceId: cable.id })))
+      window.electronAPI.getAudioDevices = vi.fn(() => new Promise<never>(() => {}))
+      renderPanel()
+      expect(await screen.findByRole('combobox', { name: 'Audio device' })).toHaveAccessibleDescription(
+        /^pick a device that carries your music/i
+      )
     })
   })
 
@@ -473,6 +512,24 @@ describe('SettingsPanel: a choice says what it costs before it is picked', () =>
     renderPanel()
     openList(await screen.findByRole('combobox', { name: 'Starting mid-song' }))
     expect(screen.getByRole('option', { name: 'Record from here' })).toHaveAccessibleDescription(/usually not saved/i)
+  })
+
+  it('lets "Skip recordings under" be empty while a new number is typed, and saves only numbers', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ minSaveSeconds: 30 })))
+    window.electronAPI.saveSettings = vi.fn(() => Promise.resolve())
+    const { unmount } = renderPanel()
+    const field = await screen.findByRole('spinbutton', { name: /^skip recordings under/i })
+    fireEvent.change(field, { target: { value: '' } })
+    expect(field).toHaveValue(null)
+    // Left empty: the stored number comes back, so the field never hides what is in force.
+    fireEvent.blur(field)
+    expect(field).toHaveValue(30)
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.change(field, { target: { value: '45' } })
+    expect(field).toHaveValue(45)
+    unmount()
+    expect(window.electronAPI.saveSettings).toHaveBeenCalledTimes(1)
+    expect(window.electronAPI.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ minSaveSeconds: 45 }))
   })
 
   it('stops "Skip recordings under" at the longest time that is stored, so it never shows an unsaved number', async () => {
@@ -534,8 +591,8 @@ describe('SettingsPanel: finding ffmpeg', () => {
     const { unmount } = renderPanel()
     fireEvent.click(await screen.findByRole('button', { name: 'Find ffmpeg automatically' }))
     await act(async () => {})
+    expect(screen.getByRole('textbox', { name: 'ffmpeg' })).toHaveValue('D:\\tools\\ffmpeg.exe')
     unmount()
-    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(window.electronAPI.saveSettings).not.toHaveBeenCalled()
   })
 

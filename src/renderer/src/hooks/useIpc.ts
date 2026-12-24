@@ -12,6 +12,7 @@ import type {
 } from '../types'
 import type { ElectronAPI } from '../../../preload'
 import type { CutClip } from '../../../shared/cutCalibration'
+import { AUTO_DEVICE_ID } from '../../../shared/audioDevice'
 import { describeError } from '../../../shared/errors'
 
 // The electronAPI is injected by the preload script via contextBridge — its
@@ -428,11 +429,16 @@ export function useCutClips(): { clips: CutClip[]; loading: boolean; failed: boo
   return state
 }
 
-/** Load audio devices list */
+/** Stands in for the list when asking for it failed: Automatic still works, and the status says why. */
+const UNREAD_DEVICES: AudioDevice[] = [
+  { id: AUTO_DEVICE_ID, name: 'Automatic (your devices couldn’t be read)', listing: 'failed' }
+]
+
+/** Load audio devices list. It is empty only while it is loading. */
 export function useAudioDevices(): AudioDevice[] {
   const [devices, setDevices] = useState<AudioDevice[]>([])
   useEffect(() => {
-    window.electronAPI.getAudioDevices().then(setDevices).catch(() => {})
+    window.electronAPI.getAudioDevices().then(setDevices).catch(() => setDevices(UNREAD_DEVICES))
   }, [])
   return devices
 }

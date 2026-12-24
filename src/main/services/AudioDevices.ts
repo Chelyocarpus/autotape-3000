@@ -33,7 +33,8 @@ export async function listAudioDevices(): Promise<AudioDevice[]> {
  *   says so and points at the setting to fix, instead of claiming no capture device exists.
  * - A cut-off list shown as the whole list: when the listing was killed by its timeout, the label
  *   says the list may be incomplete (and a run that printed nothing says it timed out), instead of
- *   claiming no virtual cable exists. Only a listing that ran to the end counts as complete.
+ *   claiming no virtual cable exists. Only a listing that ran to the end counts as complete. The
+ *   status goes along as `listing`, so the window does not have to read it out of the label.
  */
 export function buildDeviceList(names: readonly string[], status: ListingStatus = 'complete'): AudioDevice[] {
   const devices: AudioDevice[] = names.map((name) => ({ id: `dshow:audio=${name}`, name }))
@@ -47,5 +48,7 @@ export function buildDeviceList(names: readonly string[], status: ListingStatus 
   else if (isLoopbackDevice(auto.name)) label = `Automatic: ${auto.name}${incomplete ? ' (list may be incomplete)' : ''}`
   else label = `Automatic: ${auto.name} (no virtual cable found${incomplete ? ', list may be incomplete' : ''})`
 
-  return [{ id: AUTO_DEVICE_ID, name: label }, ...devices]
+  const automatic: AudioDevice = { id: AUTO_DEVICE_ID, name: label }
+  if (status !== 'complete') automatic.listing = status
+  return [automatic, ...devices]
 }

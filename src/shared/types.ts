@@ -112,6 +112,11 @@ export interface SourceSessionOption {
 export interface AudioDevice {
   id: string
   name: string
+  /**
+   * Only on the "Automatic" entry, and only when the list is not the whole list: the search was cut
+   * short, or the devices could not be read. A device that is missing then may still be there.
+   */
+  listing?: 'incomplete' | 'failed'
 }
 
 export interface RecordingEntry {

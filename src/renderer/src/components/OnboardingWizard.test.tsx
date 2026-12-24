@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSettingsCache } from '../hooks/useIpc'
 import { ONBOARDING_KEY, OnboardingWizard } from './OnboardingWizard'
+import type { AudioDevice } from '../types'
 
 describe('OnboardingWizard', () => {
   it('moves initial focus into the dialog instead of leaving it on <body>', async () => {
@@ -55,7 +56,7 @@ describe('OnboardingWizard', () => {
 })
 
 describe('OnboardingWizard device step', () => {
-  async function openDeviceStep(devices: { id: string; name: string }[]) {
+  async function openDeviceStep(devices: AudioDevice[]) {
     vi.spyOn(window.electronAPI, 'getAudioDevices').mockResolvedValue(devices)
     render(<OnboardingWizard onComplete={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /get started/i }))
@@ -76,6 +77,25 @@ describe('OnboardingWizard device step', () => {
       { id: 'dshow:audio=Microphone', name: 'Microphone (Realtek)' }
     ])
     expect(await screen.findByText(/no virtual audio cable detected/i)).toBeInTheDocument()
+  })
+
+  it('does not keep loading forever when the devices cannot be read', async () => {
+    vi.spyOn(window.electronAPI, 'getAudioDevices').mockRejectedValue(new Error('no answer'))
+    render(<OnboardingWizard onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /get started/i }))
+    expect(await screen.findByRole('combobox')).toHaveTextContent(/devices couldn’t be read/i)
+    expect(screen.queryByText(/loading devices/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/autotape couldn’t read your audio devices/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no virtual audio cable detected/i)).not.toBeInTheDocument()
+  })
+
+  it('does not say there is no cable when the search was cut short', async () => {
+    await openDeviceStep([
+      { id: 'default', name: 'Automatic: Microphone (Realtek)', listing: 'incomplete' },
+      { id: 'dshow:audio=Microphone', name: 'Microphone (Realtek)' }
+    ])
+    expect(await screen.findByText(/a virtual audio cable may be missing from this list/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no virtual audio cable detected/i)).not.toBeInTheDocument()
   })
 })
 

@@ -153,18 +153,27 @@ function deviceHelp(deviceId: string, devices: readonly AudioDevice[]): { text: 
   const auto = deviceId === AUTO_DEVICE_ID
   const real = devices.filter((d) => d.id !== AUTO_DEVICE_ID)
   const device = auto ? pickAutoDevice(real) : real.find((d) => d.id === deviceId)
+  const listing = devices.find((d) => d.id === AUTO_DEVICE_ID)?.listing
   const rule = auto ? 'Automatic uses a virtual audio cable or Stereo Mix if there is one, otherwise the first device listed. ' : ''
-  // A saved device that is unplugged leaves the field blank, so say why. Not while the list is still
-  // empty: then it is loading, or could not be read, and nothing is known about the device.
-  if (!device && !auto && real.length > 0) {
+  // A saved device that is not in the list leaves the field blank, so say why. Only a whole list
+  // shows that the device is gone; after a search that broke off it may well be connected.
+  if (!device && listing === 'failed') {
+    return { text: 'Autotape couldn’t read your audio devices. Check the ffmpeg path under App, then open Settings again.', warn: true }
+  }
+  if (!device && listing === 'incomplete') {
+    return { text: 'The device search was cut short, so your device may be missing from the list. Open Settings again to repeat the search.', warn: true }
+  }
+  // An empty list is still loading.
+  if (!device && !auto && devices.length > 0) {
     return { text: 'The device you chose isn’t in the list right now. Connect it, or pick another one.', warn: true }
   }
   if (!device) {
     return { text: `${rule}Pick a device that carries your music, like a virtual audio cable or Stereo Mix.`, warn: false }
   }
   if (isLoopbackDevice(device.name)) return { text: `${rule}This device carries what your PC plays.`, warn: false }
+  const cutShort = auto && listing === 'incomplete' ? ' The device search was cut short, so a cable may be missing from the list.' : ''
   return {
-    text: `${rule}This may be a microphone, which records the room, not your PC. For your music, use a virtual audio cable or Stereo Mix.`,
+    text: `${rule}This may be a microphone, which records the room, not your PC. For your music, use a virtual audio cable or Stereo Mix.${cutShort}`,
     warn: true
   }
 }
@@ -197,6 +206,9 @@ export function SettingsPanel({
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<UserSettings | null>(null)
   const [saveFailed, setSaveFailed] = useState(false)
+  // True while "Skip recordings under" is cleared to type a new number. An empty field is no number,
+  // so nothing is saved for it, and leaving it empty brings the stored number back.
+  const [minSaveCleared, setMinSaveCleared] = useState(false)
   // The newest values, for an edit that is made after waiting for something (see update).
   const latestRef = useRef(local)
   useEffect(() => {
@@ -416,13 +428,14 @@ export function SettingsPanel({
                 min={0}
                 max={MAX_MIN_SAVE_SECONDS}
                 step={1}
-                value={local.minSaveSeconds}
+                value={minSaveCleared ? '' : local.minSaveSeconds}
                 aria-label="Skip recordings under, in seconds"
                 onChange={(e) => {
                   const parsed = Number.parseInt(e.target.value, 10)
-                  const minSaveSeconds = Number.isFinite(parsed) ? Math.min(MAX_MIN_SAVE_SECONDS, Math.max(0, parsed)) : 0
-                  update({ minSaveSeconds })
+                  setMinSaveCleared(!Number.isFinite(parsed))
+                  if (Number.isFinite(parsed)) update({ minSaveSeconds: Math.min(MAX_MIN_SAVE_SECONDS, Math.max(0, parsed)) })
                 }}
+                onBlur={() => setMinSaveCleared(false)}
                 className="w-24"
               />
               <span aria-hidden="true">seconds</span>
@@ -541,7 +554,7 @@ export function SettingsPanel({
               </div>
               {usesBitrate(formatSpec) && (
                 <Select value={String(local.bitrate)} onValueChange={(v) => update({ bitrate: Number(v) })}>
-                  <SelectTrigger aria-label="Bitrate" className="w-26 shrink-0">
+                  <SelectTrigger aria-label="Bitrate" aria-describedby={field['aria-describedby']} className="w-26 shrink-0">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
