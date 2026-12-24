@@ -252,7 +252,9 @@ async Task SelectionLoopAsync()
 // - Delaying a song change: other players are read without the gate, so a slow one can't hold up the
 //   lines of the followed player.
 // - Leaving a player that has just started again: it is read once more under the gate right before the
-//   switch, and the switch is called off when it plays a song.
+//   switch, and the switch is called off when it plays a song. The next run then waits a second
+//   (or for an event), or a player whose reads disagree would be asked, and called off, without a pause.
+// - Taking a slow player for a quiet one: the followed player gets as long to answer here as its lines do.
 // - Two switches at once: only SelectionLoopAsync calls this, one run after the other.
 // - A player that never answers: every read has a time limit, and the player counts as unreadable.
 // - Watching a closed session, or losing the player when Windows renews its objects: see
@@ -279,7 +281,8 @@ async Task SelectOnceAsync(bool emit)
             if (stillOpen && await ReadTrackAsync(followed!, followedReadTimeout) is { isPlaying: true } now &&
                 !string.IsNullOrWhiteSpace(now.title))
             {
-                RequestSelection(emit);
+                if (emit) await EmitAsync();
+                selectionTimer?.Change(1_000, Timeout.Infinite);
                 return;
             }
             followed = target;
@@ -393,7 +396,7 @@ async Task<bool> StillInDoubtAsync(TrackedSession player)
 
 async Task<PlayerView> ReadViewAsync(TrackedSession session, string windowsCurrent)
 {
-    var track = await ReadTrackAsync(session, otherReadTimeout);
+    var track = await ReadTrackAsync(session, ReferenceEquals(session, followed) ? followedReadTimeout : otherReadTimeout);
     return new PlayerView(session.Key, session.AppId, track != null, track?.isPlaying ?? false,
         track?.title ?? "", track?.artist ?? "",
         string.Equals(session.AppId, windowsCurrent, StringComparison.OrdinalIgnoreCase));

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No more 0-second files at a song change** Some players send the new title first and the right position a moment later. Autotape took that for two song changes and saved the instant between them as a file of its own. Pieces under a second that a song change or a pause leaves behind are no longer saved. If you press stop yourself, everything is still kept.
 - **A song you skip right away keeps its own name** With the same players, a song skipped in its first 5 seconds was saved under the name of the next one.
 - **Songs no longer lose their first moments while they load** Some players show a new song as paused for an instant. Autotape stopped recording at that point and started again too late, or skipped a short song as "too short". It now keeps recording.
-- **A song on repeat is saved once per play** Autotape used to record all plays as one long song. Starting a song over by hand also begins a new recording. Set **Duplicate action** to `skip` if you only want the first play.
+- **A song on repeat is saved once per play** Autotape used to record all plays as one long song. Starting a song over by hand also begins a new recording, and "stop after this song" now stops when the song repeats. Set **Duplicate action** to `skip` if you only want the first play.
 
 ## [2.7.4] - 2026-12-23
 

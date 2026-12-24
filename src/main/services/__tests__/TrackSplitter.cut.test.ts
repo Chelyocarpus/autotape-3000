@@ -736,12 +736,19 @@ describe('where songs are cut', () => {
       expect(saved(1).to).toBeCloseTo(120.25, 3)
     })
 
-    it('ends "stop after this song" with exactly the first play saved', async () => {
+    it.each([
+      ['has', false],
+      ['does not have', true]
+    ])('ends "stop after this song" with exactly the first play saved when the waiting recorder %s the start of the second', async (_what, replaced) => {
       const { splitter, gsmtc, change, saved, finished } = setup()
       const ended = vi.fn()
       splitter.on('sessionEnded', ended)
       await change(10, 'A', false)
       expect(await splitter.stopAfterTrack()).toBe('pending')
+      if (replaced) {
+        await vi.advanceTimersByTimeAsync(52_000)
+        recorders.all.at(-1)!.die()
+      }
       await repeat(gsmtc, 60, true)
       expect(ended).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(3_000)

@@ -47,13 +47,13 @@ export function tracksEqual(a: GsmtcTrack, b: GsmtcTrack): boolean {
   )
 }
 
-/** Exported for unit testing — pure heuristic, no I/O. */
 /** A song that seems to have started over: when (epoch ms), and whether it had played to its end. */
 interface NewStart {
   startedAt: number
   ranOut: boolean
 }
 
+/** Exported for unit testing — pure heuristic, no I/O. */
 export function isLikelyNextTrack(prev: GsmtcTrack, next: GsmtcTrack): boolean {
   const prevPos = prev.positionMs ?? 0
   const nextPos = next.positionMs ?? 0
@@ -174,7 +174,8 @@ export class GsmtcService extends EventEmitter {
   // (null = unknown length). Players report this a moment before the new title.
   private _wentBack: { leftMs: number | null; at: number; startedAt: number; sourceAppId: string } | null = null
   // The current song jumped back to its start and may be playing again (see _confirmRepeat).
-  private _repeat: (NewStart & { song: GsmtcTrack; timer: ReturnType<typeof setTimeout> }) | null = null
+  // `seen` is the reading that showed the jump.
+  private _repeat: (NewStart & { song: GsmtcTrack; seen: object | null; timer: ReturnType<typeof setTimeout> }) | null = null
   // Whether the newest reading's position is where the song before it would have been by then.
   private _carriedOn = false
   // Since when the current song has been playing, and whether it was new then or only resumed. Null
@@ -254,7 +255,7 @@ export class GsmtcService extends EventEmitter {
     if (!newStart || this.isExpectingRestart()) return
     this._clearRepeat()
     const timer = setTimeout(() => void this._confirmRepeat(), GsmtcService.WENT_BACK_VALID_MS)
-    this._repeat = { song, ...newStart, timer }
+    this._repeat = { song, ...newStart, seen: this._latest, timer }
   }
 
   private _clearRepeat(): void {
@@ -269,7 +270,9 @@ export class GsmtcService extends EventEmitter {
    * - A next song whose title comes late: a new title within that time is an ordinary song change and
    *   ends this. So do a pause, a stop, another player and a restart that this app asked for.
    * - A player that reports 0:00 for a moment, or always: the player is asked again, and the song must
-   *   be as far in as the time since the jump. Otherwise nothing is reported.
+   *   be as far in as the time since the jump. Otherwise nothing is reported. When it doesn't answer and
+   *   has said nothing since the jump, only a song that had run out counts: that the jump came just then
+   *   is a second sign, and in the middle of a song there is none.
    * - The song changing while the player is asked: `_repeat` is compared again after the wait.
    * - Cutting late because of the wait: `repeatedAt` says when the song started over, and the recorder
    *   for the next song has been running since before then.
@@ -279,9 +282,14 @@ export class GsmtcService extends EventEmitter {
   private async _confirmRepeat(): Promise<void> {
     const repeat = this._repeat
     if (!repeat) return
-    const answer = await this.snapshot()
+    // In the middle of a song the answer decides, so a slow player gets the 2 s the helper gives it.
+    const answer = await this.snapshot(repeat.ranOut ? 1_000 : 2_500)
     if (this._repeat !== repeat) return
     this._clearRepeat()
+    if (!answer && this._latest === repeat.seen && !repeat.ranOut) {
+      log(`[GSMTC] "${repeat.song.title}" went back to its start, but the player says no more about it — not taken for a repeat`)
+      return
+    }
     const positionMs = this.estimatePositionMs()
     const reading = answer ?? this._latest?.track
     if (!reading || positionMs === null || !reading.isPlaying || !tracksEqual(reading, repeat.song)) return
@@ -693,6 +701,8 @@ export class GsmtcService extends EventEmitter {
         this._metadataPendingPollCount = 0
         this._prevTrackBeforeReset = { ...EMPTY_TRACK }
         this._currentTrack = track
+        // The title can come with the old song's position, which is then corrected like after any change.
+        if (metadataArrived) this._playing = { since: Date.now(), isNew: true }
 
         if (timedOut && !track.title) {
           // Timed out but metadata still hasn't arrived — emit nothing.

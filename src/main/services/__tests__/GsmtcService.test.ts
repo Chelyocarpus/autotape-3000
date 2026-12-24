@@ -1223,6 +1223,40 @@ describe('GsmtcService when the same song starts over', () => {
     expect(events).toEqual(['song A', 'song B', 'song B'])
   })
 
+  it('does not take a jump in the middle of a song for a repeat when the player says no more', async () => {
+    await repeatAt(100_000)
+    await later(8_000)
+    expect(events).toEqual(['song A', 'song B'])
+    await answer('B', 8_100) // too late
+    expect(events).toEqual(['song A', 'song B'])
+  })
+
+  it('waits for the answer of a slow player in the middle of a song', async () => {
+    await repeatAt(100_000)
+    await later(5_000 + 2_100)
+    await answer('B', 7_200)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('goes by a line that came after the jump when the helper does not answer', async () => {
+    await repeatAt(100_000)
+    await at(102_000, 'B', 2_100)
+    await later(6_000)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('takes a corrected position for one when the title came late with the old position', async () => {
+    const corrected = vi.fn()
+    svc.on('startCorrected', corrected)
+    await at(0, 'A', 50_000)
+    await at(50_000, 'A', 100)
+    await at(50_100, 'B', 100_100)
+    await at(50_300, 'B', 300)
+    expect(events).toEqual(['song A', 'song ?', 'title B'])
+    expect(corrected).toHaveBeenCalledTimes(1)
+    expect(corrected.mock.calls[0][0]).toMatchObject({ title: 'B', positionMs: 300 })
+  })
+
   it('reports each repeat, and the next song as usual', async () => {
     await repeatAt(200_500)
     await later(5_000)
@@ -1236,7 +1270,8 @@ describe('GsmtcService when the same song starts over', () => {
 
   it('counts a restart by hand, but only one to the very start', async () => {
     await repeatAt(60_000, 400)
-    await later(6_100)
+    await later(5_000)
+    await answer('B', 5_400)
     expect(changes).toHaveBeenCalledTimes(3)
     expect(changes.mock.calls[2][2]).toMatchObject({ ranOut: false })
     await at(120_000, 'B', 600)

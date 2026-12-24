@@ -668,9 +668,11 @@ export class TrackSplitter extends EventEmitter {
     // With no song before it there is no end to protect, so any position counts as time that has passed.
     const elapsed = !info?.oldPosition && (this._currentTrack === null || positionIsElapsed(newTrack.positionMs))
     // The same song playing again is heard of seconds later. When no warm recorder has its beginning,
-    // it stays in the file of the play before, which has all of it.
+    // it stays in the file of the play before, which has all of it. With "stop after this song" waiting
+    // nothing of it is kept, so the first play ends here either way.
     const repeated =
-      info?.repeatedAt !== undefined && this._warmRecorder?.isRunning === true && this._warmStartedAt <= info.repeatedAt
+      info?.repeatedAt !== undefined &&
+      (this._stopAfterTrack || (this._warmRecorder?.isRunning === true && this._warmStartedAt <= info.repeatedAt))
     const switchedAt = info?.repeatedAt ?? songBeganAt(trackChangedAt, newTrack, elapsed, info)
     // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
     // Both songs are cut at this one moment, so nothing is lost or doubled between them.
