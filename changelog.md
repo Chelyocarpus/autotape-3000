@@ -9,14 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Auto no longer puts Spotify first** When several players run at once, Autotape starts with the one that is playing a song. To always record Spotify, pick it under Media Source, where its desktop app can be listed as **Chromium (Spotify or similar)**.
+- **Settings are easier to find and read** The page is shorter and has five groups: Sound, Songs, Files, Look and App. Some settings have new names: Media Source is now **Player to follow**, and Duplicate action is now **If the file already exists**.
+- **You see what a choice does before you pick it** In the lists for song starts, incomplete songs, formats and existing files, each choice has a line under it. You see that "Replace the old file" deletes the older recording, or that "Restart the song" can be heard. Settings also warns you when your audio device may be a microphone, which records the room, and tells you when it couldn't read your devices.
+- **Settings work better with a screen reader or keyboard** Every setting now has a name that screen readers read out, together with its help text and any error. Field outlines and the mark around the selected field are easier to see, and the arrows of the number field match the rest of the window. In a Windows contrast theme you can now see which field is selected and whether a switch is on.
+- **Auto no longer puts Spotify first** When several players run at once, Autotape starts with the one that is playing a song. To always record Spotify, pick it under **Player to follow**, where its desktop app can be listed as **Chromium (Spotify or similar)**.
 
 ### Fixed
 
+- **You can clear "Skip recordings under" to type a new number** It used to jump to 0 as soon as it was empty.
+- **A setting changed while Autotape looks for ffmpeg is kept** It used to jump back when the search finished.
 - **No more 0-second files at a song change** Some players send the new title first and the right position a moment later. Autotape took that for two song changes and saved the instant between them as a file of its own. Pieces under a second that a song change or a pause leaves behind are no longer saved. If you press stop yourself, everything is still kept.
 - **A song you skip right away keeps its own name** With the same players, a song skipped in its first 5 seconds was saved under the name of the next one.
 - **Songs no longer lose their first moments while they load** Some players show a new song as paused for an instant. Autotape stopped recording at that point and started again too late, or skipped a short song as "too short". It now keeps recording.
-- **A song on repeat is saved once per play** Autotape used to record all plays as one long song. Starting a song over by hand also begins a new recording, and "stop after this song" now stops when the song repeats. Set **Duplicate action** to `skip` if you only want the first play.
+- **A song on repeat is saved once per play** Autotape used to record all plays as one long song. Starting a song over by hand also begins a new recording, and "stop after this song" now stops when the song repeats. Set **If the file already exists** to **Don't record it again** if you only want the first play.
 
 ## [2.7.4] - 2026-12-23
 

@@ -39,7 +39,7 @@ import { resolvePortableDataDir } from './portableData'
 // start (and in `pnpm dev`, which was not installed by Velopack) it returns and does nothing.
 // Its log lines are delivered later on the event loop, so they reach the log file set up below.
 // Updating is not worth a failed start: if Velopack's native module can't load (for example a
-// security tool removed it), the app starts anyway and Settings → Updates says updates are off.
+// security tool removed it), the app starts anyway and Settings → App says updates are off.
 try {
   VelopackApp.build()
     .setLogger((level, msg) => {

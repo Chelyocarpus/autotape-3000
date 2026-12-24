@@ -2406,7 +2406,7 @@ export class TrackSplitter extends EventEmitter {
           albumArtMime: track.albumArtMime,
           durationSec,
           status: 'skipped',
-          error: `Not saved: ${what} (Settings → Incomplete Songs)`,
+          error: `Not saved: ${what} (Settings → Songs → Incomplete songs)`,
           startedAt
         } satisfies RecordingEntry)
         return

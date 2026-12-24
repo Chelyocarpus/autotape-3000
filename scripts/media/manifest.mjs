@@ -46,7 +46,7 @@ export const SHOTS = [
     id: 'settings',
     kind: 'png',
     file: 'settings.png',
-    alt: 'The Settings tab: output folder, format, bitrate, audio device and the other options'
+    alt: 'The Settings tab: sound, song, file, look and app settings on one page'
   },
   {
     id: 'trim-editor',

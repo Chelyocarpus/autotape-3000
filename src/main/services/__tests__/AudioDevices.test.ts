@@ -94,6 +94,12 @@ describe('a cut-off device list is not shown as the whole list (#60)', () => {
 })
 
 describe('buildDeviceList', () => {
+  it('passes on that the list was cut short or could not be read, and nothing when it is whole', () => {
+    expect(buildDeviceList(['Microphone (Realtek)'], 'incomplete')[0].listing).toBe('incomplete')
+    expect(buildDeviceList([], 'failed')[0].listing).toBe('failed')
+    expect(buildDeviceList(['Microphone (Realtek)'])[0]).not.toHaveProperty('listing')
+  })
+
   it('puts an "Automatic" entry first that keeps the stored id "default"', () => {
     const list = buildDeviceList(['Microphone (Realtek)'])
     expect(list[0].id).toBe('default')

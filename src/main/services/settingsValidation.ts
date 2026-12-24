@@ -4,6 +4,7 @@ import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
 import { MEDIA_FORMAT_IDS, getAudioFormat, nearestBitrate, usesBitrate } from '../../shared/audioFormats'
 import type { DuplicateAction, MediaFormat, MidSongStart, PartialSongs, UserSettings } from '../../shared/types'
 import { logWarn } from './log'
+import { MAX_MIN_SAVE_SECONDS } from '../../shared/settingsLimits'
 
 const FORMATS: readonly MediaFormat[] = MEDIA_FORMAT_IDS
 const DUPLICATE_ACTIONS: readonly DuplicateAction[] = ['skip', 'overwrite', 'increment']
@@ -11,7 +12,6 @@ const MID_SONG_STARTS: readonly MidSongStart[] = ['ask', 'restart', 'wait', 'her
 const PARTIAL_SONGS: readonly PartialSongs[] = ['keep', 'folder', 'skip']
 const MIN_BITRATE = 64
 const MAX_BITRATE = 320
-const MAX_MIN_SAVE_SECONDS = 3600
 const MAX_SHORT_STRING = 512
 const DEFAULT_FORMAT: MediaFormat = 'mp3'
 const DEFAULT_BITRATE = 320

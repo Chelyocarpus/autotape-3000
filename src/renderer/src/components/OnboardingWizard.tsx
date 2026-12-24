@@ -254,6 +254,8 @@ function DeviceStep({ devices, settings, save, loadError, onRetry, onNext, onBac
   }, [settings, selectedId])
 
   const loopbackDevices = devices.filter(isRecommendedDevice)
+  // Set when the list is not the whole list, so nothing can be said about a missing cable.
+  const listing = devices.find((d) => d.id === AUTO_DEVICE_ID)?.listing
   const selectedDevice = devices.find((d) => d.id === selectedId)
 
   /**
@@ -300,20 +302,29 @@ function DeviceStep({ devices, settings, save, loadError, onRetry, onNext, onBac
           {loopbackDevices.length === 0 && (
             <div className="flex items-start gap-2 rounded-md border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-300">
               <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-              <span>
-                No virtual audio cable detected, so every device below captures all system audio,
-                not just your music. For isolated captures, install one like{' '}
-                <a
-                  href="https://vb-audio.com/Cable/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline hover:text-amber-200"
-                >
-                  VB-Audio Virtual Cable
-                </a>
-                , route your player through it, then pick it below — or continue with a device now
-                and revisit this in Settings later.
-              </span>
+              {listing ? (
+                <span>
+                  {listing === 'failed'
+                    ? 'Autotape couldn’t read your audio devices.'
+                    : 'The device search was cut short, so a virtual audio cable may be missing from this list.'}{' '}
+                  You can continue with Automatic and check your device in Settings later.
+                </span>
+              ) : (
+                <span>
+                  No virtual audio cable detected, so every device below captures all system audio,
+                  not just your music. For isolated captures, install one like{' '}
+                  <a
+                    href="https://vb-audio.com/Cable/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline hover:text-amber-200"
+                  >
+                    VB-Audio Virtual Cable
+                  </a>
+                  , route your player through it, then pick it below — or continue with a device now
+                  and revisit this in Settings later.
+                </span>
+              )}
             </div>
           )}
 
