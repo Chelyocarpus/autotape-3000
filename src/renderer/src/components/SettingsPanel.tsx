@@ -74,7 +74,7 @@ const PARTIAL_CHOICES: readonly Choice<UserSettings['partialSongs']>[] = [
     value: 'skip',
     label: 'Don’t save them',
     description:
-      'Drops songs you skip past or start recording partway through. If you stop or pause the recording yourself, the song goes to _partial instead, but only when your player reports the song’s length.'
+      'Drops songs you skip past or start recording partway through. If you stop or pause the recording yourself, the song goes to _partial instead.'
   }
 ]
 
@@ -83,7 +83,7 @@ const DUPLICATE_CHOICES: readonly Choice<UserSettings['duplicateAction']>[] = [
   {
     value: 'overwrite',
     label: 'Replace the old file',
-    description: 'Permanently deletes the older recording, even if saving the new one then fails.'
+    description: 'Permanently deletes the older recording once the new one is saved.'
   },
   { value: 'skip', label: 'Don’t record it again', description: 'Keeps the older recording and skips the new one. Looks only in the folder the song would go to.' }
 ]

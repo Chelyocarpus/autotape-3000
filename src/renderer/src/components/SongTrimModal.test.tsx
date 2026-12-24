@@ -353,10 +353,11 @@ describe('SongTrimModal', () => {
     render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled()
+      // The button is enabled a moment before the peaks are computed (an effect), so wait for both (#102).
+      expect(indexReads).toBeGreaterThan(0)
     })
 
     const readsAfterLoad = indexReads
-    expect(readsAfterLoad).toBeGreaterThan(0)
 
     fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
     for (let i = 0; i < 5; i++) {
@@ -426,10 +427,11 @@ describe('SongTrimModal', () => {
       render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled()
+        // The static layer draws its peak bars a moment after the button is enabled (#102).
+        expect(fillRectSpy).toHaveBeenCalled()
       })
 
       const fillRectAfterLoad = fillRectSpy.mock.calls.length
-      expect(fillRectAfterLoad).toBeGreaterThan(0) // the static layer drew its peak bars
 
       fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
       const drawImageBeforeTicks = drawImageSpy.mock.calls.length

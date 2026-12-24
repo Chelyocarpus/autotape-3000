@@ -256,7 +256,7 @@ function UpdateDialog({
             aria-valuenow={state.percent}
             className="h-1.5 overflow-hidden rounded-full bg-zinc-800"
           >
-            <div className="h-full bg-emerald-600" style={{ width: `${state.percent}%` }} />
+            <div className="h-full bg-amber-500" style={{ width: `${state.percent}%` }} />
           </div>
         )}
 

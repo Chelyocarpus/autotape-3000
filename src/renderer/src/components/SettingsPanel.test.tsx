@@ -300,7 +300,7 @@ describe('SettingsPanel: incomplete songs', () => {
     openList(await screen.findByRole('combobox', { name: 'Incomplete songs' }))
     const option = screen.getByRole('option', { name: 'Don’t save them' })
     expect(option).toHaveAccessibleDescription(/drops songs you skip past or start recording partway/i)
-    expect(option).toHaveAccessibleDescription(/stop or pause the recording yourself, the song goes to _partial instead, but only when your player reports the song’s length/i)
+    expect(option).toHaveAccessibleDescription(/stop or pause the recording yourself, the song goes to _partial instead\.$/i)
   })
 })
 
@@ -437,7 +437,7 @@ describe('SettingsPanel: a choice says what it costs before it is picked', () =>
     renderPanel()
     openList(await screen.findByRole('combobox', { name: 'If the file already exists' }))
     expect(screen.getByRole('option', { name: 'Replace the old file' })).toHaveAccessibleDescription(
-      'Permanently deletes the older recording, even if saving the new one then fails.'
+      'Permanently deletes the older recording once the new one is saved.'
     )
   })
 

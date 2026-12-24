@@ -77,7 +77,7 @@ export function OnboardingWizard({
                     i < step
                       ? 'w-2 h-2 bg-amber-500'
                       : i === step
-                        ? 'w-2.5 h-2.5 bg-amber-400 shadow-[0_0_6px_#e2b59a55]'
+                        ? 'w-2.5 h-2.5 bg-amber-400 shadow-[0_0_6px_color-mix(in_srgb,var(--color-amber-400)_33%,transparent)]'
                         : 'w-2 h-2 bg-zinc-700'
                   )}
                 />

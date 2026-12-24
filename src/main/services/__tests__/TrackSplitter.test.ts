@@ -93,6 +93,7 @@ vi.mock('../MetadataTagger', () => ({
 }))
 
 vi.mock('../AudioEncoder', () => ({
+  placeSong: vi.fn((_from: string, to: string) => to),
   encodeRecording: vi.fn().mockResolvedValue(undefined)
 }))
 
@@ -114,9 +115,8 @@ vi.mock('../LosslessSourceCache', () => ({
 }))
 
 vi.mock('fs', () => {
-  const renameSync = vi.fn()
   const unlinkSync = vi.fn()
-  return { renameSync, unlinkSync, default: { renameSync, unlinkSync } }
+  return { unlinkSync, default: { unlinkSync } }
 })
 
 import { unlinkSync } from 'fs'
@@ -126,7 +126,7 @@ import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
 import { buildEncodeTags } from '../MetadataTagger'
-import { encodeRecording } from '../AudioEncoder'
+import { encodeRecording, placeSong } from '../AudioEncoder'
 import { removeTempWav } from '../TempFileRemoval'
 import type { RecorderPhase } from '../../../shared/types'
 
@@ -474,6 +474,68 @@ describe('TrackSplitter', () => {
     expect(events).toEqual(['finalizing:Song A', 'finished:Song A'])
   })
 
+  it('announces overlapping saves under the ids their own entries get, whichever finishes first', async () => {
+    let releaseFirst: () => void = () => {}
+    encodeMock.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseFirst = resolve }))
+    const T0 = 6_200_000
+    vi.setSystemTime(T0)
+    const song = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
+    const other = track({ artist: 'Artist', title: 'Song B', positionMs: 0, isPlaying: true })
+    const gsmtc = new FakeGsmtc(song)
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const saving: string[] = []
+    const live: Array<string | undefined> = []
+    const events: string[] = []
+    splitter.on('recordingFinalizing', (t) => { saving.push(t.entryId); events.push(`saving ${t.title}`) })
+    splitter.on('recordingFinished', (e) => events.push(`${e.status} ${e.title} ${saving.indexOf(e.id)}`))
+
+    splitter.startListening(makeSettings())
+    live.push(splitter.recordingProgress?.entryId)
+    vi.setSystemTime(T0 + 3_000)
+    gsmtc.emit('trackChanged', song, other)
+    await flush()
+    live.push(splitter.recordingProgress?.entryId)
+    vi.setSystemTime(T0 + 6_000)
+    gsmtc.emit('trackChanged', other, song)
+    await flush()
+    expect(events).toEqual(['saving Song A', 'saving Song B', 'ok Song B 1'])
+
+    releaseFirst()
+    await flush()
+    expect(events.at(-1)).toBe('ok Song A 0')
+    // The strip follows a song from its reading to its save to its entry by this.
+    expect(new Set(live).size).toBe(2)
+    expect(saving).toEqual(live)
+  })
+
+  it.each([
+    ['at a song change', async (_splitter: TrackSplitter, gsmtc: FakeGsmtc, song: GsmtcTrack) => {
+      gsmtc.emit('trackChanged', song, track({ artist: 'Artist', title: 'Song B', positionMs: 0, isPlaying: true }))
+    }],
+    ['when recording is stopped', async (splitter: TrackSplitter) => { await splitter.stopListening() }]
+  ])('reports a save that throws %s under the id it was announced with', async (_when, end) => {
+    vi.mocked(AudioRecorder.trimWav).mockRejectedValueOnce(new Error('trim failed'))
+    vi.mocked(placeSong).mockImplementationOnce(() => { throw new Error('EBUSY') })
+    const T0 = 6_300_000
+    vi.setSystemTime(T0)
+    const song = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
+    const gsmtc = new FakeGsmtc(song)
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    splitter.on('error', () => {})
+    const saving: string[] = []
+    const finished: RecordingEntry[] = []
+    splitter.on('recordingFinalizing', (t) => saving.push(t.entryId))
+    splitter.on('recordingFinished', (e) => finished.push(e))
+
+    splitter.startListening(makeSettings({ format: 'wav' }))
+    vi.setSystemTime(T0 + 3_000)
+    await end(splitter, gsmtc, song)
+    await flush()
+
+    expect(saving).toHaveLength(1)
+    expect(finished.map((e) => [e.id, e.status, e.error])).toEqual([[saving[0], 'error', 'EBUSY']])
+  })
+
   it('does not emit recordingFinalizing for a recording dropped below minSaveSeconds', async () => {
     const T0 = 6_500_000
     vi.setSystemTime(T0)
@@ -591,6 +653,8 @@ describe('TrackSplitter', () => {
     gsmtc.emit('trackChanged', track({ isPlaying: false }), sentinel)
     await flush()
     expect(warm.isRunning).toBe(true) // promoted, still capturing
+    const entryId = splitter.recordingProgress?.entryId
+    expect(entryId).toBeTruthy()
 
     // The real metadata arrives a few seconds later and turns out to collide with an existing file.
     vi.setSystemTime(3_004_000)
@@ -602,7 +666,7 @@ describe('TrackSplitter', () => {
     expect(warm.stopCalls).toEqual([{ fast: true }])
     expect(encodeMock).not.toHaveBeenCalled()
     expect(finished).toHaveLength(1)
-    expect(finished[0]).toMatchObject({ title: 'Dup Song', status: 'skipped', durationSec: 0 })
+    expect(finished[0]).toMatchObject({ id: entryId, title: 'Dup Song', status: 'skipped', durationSec: 0 })
     // The row is dated by when the song began capturing, so the log sorts it before later songs.
     expect(finished[0].startedAt).toBe(3_000_000)
     expect(finished[0].error).toMatch(/already exists/i)
@@ -1179,12 +1243,14 @@ describe('TrackSplitter', () => {
       const { gsmtc, splitter, finished, started, songA } = await recordingSongA(T0)
 
       const rec = activeRecorder(splitter)
+      const entryId = splitter.recordingProgress?.entryId
+      expect(entryId).toBeTruthy()
       rec.isRunning = false
       // ffmpeg exits by itself: the app didn't ask for it.
       rec.emit('stopped', 'C:\\tmp\\crashed.wav')
 
       expect(finished).toHaveLength(1)
-      expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error', durationSec: 0 })
+      expect(finished[0]).toMatchObject({ id: entryId, title: 'Song A', status: 'error', durationSec: 0 })
       expect(finished[0].error).toMatch(/stopped unexpectedly.*not saved/i)
       expect(unlinkSync).toHaveBeenCalledWith('C:\\tmp\\crashed.wav')
       expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(1)
@@ -3058,6 +3124,42 @@ describe('TrackSplitter: incomplete songs', () => {
     expect(lastResolveArgs()?.partial).toBe(true)
   })
 
+  it.each([
+    ['stop', async (splitter: TrackSplitter) => { await splitter.stopListening() }],
+    ['a pause', async (_splitter: TrackSplitter, gsmtc: FakeGsmtc) => { gsmtc.emit('playStateChanged', false) }]
+  ])('keeps a song that started partway in and was ended by %s, also when its length is unknown (#126)', async (_what, end) => {
+    const { gsmtc, splitter, finished } = setup('skip')
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 0 }))
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 1_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 62_000)
+    await end(splitter, gsmtc)
+    await flush()
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'ok', startedLateSec: 7, filePath: 'C:\\Music\\_partial\\Artist A - Song A.mp3' })
+    // Nothing is claimed about an end that nobody could check.
+    expect(finished[0].endedEarlySec).toBeUndefined()
+  })
+
+  it('still drops a song without its start that is known to have played to its end before the stop', async () => {
+    const { gsmtc, splitter, finished } = setup('skip')
+    gsmtc.snapshot.mockResolvedValue(track({ ...SONG_A, durationMs: 240_000 }))
+    const songA = track({ ...SONG_A, positionMs: 8_000 })
+    vi.setSystemTime(T0 + 1_000)
+    gsmtc.currentTrack = songA
+    gsmtc.emit('trackChanged', track({ isPlaying: false }), songA)
+    await flush()
+    await vi.advanceTimersByTimeAsync(3_000)
+    vi.setSystemTime(T0 + 233_000)
+    await splitter.stopListening()
+    await flush()
+    expect(finished[0]).toMatchObject({ status: 'skipped', filePath: '' })
+  })
+
   it('still drops a song the player skipped past under "skip", where nobody stopped it', async () => {
     const { finished, playSongA } = setup('skip')
     await playSongA('skipped-early')
@@ -3150,17 +3252,41 @@ describe('TrackSplitter: incomplete songs', () => {
     expect(skip.finished[0].error).toMatch(/^Not saved: the start of the song is missing/)
   })
 
-  it('checks for an existing file without deleting it, and only the final save may overwrite', async () => {
-    // With "overwrite", resolving a path deletes the old file. The checks at the start of a recording
-    // must not: the recording may still turn out partial, and then the whole copy must survive.
+  it.each(['mp3', 'wav'] as const)('saves a new %s song next to an old one that cannot be replaced, and says so (#131)', async (format) => {
+    const other = `C:\\Music\\Artist A - Song A (2).${format}`
+    vi.mocked(placeSong).mockImplementationOnce((_from, _to, nextFreePath) => { nextFreePath(); return other })
+    // The real ones move the finished file with the function they are given.
+    encodeMock.mockImplementationOnce(async (req, place) => place?.('song.part', req.output))
+    FakeRecorder.trimWav.mockImplementationOnce(async (_in: string, out: string, _s: number, _l: number, place: (a: string, b: string) => void) => place('song.part', out))
+    vi.mocked(LosslessSourceCache.register).mockClear()
+    const { finished, playSongA } = setup('keep', { duplicateAction: 'overwrite', format })
+    await playSongA('complete')
+    FakeRecorder.trimWav.mockReset().mockResolvedValue(undefined)
+    encodeMock.mockReset().mockResolvedValue(undefined)
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).toMatchObject({ status: 'ok', filePath: other, oldFileKept: true })
+    // The other name is looked for as a numbered copy, in the same folder and under the same rules.
+    expect(vi.mocked(resolveOutputPath).mock.calls.at(-1)?.[0]).toMatchObject({ duplicateAction: 'increment', title: 'Song A', format })
+    // A later trim reads the lossless original of this file, not of the old one.
+    if (format === 'mp3') expect(vi.mocked(LosslessSourceCache.register).mock.calls.at(-1)?.[0]).toBe(other)
+  })
+
+  it('says nothing about an old file when the song went where it should', async () => {
+    const { finished, playSongA } = setup('keep', { duplicateAction: 'overwrite' })
+    await playSongA('complete')
+    expect(finished[0]).toMatchObject({ status: 'ok', filePath: 'C:\\Music\\Artist A - Song A.mp3' })
+    expect(finished[0]).not.toHaveProperty('oldFileKept')
+  })
+
+  it('looks where a partial song goes only at the save, under "overwrite" too', async () => {
+    // At the start of a recording nobody knows yet whether it will turn out partial.
     const { finished, playSongA } = setup('folder', { duplicateAction: 'overwrite' })
     // No warm recorder is running, so this song starts capturing (and checking for a duplicate) now.
     FakeRecorder.instances[1].isRunning = false
     await playSongA('skipped-early')
-    const calls = vi.mocked(resolveOutputPath).mock.calls.map(([o]) => o as { probe?: boolean; partial?: boolean })
+    const calls = vi.mocked(resolveOutputPath).mock.calls.map(([o]) => o as { partial?: boolean })
     expect(calls.length).toBeGreaterThanOrEqual(2)
-    expect(calls.slice(0, -1).every((c) => c.probe === true)).toBe(true)
-    expect(calls.at(-1)?.probe).toBeFalsy()
+    expect(calls.slice(0, -1).some((c) => c.partial)).toBe(false)
     expect(calls.at(-1)?.partial).toBe(true)
     expect(finished[0].filePath).toBe('C:\\Music\\_partial\\Artist A - Song A.mp3')
   })

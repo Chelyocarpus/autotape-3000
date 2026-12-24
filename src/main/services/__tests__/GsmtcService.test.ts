@@ -437,6 +437,16 @@ describe('GsmtcService position estimate', () => {
     expect(svc.estimatePositionMs()).toBe(240_000)
   })
 
+  it('gives the song length of the newest reading, and 0 when the player does not say', () => {
+    const svc = new GsmtcService()
+    svc.start()
+    expect(svc.latestDurationMs).toBe(0)
+    latestLineHandler!(line({ positionMs: 0, durationMs: 240_000 }))
+    expect(svc.latestDurationMs).toBe(240_000)
+    latestLineHandler!(line({ positionMs: 1_000, durationMs: -1 }))
+    expect(svc.latestDurationMs).toBe(0)
+  })
+
   it('is forgotten when the helper that reported it exits', () => {
     const svc = new GsmtcService()
     svc.start()
@@ -1312,6 +1322,46 @@ describe('GsmtcService when the same song starts over', () => {
     await at(9_010, 'B', 900)
     await later(8_000)
     expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  // A new title came with the old position, and the right one more than half a second later (#115).
+  it.each([
+    ['a gapless playlist (measured)', 12_000, 1_982],
+    ['a song that took a second to load', 12_500, 1_500],
+    ['a player that reports every 6 s', 15_900, 5_900]
+  ])('does not take the late position of a new song for a repeat: %s', async (_what, ms, positionMs) => {
+    const o = { durationMs: 10_000 }
+    await at(0, 'A', 0, o)
+    await at(10_000, 'B', 10_000, o)
+    await at(ms, 'B', positionMs, o)
+    await later(5_000)
+    await answer('B', positionMs + 5_000, o)
+    await later(3_000)
+    expect(events).toEqual(['song A', 'song B'])
+  })
+
+  it('takes a late position after a long song for a correction, and still sees the next repeat', async () => {
+    const corrected = vi.fn()
+    svc.on('startCorrected', corrected)
+    await at(0, 'A', 0)
+    await at(200_000, 'B', 200_000)
+    await at(201_670, 'B', 1_685)
+    await later(8_000)
+    expect(events).toEqual(['song A', 'song B'])
+    expect(corrected).toHaveBeenCalledTimes(1)
+    expect(corrected.mock.calls[0][0]).toMatchObject({ title: 'B', positionMs: 1_685 })
+    await at(400_500, 'B', 100)
+    await later(6_100)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('does not time the song after it by that late position', async () => {
+    const o = { durationMs: 10_000 }
+    await at(0, 'A', 0, o)
+    await at(10_000, 'B', 10_000, o)
+    await at(12_000, 'B', 1_982, o)
+    await at(14_000, 'C', 100, o)
+    expect(changes.mock.calls[2][2]).toEqual({ ranOut: false, wentBackAt: T0 + 13_900 })
   })
 
   it('allows for a silence between the plays', async () => {

@@ -2,7 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AudioDevice,
   GsmtcTrack,
+  SavingTrack,
   MidSongChoice,
+  Playback,
   RecorderPhase,
   RecordingEntry,
   SourceSessionOption,
@@ -59,6 +61,7 @@ const api = {
   },
 
   getCurrentTrack: () => ipcRenderer.invoke('gsmtc:get-current') as Promise<GsmtcTrack>,
+  getPlayback: () => ipcRenderer.invoke('gsmtc:get-playback') as Promise<Playback | null>,
   listSessions: () => ipcRenderer.invoke('gsmtc:list-sessions') as Promise<SourceSessionOption[]>,
 
   // Recording
@@ -98,8 +101,8 @@ const api = {
     return (): void => void ipcRenderer.off('recorder:finished', handler)
   },
 
-  onRecordingFinalizing: (cb: (track: GsmtcTrack) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, track: GsmtcTrack) => cb(track)
+  onRecordingFinalizing: (cb: (track: SavingTrack) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, track: SavingTrack) => cb(track)
     ipcRenderer.on('recorder:finalizing', handler)
     return (): void => void ipcRenderer.off('recorder:finalizing', handler)
   },

@@ -64,12 +64,13 @@ vi.mock('../FileManager', () => ({
   ensureParentDir: vi.fn()
 }))
 vi.mock('../MetadataTagger', () => ({ buildEncodeTags: vi.fn(() => ({})) }))
-vi.mock('../AudioEncoder', () => ({ encodeRecording: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../AudioEncoder', () => ({ encodeRecording: vi.fn().mockResolvedValue(undefined), placeSong: vi.fn((_from: string, to: string) => to) }))
 vi.mock('../TempFileRemoval', () => ({ removeTempWav: vi.fn().mockResolvedValue('removed') }))
 vi.mock('../LosslessSourceCache', () => ({ LosslessSourceCache: { register: vi.fn(), get: vi.fn(() => null) } }))
 
 import { encodeRecording } from '../AudioEncoder'
 import { AudioRecorder } from '../AudioRecorder'
+import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
 
 const T0 = 10_000_000
@@ -124,6 +125,7 @@ describe('where songs are cut', () => {
     recorders.all.length = 0
     recorders.born.clear()
     encode.mockReset().mockResolvedValue(undefined)
+    vi.mocked(resolveOutputPath).mockClear()
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -167,6 +169,73 @@ describe('where songs are cut', () => {
     expect(seen.map((s) => s.switchedAt - T0)).toEqual([60_000, 120_000])
   })
 
+  describe('after a pause, when the waiting recorder is older than the resumed song', () => {
+    /** A from 10 s, B from 20 s, B paused at 30 s and resumed at 38 s, then C at 44 s. */
+    const pauseThenNext = async (t: ReturnType<typeof setup>): Promise<void> => {
+      await t.change(10, 'A', false)
+      await t.change(20, 'B', false)
+      await vi.advanceTimersByTimeAsync(T0 + 30_000 - Date.now())
+      t.gsmtc.emit('playStateChanged', false)
+      await vi.advanceTimersByTimeAsync(8_000)
+      // 10 s in, so B goes on with a recorder of its own and the one from 20 s keeps waiting.
+      t.gsmtc.estimatePositionMs.mockReturnValue(10_000 as never)
+      t.gsmtc.emit('playStateChanged', true)
+      await t.change(44, 'C', false)
+    }
+    const rows = (finished: RecordingEntry[]): string[] =>
+      [...finished].sort((a, b) => a.startedAt - b.startedAt).map((e) => `${e.title} ${e.status}`)
+
+    it('dates each song by when it began to be recorded, for its row and its folder, and cuts as before', async () => {
+      const t = setup()
+      await pauseThenNext(t)
+      await t.change(60, 'D', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(rows(t.finished)).toEqual(['A ok', 'B ok', 'B ok', 'C ok'])
+      const c = t.finished.find((e) => e.title === 'C')!
+      expect(c.startedAt).toBe(T0 + 44_200)
+      const folder = vi.mocked(resolveOutputPath).mock.calls.map(([o]) => o).filter((o) => o.title === 'C')
+      expect(folder.at(-1)?.recordedAt).toBe(T0 + 44_200)
+      const call = encode.mock.calls.findIndex(([req]) => req.output.includes('\\C.'))
+      expect(t.saved(call).from).toBeCloseTo(44.25, 3)
+      expect(t.saved(call).to).toBeCloseTo(60.25, 3)
+    })
+
+    it('does the same for a song that is stopped, lost or not saved', async () => {
+      const ends: [string, (t: ReturnType<typeof setup>) => unknown][] = [
+        ['ok', (t) => t.splitter.stopListening()],
+        ['error', () => recorders.all.filter((r) => r.isRunning)[0].die()],
+        ['error', (t) => { encode.mockRejectedValue(new Error('disk full')); return t.change(60, 'D', false) }],
+        ['skipped', (t) => { vi.mocked(resolveOutputPath).mockReturnValueOnce(null); return t.change(60, 'D', false) }]
+      ]
+      for (const [status, end] of ends) {
+        vi.setSystemTime(T0)
+        recorders.all.length = 0
+        const t = setup()
+        await pauseThenNext(t)
+        await vi.advanceTimersByTimeAsync(3_000)
+        void end(t)
+        await vi.advanceTimersByTimeAsync(20_000)
+        const c = t.finished.filter((e) => e.title === 'C')
+        expect(c.map((e) => [e.status, e.startedAt])).toEqual([[status, T0 + 44_200]])
+        await t.splitter.stopListening()
+        encode.mockReset().mockResolvedValue(undefined)
+      }
+    })
+  })
+
+  it('says how much of the current song is recorded, counted from its cut, and nothing once it stops', async () => {
+    const { splitter, gsmtc, change } = setup()
+    expect(splitter.recordingProgress).toBeNull()
+    await change(10, 'A', false)
+    await change(60, 'B', true) // promotes the recorder that has been running since song A
+    await vi.advanceTimersByTimeAsync(T0 + 90_000 - Date.now())
+    expect(splitter.recordingProgress).toEqual({ entryId: expect.any(String), recordedMs: 28_800, startedLateMs: 0 }) // 90 s minus the cut at 61.2 s
+    gsmtc.currentTrack = track({ title: 'B', positionMs: 30_000, isPlaying: false })
+    gsmtc.emit('playStateChanged', false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(splitter.recordingProgress).toBeNull()
+  })
+
   it('leaves a song that ran out, and one that loads paused, where they were', async () => {
     const { change, saved } = setup()
     await change(10, 'A', false)
@@ -193,6 +262,114 @@ describe('where songs are cut', () => {
     expect(seen[1].currentTitle()).toBe('C')
     await vi.advanceTimersByTimeAsync(3_000)
     expect(encode.mock.calls[1][0].input).toBe(seen[0].wavPath) // B's own recording
+  })
+
+  describe('a player that pauses between two songs, like Firefox with YouTube', () => {
+    const session = (settings: Partial<TrackSplitterSettings> = {}) => {
+      const t = setup(settings)
+      const seen: SongSwitch[] = []
+      t.splitter.on('songSwitched', (s) => seen.push(s))
+      const until = (sec: number) => vi.advanceTimersByTimeAsync(T0 + sec * 1000 - Date.now())
+      const playing = async (sec: number, isPlaying: boolean, positionMs = 0): Promise<void> => {
+        await until(sec)
+        t.gsmtc.currentTrack = { ...t.gsmtc.currentTrack, isPlaying, positionMs }
+        t.gsmtc.emit('playStateChanged', isPlaying)
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      return { ...t, seen, playing }
+    }
+
+    it('announces the change when the next song is loaded paused and then plays', async () => {
+      const { seen, change, playing } = session()
+      await change(10, 'A', false)
+      await playing(60, false)
+      await change(61.2, 'B', false, { isPlaying: false, positionMs: 0 })
+      expect(seen).toHaveLength(0)
+      await playing(61.21, true, 10)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ switchedAt: T0 + 61_200, ranOut: false, fromTitle: 'A' })
+      expect(seen[0].currentTitle()).toBe('B')
+      await change(100, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(encode.mock.calls[1][0].input).toBe(seen[0].wavPath) // B's own recording
+    })
+
+    it('saves the first song up to its pause and the next from the cut for a change by hand', async () => {
+      const { change, playing, saved } = session()
+      await change(10, 'A', false)
+      await playing(60, false)
+      await change(61.2, 'B', false, { isPlaying: false, positionMs: 0 })
+      await playing(61.21, true, 10)
+      await change(100, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(recorders.all.find((r) => r.path === encode.mock.calls[0][0].input)?.stoppedAt).toBe(T0 + 60_000)
+      expect(encode.mock.calls[0][0].durationSec).toBeUndefined()
+      expect(saved(1).from).toBeCloseTo(61.45, 3)
+      expect(saved(1).to).toBeCloseTo(100.25, 3)
+    })
+
+    it('announces the change when the next song already plays when its title comes', async () => {
+      const { seen, change, playing } = session()
+      await change(10, 'A', false)
+      await playing(60, false)
+      await change(61.4, 'B', false, { positionMs: 0 })
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toMatchObject({ switchedAt: T0 + 61_400, fromTitle: 'A' })
+    })
+
+    it('announces the change when the title comes paused, with no pause reported before it', async () => {
+      const { seen, change, playing } = session()
+      await change(10, 'A', false)
+      await change(60, 'B', false, { isPlaying: false, positionMs: 0 })
+      await playing(60.3, true, 5)
+      expect(seen.map((s) => s.fromTitle)).toEqual(['A'])
+    })
+
+    it('does not take a resumed song, a long pause, another app or a new session for a change', async () => {
+      const resumed = session()
+      await resumed.change(10, 'A', false)
+      await resumed.playing(12, false)
+      await resumed.playing(13, true, 0)
+      expect(resumed.seen).toHaveLength(0)
+      // It is the song before the next one again, once.
+      await resumed.change(40, 'B', false)
+      expect(resumed.seen.map((s) => s.fromTitle)).toEqual(['A'])
+
+      vi.setSystemTime(T0)
+      const long = session()
+      await long.change(10, 'A', false)
+      await long.playing(60, false)
+      await long.change(65.1, 'B', false, { positionMs: 0 })
+      expect(long.seen).toHaveLength(0)
+
+      vi.setSystemTime(T0)
+      const other = session()
+      await other.change(10, 'A', false)
+      await other.playing(60, false)
+      await other.change(61, 'B', false, { sourceAppId: 'Other.exe', positionMs: 0 })
+      expect(other.seen).toHaveLength(0)
+    })
+
+    it.each([['no title', ''], ['only the name of the app', 'app']])('says nothing about a song before with %s yet', async (_what, title) => {
+      const { seen, change, playing } = session()
+      await change(10, title, false)
+      await playing(20, false)
+      await change(21, 'B', false, { positionMs: 0 })
+      expect(seen).toHaveLength(0)
+    })
+
+    it('forgets the paused song when recording is stopped', async () => {
+      const { seen, change, playing, splitter } = session()
+      await change(10, 'A', false)
+      await playing(60, false)
+      await splitter.stopListening()
+      splitter.startListening({
+        outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+        sessionFilter: 'auto', minSaveSeconds: 0
+      })
+      await change(62, 'B', false, { positionMs: 0 })
+      expect(seen).toHaveLength(0)
+    })
   })
 
   // On Auto, another player is only taken over about 5 s after the first one went quiet (SourceSelector.cs).
@@ -401,6 +578,25 @@ describe('where songs are cut', () => {
       expect(saved(1).from).toBeCloseTo(cutAt, 3)
       expect(saved(1).to).toBeCloseTo(120.25, 3)
       // Its start is all there: 50 s in was the old song's position.
+      expect(finished[1].startedLateSec).toBeUndefined()
+    })
+
+    it.each([
+      ['moves the start of the new song past the end of one that ran out', 1_670, 1_685, 61.185],
+      ['leaves the cut alone when that is too long ago to count back from', 5_900, 5_900, 60.25],
+      ['leaves the cut alone when the song began at another time', 2_000, 700, 60.25]
+    ])('when the right position comes late: %s', async (_what, ms, pos, from) => {
+      const { gsmtc, change, saved, finished } = setup()
+      await change(10, 'A', false)
+      await change(10, 'B', false, stale)
+      await correct(gsmtc, ms, pos, true)
+      await change(120, 'C', false)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok', 'B ok'])
+      // The old song was cut and is being saved by then; it keeps the end it got.
+      expect(saved(0).to).toBeCloseTo(60.25, 3)
+      expect(saved(1).from).toBeCloseTo(from, 3)
+      expect(saved(1).to).toBeCloseTo(120.25, 3)
       expect(finished[1].startedLateSec).toBeUndefined()
     })
 

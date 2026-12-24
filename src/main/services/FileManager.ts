@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync, mkdirSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
 import { join, extname, basename, dirname, resolve, relative, isAbsolute } from 'path'
 import { expandFolderTemplate } from '../../shared/folderTemplate'
 import { getAudioFormat } from '../../shared/audioFormats'
@@ -30,13 +30,6 @@ export interface OutputFileOptions {
    * template still applies inside it). Duplicates are judged there, apart from whole songs.
    */
   partial?: boolean
-  /**
-   * Only look: answer as a normal call would, but change nothing on disk. With duplicateAction
-   * 'overwrite' a normal call deletes the existing file, so a check made before a recording is
-   * saved (is this a duplicate?) must be a probe, and only the call that precedes the actual write
-   * may overwrite. The output folder is still created, as before.
-   */
-  probe?: boolean
 }
 
 /** Where songs that are missing their start or end go, directly under the output folder. */
@@ -136,8 +129,12 @@ export function ensureParentDir(filePath: string): void {
 /**
  * Resolves the final output path for a track, handling duplicates.
  * Returns null if the file should be skipped (duplicate action = skip and file exists).
+ * Safe to call just to look: it creates outputDir, and changes nothing else on disk.
  *
  * Robustness / pitfalls guarded against:
+ * - Losing the old song when the new one can't be saved: with 'overwrite' the path of the existing file
+ *   is returned and the file is left alone. Every writer finishes the new song under another name first
+ *   and then replaces the old one in one step (see runToTempThenReplace).
  * - TOCTOU race between two concurrent callers targeting the same artist+title:
  *   this only checks existsSync(), but the caller's actual write (an mp3 encode
  *   can take real seconds) happens well after this returns. Two callers racing
@@ -190,10 +187,7 @@ export function resolveOutputPath(opts: OutputFileOptions): string | null {
       return null // caller should skip recording
 
     case 'overwrite':
-      if (!opts.probe) {
-        try { unlinkSync(candidate) } catch { /* ignore */ }
-      }
-      return candidate
+      return candidate // replaced by the caller once the new song is complete
 
     case 'increment': {
       // Bounded so a pathological run of collisions (or a repeatedly-escaping

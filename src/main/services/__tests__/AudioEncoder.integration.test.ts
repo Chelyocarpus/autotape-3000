@@ -1,8 +1,8 @@
 // Runs the real bundled ffmpeg and reads the files back with a second, independent tag reader
 // (node-id3). The unit tests next to this one check the commands; these check what ends up in the
 // file. Skipped when no ffmpeg binary is installed.
-import { spawnSync } from 'child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { spawn, spawnSync } from 'child_process'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import ffmpegStatic from 'ffmpeg-static'
@@ -18,7 +18,9 @@ vi.mock('../FfmpegResolver', async () => {
 })
 vi.mock('../log', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }))
 
-import { encodeRecording, retrimFile } from '../AudioEncoder'
+import { encodeRecording, placeSong, replaceSong, retrimFile, type PlaceFile } from '../AudioEncoder'
+import { AudioRecorder } from '../AudioRecorder'
+import { resolveOutputPath } from '../FileManager'
 
 const haveFfmpeg = ffmpeg !== '' && existsSync(ffmpeg)
 
@@ -60,6 +62,118 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
 
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  describe.each([
+    ['MP3', 'mp3', (input: string, output: string, place?: PlaceFile) => encodeRecording({ format: 'mp3', input, output, bitrateKbps: 192 }, place)],
+    ['WAV', 'wav', (input: string, output: string, place?: PlaceFile) => AudioRecorder.trimWav(input, output, 1, 2, place)]
+  ])('a new %s recording that replaces an older song (#70)', (_name, ext, save) => {
+    const oldSong = (): string => {
+      const path = outPath().replace(/mp3$/, ext)
+      writeFileSync(path, 'the old song')
+      return path
+    }
+    const leftovers = (): string[] => readdirSync(dir).filter((f) => f.endsWith('.part'))
+
+    it('takes its place once it is complete', async () => {
+      const path = oldSong()
+      await save(wav, path)
+      expect(durationOf(path)).toBeGreaterThan(1.9)
+      expect(leftovers()).toEqual([])
+    })
+
+    it('leaves the old song as it was when the save fails', async () => {
+      const path = oldSong()
+      await expect(save(corrupt, path)).rejects.toThrow()
+      expect(readFileSync(path, 'utf8')).toBe('the old song')
+      expect(leftovers()).toEqual([])
+    })
+
+    it('replaces a write-protected song too', async () => {
+      const path = oldSong()
+      chmodSync(path, 0o444)
+      await save(wav, path)
+      expect(durationOf(path)).toBeGreaterThan(1.9)
+    })
+
+    /** Runs `use` while another program has the file open, as a music player would. */
+    const whileOpen = async (path: string, use: () => Promise<void>): Promise<void> => {
+      const holder = spawn('powershell', ['-NoProfile', '-Command',
+        `$h=[IO.File]::Open('${path}','Open','Read','Read'); 'held'; [Console]::In.ReadLine() | Out-Null; $h.Close()`])
+      try {
+        await new Promise((resolve) => holder.stdout.once('data', resolve))
+        await use()
+      } finally {
+        const closed = new Promise((resolve) => holder.once('close', resolve))
+        holder.stdin.end('\n')
+        await closed
+        chmodSync(path, 0o666)
+      }
+    }
+
+    it.runIf(process.platform === 'win32')('leaves a song another program holds open, with its write protection', async () => {
+      const path = oldSong()
+      chmodSync(path, 0o444)
+      await whileOpen(path, async () => {
+        await expect(save(wav, path)).rejects.toThrow()
+        expect(readFileSync(path, 'utf8')).toBe('the old song')
+        expect(statSync(path).mode & 0o222).toBe(0)
+        expect(leftovers()).toEqual([])
+      })
+    }, 20_000)
+
+    it.runIf(process.platform === 'win32')('is saved under the next free number while another program holds the old song open (#131)', async () => {
+      const song = { outputDir: dir, artist: 'Held', title: ext, format: ext as 'mp3' | 'wav' }
+      const old = resolveOutputPath({ ...song, duplicateAction: 'overwrite' })!
+      writeFileSync(old, 'the old song')
+      const second = join(dir, `Held - ${ext} (2).${ext}`)
+      writeFileSync(second, 'another old song')
+      let savedAt = ''
+      const place: PlaceFile = (from, to) => {
+        savedAt = placeSong(from, to, () => resolveOutputPath({ ...song, duplicateAction: 'increment' }))
+      }
+      await whileOpen(old, async () => {
+        await save(wav, old, place)
+        expect(savedAt).toBe(join(dir, `Held - ${ext} (3).${ext}`))
+        expect(durationOf(savedAt)).toBeGreaterThan(1.9)
+        expect(readFileSync(old, 'utf8')).toBe('the old song')
+        expect(readFileSync(second, 'utf8')).toBe('another old song')
+        expect(leftovers()).toEqual([])
+      })
+      // Closed again: now the old song is replaced as asked.
+      await save(wav, old, place)
+      expect(savedAt).toBe(old)
+      expect(durationOf(old)).toBeGreaterThan(1.9)
+    }, 30_000)
+  })
+
+  describe('placeSong when the song cannot go where it should', () => {
+    it('does not hide another problem behind a second name', () => {
+      const tmp = join(dir, 'done.tmp')
+      writeFileSync(tmp, 'new')
+      let asked = false
+      expect(() => placeSong(tmp, join(dir, 'no such folder', 'x.mp3'), () => { asked = true; return outPath() })).toThrow(/ENOENT/)
+      expect(asked).toBe(false)
+      expect(readFileSync(tmp, 'utf8')).toBe('new')
+    })
+
+    it.each([
+      ['there is no other name', () => null],
+      ['the other name is the same', (taken: string) => taken],
+      ['looking for one fails', () => { throw new Error('drive gone') }],
+      ['it cannot go there either', () => join(dir, 'no such folder', 'y.mp3')]
+    ])('reports the first error and keeps the finished song when %s', (_what, next) => {
+      const tmp = join(dir, 'done.tmp')
+      writeFileSync(tmp, 'new')
+      // A folder under the song's name: Windows refuses to replace it, as it does for an open file.
+      const taken = mkdtempSync(join(dir, 'taken-'))
+      const code = (run: () => void): unknown => { try { run() } catch (err) { return (err as NodeJS.ErrnoException).code } return null }
+      const first = code(() => replaceSong(tmp, taken))
+      expect(first).toBeTruthy()
+      expect(code(() => placeSong(tmp, taken, () => next(taken)))).toBe(first)
+      expect(readFileSync(tmp, 'utf8')).toBe('new')
+      expect(existsSync(taken)).toBe(true)
+    })
   })
 
   it.each([['JPEG', () => jpg], ['PNG', () => png]])('writes ID3v2.3 title, artist, album and a front cover in one run (%s cover)', async (_n, cover) => {

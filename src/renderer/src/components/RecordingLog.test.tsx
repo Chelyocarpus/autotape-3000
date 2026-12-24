@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { ReactElement } from 'react'
+import { useState, type ComponentProps, type ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { DETAILS_HOVER_DELAY_MS, RecordingLog, parseThumbSize } from './RecordingLog'
+import { RecordingSearch } from './RecordingSearch'
 import { TooltipProvider } from './ui/tooltip'
 import type { RecordingEntry } from '../types'
 
@@ -10,6 +11,17 @@ import type { RecordingEntry } from '../types'
 // (see App.tsx); component-level tests need to supply their own.
 function renderWithTooltip(ui: ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>)
+}
+
+/** The list with its search field, wired together the way App does it. */
+function SearchableLog(props: ComponentProps<typeof RecordingLog>) {
+  const [query, setQuery] = useState('')
+  return (
+    <>
+      <RecordingSearch entries={props.entries} query={query} onQueryChange={setQuery} />
+      <RecordingLog {...props} query={query} onClearSearch={() => setQuery('')} />
+    </>
+  )
 }
 
 function entry(overrides: Partial<RecordingEntry>): RecordingEntry {
@@ -111,7 +123,7 @@ describe('RecordingLog', () => {
       entry({ id: 'x', title: 'Other', startedAt: 2000 }),
       entry({ id: 'a', title: 'Match early', startedAt: 1000 })
     ]
-    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    renderWithTooltip(<SearchableLog entries={entries} onTrimEntry={vi.fn()} />)
     fireEvent.change(screen.getByPlaceholderText(/search recordings/i), { target: { value: 'match' } })
     const titles = screen.getAllByText(/^Match/).map((el) => el.textContent)
     expect(titles).toEqual(['Match late', 'Match early'])
@@ -123,7 +135,7 @@ describe('RecordingLog', () => {
       entry({ id: '1', title: 'Midnight City', artist: 'M83' }),
       entry({ id: '2', title: 'Instant Crush', artist: 'Daft Punk' })
     ]
-    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    renderWithTooltip(<SearchableLog entries={entries} onTrimEntry={vi.fn()} />)
 
     fireEvent.change(screen.getByPlaceholderText(/search recordings/i), {
       target: { value: 'daft' }
@@ -135,7 +147,7 @@ describe('RecordingLog', () => {
 
   it('shows a no-matches state with a way to clear the search', () => {
     const entries: RecordingEntry[] = [entry({ id: '1', title: 'Midnight City', artist: 'M83' })]
-    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    renderWithTooltip(<SearchableLog entries={entries} onTrimEntry={vi.fn()} />)
 
     fireEvent.change(screen.getByPlaceholderText(/search recordings/i), {
       target: { value: 'nonexistent track' }
@@ -149,10 +161,10 @@ describe('RecordingLog', () => {
   it('shows the no-matches state even while a track is finalizing', () => {
     const entries: RecordingEntry[] = [entry({ id: '1', title: 'Midnight City', artist: 'M83' })]
     renderWithTooltip(
-      <RecordingLog
+      <SearchableLog
         entries={entries}
         onTrimEntry={vi.fn()}
-        finalizingTrack={{ artist: 'Other', title: 'Currently Recording', album: '', albumArtFile: '', isPlaying: true }}
+        finalizingTracks={[{ entryId: 's', artist: 'Other', title: 'Currently Recording', album: '', albumArtFile: '', isPlaying: true }]}
       />
     )
 
@@ -164,12 +176,19 @@ describe('RecordingLog', () => {
     expect(screen.getByText(/no matches/i)).toBeInTheDocument()
   })
 
+  it('shows a row for every song being saved, the newest on top, also for the same song twice', () => {
+    const saving = (entryId: string, title: string) => ({ entryId, title, artist: 'A', album: '', albumArtFile: '', isPlaying: true })
+    render(<RecordingLog entries={[]} onTrimEntry={() => {}} finalizingTracks={[saving('1', 'First'), saving('2', 'Second'), saving('3', 'Second')]} />)
+    expect(screen.getAllByText('Saving…')).toHaveLength(3)
+    expect(screen.getAllByText(/^(First|Second)$/).map((e) => e.textContent)).toEqual(['Second', 'Second', 'First'])
+  })
+
   it('does not show the no-matches state for the first recording finalizing with no completed entries and no search', () => {
     renderWithTooltip(
       <RecordingLog
         entries={[]}
         onTrimEntry={vi.fn()}
-        finalizingTrack={{ artist: 'Someone', title: 'First Track', album: '', albumArtFile: '', isPlaying: true }}
+        finalizingTracks={[{ entryId: 's', artist: 'Someone', title: 'First Track', album: '', albumArtFile: '', isPlaying: true }]}
       />
     )
 
@@ -214,7 +233,7 @@ describe('RecordingLog', () => {
       entry({ id: '1', title: 'Midnight City', artist: 'M83' }),
       entry({ id: '2', title: 'Instant Crush', artist: 'Daft Punk' })
     ]
-    renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    renderWithTooltip(<SearchableLog entries={entries} onTrimEntry={vi.fn()} />)
 
     const search = screen.getByPlaceholderText(/search recordings/i)
     fireEvent.change(search, { target: { value: 'daft' } })
@@ -230,12 +249,25 @@ describe('RecordingLog', () => {
     expect(alreadyVisibleRow?.className).not.toMatch(/filter-match-in/)
   })
 
+  it('lets a real scroll stop the reflow also when the list was empty at first', () => {
+    const log = (entries: RecordingEntry[]): ReactElement => (
+      <TooltipProvider><SearchableLog entries={entries} onTrimEntry={vi.fn()} /></TooltipProvider>
+    )
+    const { rerender, container } = render(log([]))
+    rerender(log([entry({ id: '1', title: 'Alpha' }), entry({ id: '2', title: 'Beta' })]))
+    fireEvent.change(screen.getByLabelText('Search recordings'), { target: { value: 'alpha' } })
+    const row = (): HTMLElement => screen.getByRole('listitem')
+    expect(row().style.transition).toContain('transform')
+    fireEvent.wheel(container.querySelector('[data-radix-scroll-area-viewport]') as Element)
+    expect(row().style.transition).toBe('')
+  })
+
   it('clears the filter-match state on a real scroll during the reposition window, so a row does not replay the fade later', () => {
     const entries: RecordingEntry[] = [
       entry({ id: '1', title: 'Midnight City', artist: 'M83' }),
       entry({ id: '2', title: 'Instant Crush', artist: 'Daft Punk' })
     ]
-    const { container } = renderWithTooltip(<RecordingLog entries={entries} onTrimEntry={vi.fn()} />)
+    const { container } = renderWithTooltip(<SearchableLog entries={entries} onTrimEntry={vi.fn()} />)
 
     const search = screen.getByPlaceholderText(/search recordings/i)
     fireEvent.change(search, { target: { value: 'daft' } })
@@ -293,7 +325,7 @@ describe('RecordingLog', () => {
       <RecordingLog
         entries={[]}
         onTrimEntry={vi.fn()}
-        finalizingTrack={{ title: 'Just Stopped', artist: 'Someone', album: '', albumArtFile: '', isPlaying: false }}
+        finalizingTracks={[{ entryId: 's', title: 'Just Stopped', artist: 'Someone', album: '', albumArtFile: '', isPlaying: false }]}
       />
     )
     expect(screen.getByText('Just Stopped')).toBeInTheDocument()
@@ -539,6 +571,27 @@ describe('RecordingLog: songs that started late', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Track 1 saved: Late One by Band. Started late: the first 1:05 is missing'
     )
+  })
+})
+
+describe('RecordingLog: a song saved next to the old file it should have replaced (#131)', () => {
+  const copy = { id: '1', title: 'Song', artist: 'Band', filePath: 'C:\\Music\\Song (2).mp3', durationSec: 150 }
+
+  it('has a mark that says why, and is announced with it', () => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[entry({ ...copy, oldFileKept: true })]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId('old-file-kept')).toHaveTextContent("Saved as a copy: the old file couldn't be replaced")
+    expect(screen.getByRole('status')).toHaveTextContent("Track 1 saved: Song by Band")
+    expect(screen.getByRole('status')).toHaveTextContent("the old file couldn't be replaced")
+  })
+
+  it('has no mark for an ordinary song', () => {
+    renderWithTooltip(<RecordingLog entries={[entry(copy)]} onTrimEntry={vi.fn()} />)
+    expect(screen.queryByTestId('old-file-kept')).not.toBeInTheDocument()
   })
 })
 

@@ -2,6 +2,7 @@ import { Music2, Play, Pause } from 'lucide-react'
 import { cn } from '../lib/utils'
 import type { GsmtcTrack } from '../types'
 import { useState, useEffect } from 'react'
+import { SongTimeline } from './SongTimeline'
 
 interface NowPlayingProps {
   track: GsmtcTrack
@@ -22,11 +23,11 @@ export function NowPlaying({ track }: NowPlayingProps) {
   const artGlow = track.isPlaying && track.albumArtFile && !imageError
 
   return (
-    <div className="now-playing-stack flex flex-col items-center gap-3 w-full">
+    <div className="now-playing-stack flex flex-col items-center gap-2.5 w-full">
       {/* Album Art — large, centered */}
       <div
         className={cn(
-          'now-playing-art relative shrink-0 w-36 h-36 rounded-xl overflow-hidden bg-zinc-800 flex items-center justify-center',
+          'now-playing-art relative shrink-0 w-30 h-30 rounded-xl overflow-hidden bg-zinc-800 flex items-center justify-center',
           'transition-shadow duration-700',
           artGlow ? 'shadow-[0_0_40px_color-mix(in_srgb,var(--color-amber-500)_50%,transparent)]' : 'shadow-md'
         )}
@@ -46,9 +47,9 @@ export function NowPlaying({ track }: NowPlayingProps) {
         {track.isPlaying && (
           <div className="absolute bottom-2 right-2 bg-black/40 backdrop-blur-sm rounded px-1 py-0.5">
             <span className="flex gap-0.75 items-end h-3">
-              <span className="soundwave-bar soundwave-bar-1 bg-amber-400" />
-              <span className="soundwave-bar soundwave-bar-2 bg-amber-400" />
-              <span className="soundwave-bar soundwave-bar-3 bg-amber-400" />
+              <span className="soundwave-bar soundwave-bar-1 bg-[var(--cassette-key)]" />
+              <span className="soundwave-bar soundwave-bar-2 bg-[var(--cassette-key)]" />
+              <span className="soundwave-bar soundwave-bar-3 bg-[var(--cassette-key)]" />
             </span>
           </div>
         )}
@@ -84,6 +85,8 @@ export function NowPlaying({ track }: NowPlayingProps) {
           <p className="text-sm text-zinc-500 italic">Nothing playing</p>
         )}
       </div>
+
+      {hasTrack && <SongTimeline />}
     </div>
   )
 }

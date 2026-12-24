@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { renameSync, statSync, unlinkSync } from 'fs'
+import { chmodSync, renameSync, statSync, unlinkSync } from 'fs'
 import { getFfmpegPath } from './FfmpegResolver'
 import { logWarn } from './log'
 import { runFfmpegAsync } from './ffmpegRun'
@@ -28,6 +28,9 @@ export interface EncodeRequest {
   durationSec?: number
   tags?: EncodeTags
 }
+
+/** Moves a finished file to its final name, or somewhere else if the caller wants that. Throws when it can't. */
+export type PlaceFile = (from: string, to: string) => void
 
 /** An encode or a trim of a few minutes of audio is seconds; this only stops a hung ffmpeg. */
 const FFMPEG_TIMEOUT_MS = 120_000
@@ -172,6 +175,81 @@ function removeQuietly(path: string): void {
 }
 
 /**
+ * Move a finished song onto its final name, also when the song there now is write-protected: the user
+ * chose to replace it, and Windows refuses to rename over such a file.
+ *
+ * Robustness / pitfalls guarded against:
+ * - The old song lost when the new one can't take its place: it is never deleted first. The rename
+ *   replaces it in one step or fails and leaves it, for example while a player has it open.
+ * - A protection taken off for nothing: only a file that is write-protected is touched, only after the
+ *   rename was refused, and it is protected again when the second try fails too.
+ */
+export function replaceSong(tmpPath: string, finalPath: string): void {
+  try {
+    renameSync(tmpPath, finalPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if ((code !== 'EPERM' && code !== 'EACCES') || !isWriteProtected(finalPath)) throw err
+    chmodSync(finalPath, 0o666)
+    try {
+      renameSync(tmpPath, finalPath)
+    } catch (again) {
+      try { chmodSync(finalPath, 0o444) } catch { /* the rename's own error says more */ }
+      throw again
+    }
+  }
+}
+
+/**
+ * Put a new recording in its place like replaceSong. When the old song can't be replaced (a player has
+ * it open), the new one goes to `nextFreePath()` instead. Returns where it is now.
+ *
+ * Robustness / pitfalls guarded against:
+ * - The new recording lost because of the old one: a finished song is never thrown away while it can
+ *   still be saved next to it. The old song stays as it was.
+ * - A second name for another problem (full disk, folder gone): only when Windows refused the rename and
+ *   something is at `finalPath`. Otherwise, and when there is no other name or that fails too, the first
+ *   error is reported and the finished file is still at `tmpPath`.
+ * - Overwriting a third song: the free name is asked for and used without a pause in between, so nothing
+ *   else in this app can take it.
+ */
+export function placeSong(tmpPath: string, finalPath: string, nextFreePath: () => string | null): string {
+  try {
+    replaceSong(tmpPath, finalPath)
+    return finalPath
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if ((code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') || !exists(finalPath)) throw err
+    try {
+      const free = nextFreePath()
+      if (!free || free === finalPath) throw err
+      renameSync(tmpPath, free)
+      logWarn('[AudioEncoder] the old song could not be replaced, saved the new one next to it', err)
+      return free
+    } catch {
+      throw err
+    }
+  }
+}
+
+function exists(path: string): boolean {
+  try {
+    statSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isWriteProtected(path: string): boolean {
+  try {
+    return (statSync(path).mode & 0o222) === 0
+  } catch {
+    return false
+  }
+}
+
+/**
  * Run ffmpeg into `tmpPath`, check the result, then move it onto `finalPath`.
  *
  * Robustness / pitfalls guarded against:
@@ -184,16 +262,24 @@ function removeQuietly(path: string): void {
  *   earlier crash is cleared first, so it can never be mistaken for this run's output).
  * - The rename failing (the destination is open in a player, no permission): reported as the error,
  *   and the temp file is removed, so nothing is left half-done and the caller does not say "saved".
+ *   How it is moved is up to `place`: a trim keeps to a plain rename, so it never changes a
+ *   write-protected song or makes a second one; a new recording can use placeSong.
  * - A concurrent write to the same `finalPath`: not handled here. Callers hold the path (the splitter
  *   reserves it, trims claim the file), so two runs never share a temp or final path.
  */
-async function runToTempThenReplace(binary: string, args: string[], tmpPath: string, finalPath: string): Promise<void> {
+export async function runToTempThenReplace(
+  binary: string,
+  args: string[],
+  tmpPath: string,
+  finalPath: string,
+  place: PlaceFile = renameSync
+): Promise<void> {
   removeQuietly(tmpPath)
   try {
     await runFfmpeg(binary, args)
     const size = statSync(tmpPath).size
     if (size <= 0) throw new Error('ffmpeg produced an empty file')
-    renameSync(tmpPath, finalPath)
+    place(tmpPath, finalPath)
   } catch (err) {
     removeQuietly(tmpPath)
     throw err
@@ -227,7 +313,7 @@ function validateRequest(req: EncodeRequest): void {
  *   argument, passed without a shell).
  * - Result not the song: see runToTempThenReplace (temp file, size check, rename).
  */
-export async function encodeRecording(req: EncodeRequest): Promise<void> {
+export async function encodeRecording(req: EncodeRequest, place: PlaceFile = replaceSong): Promise<void> {
   validateRequest(req)
   const binary = getFfmpegPath()
   const tmpPath = `${req.output}.part`
@@ -235,11 +321,11 @@ export async function encodeRecording(req: EncodeRequest): Promise<void> {
   const hasCover = Boolean(req.tags?.coverPath) && getAudioFormat(req.format).embedsCover
 
   try {
-    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, hasCover), tmpPath, req.output)
+    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, hasCover), tmpPath, req.output, place)
   } catch (err) {
     if (!hasCover || isHopeless(err)) throw err
     logWarn(`[AudioEncoder] encode with the cover failed, trying again without it`, err)
-    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, false), tmpPath, req.output)
+    await runToTempThenReplace(binary, buildEncodeArgs(req, tmpPath, false), tmpPath, req.output, place)
   }
 }
 

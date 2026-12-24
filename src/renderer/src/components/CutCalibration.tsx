@@ -276,7 +276,7 @@ export function CutCalibration({ isRecording, onClose }: { isRecording: boolean;
       tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm outline-none"
     >
-      <div className="w-190 max-w-[96vw] max-h-[94vh] rounded-xl border border-zinc-800 bg-zinc-950 flex flex-col overflow-hidden song-trim-modal-card">
+      <div className="w-190 max-w-[96vw] max-h-[94vh] rounded-xl border border-zinc-800 bg-[var(--dialog-bg)] flex flex-col overflow-hidden song-trim-modal-card">
         <div className="flex items-center gap-3 px-5 pt-4 pb-3">
           <AudioWaveform className="w-4 h-4 text-amber-400 shrink-0" />
           <h2 id="cut-calibration-title" className="text-sm font-semibold text-zinc-200 tracking-wide uppercase">Calibrate cuts</h2>

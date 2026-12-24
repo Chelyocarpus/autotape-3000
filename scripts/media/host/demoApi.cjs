@@ -25,10 +25,13 @@ const LISTENER_CHANNELS = {
   onCutClipsChanged: 'cut-clips:changed'
 }
 
+const playbackOf = (track) => ({ positionMs: track.positionMs ?? 0, durationMs: track.durationMs ?? 0, recording: null })
+
 function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
   const listeners = new Map()
   const state = {
     track: fixtures.nowPlaying,
+    playback: playbackOf(fixtures.nowPlaying),
     update: { kind: 'up-to-date', checkedAt: fixtures.now - 60_000 },
     settings: {
       outputDir: fixtures.outputDir,
@@ -49,7 +52,12 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
   }
 
   function emit(channel, payload) {
-    if (channel === 'gsmtc:track-changed') state.track = payload
+    if (channel === 'gsmtc:track-changed') {
+      state.track = payload
+      state.playback = playbackOf(payload)
+    }
+    // Not a real channel: the window asks for this, so the scene says what the next answer is.
+    if (channel === 'demo:playback') state.playback = { ...state.playback, ...payload }
     if (channel === 'update:state') state.update = payload
     for (const cb of listeners.get(channel) ?? []) cb(payload)
   }
@@ -78,6 +86,7 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
     saveTheme: () => ok(undefined),
 
     getCurrentTrack: () => ok(state.track),
+    getPlayback: () => ok(state.playback),
     listSessions: () =>
       ok([
         {
