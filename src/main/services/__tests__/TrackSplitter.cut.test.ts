@@ -736,6 +736,21 @@ describe('where songs are cut', () => {
       expect(saved(1).to).toBeCloseTo(120.25, 3)
     })
 
+    it('ends "stop after this song" with exactly the first play saved', async () => {
+      const { splitter, gsmtc, change, saved, finished } = setup()
+      const ended = vi.fn()
+      splitter.on('sessionEnded', ended)
+      await change(10, 'A', false)
+      expect(await splitter.stopAfterTrack()).toBe('pending')
+      await repeat(gsmtc, 60, true)
+      expect(ended).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok'])
+      expect(saved(0).from).toBeCloseTo(10.25, 3)
+      expect(saved(0).to).toBeCloseTo(61.2, 3)
+      expect(recorders.all.some((r) => r.isRunning)).toBe(false)
+    })
+
     it('keeps both plays in one file when no other recorder has the start of the second', async () => {
       const { gsmtc, change, saved, finished } = setup()
       await change(10, 'A', false)
