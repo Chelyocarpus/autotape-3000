@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Auto no longer puts Spotify first** When several players run at once, Autotape starts with the one that is playing a song. To always record Spotify, pick it under Media Source.
+- **Auto no longer puts Spotify first** When several players run at once, Autotape starts with the one that is playing a song. To always record Spotify, pick it under Media Source, where its desktop app can be listed as **Chromium (Spotify or similar)**.
 
 ### Fixed
 

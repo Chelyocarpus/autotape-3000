@@ -179,7 +179,7 @@ All settings are in the **Settings** tab:
 | Format | `mp3` | `mp3`, `flac`, `opus`, `m4a` or `wav`. FLAC and WAV are lossless. Opus files carry title, artist and album but no cover picture. WAV files carry no tags |
 | Bitrate | `320 kbps` | MP3, Opus and AAC only. Opus offers 64–192 kbps, the others 128–320 kbps. Changing the format moves the bitrate to the closest choice the new format offers |
 | Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |
-| Session filter | `auto` | Lock to one app, or stay with the player whose song is playing. On `auto`, another player takes over about 5 seconds after that one stops |
+| Session filter | `auto` | Lock to one app, or stay with the player whose song is playing. On `auto`, another player takes over about 5 seconds after that one stops. Spotify's desktop app can be listed as `Chromium (Spotify or similar)` |
 | Min save duration | `0 s` | Discard clips shorter than this. Pieces under 1 s that a song change or a pause leaves behind are never saved |
 | Duplicate action | `increment` | `skip`, `overwrite`, or `increment`. A song on repeat counts as a duplicate from its second play on |
 | Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
