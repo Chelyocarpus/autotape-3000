@@ -233,6 +233,24 @@ export function placeSong(tmpPath: string, finalPath: string, nextFreePath: () =
   }
 }
 
+/**
+ * Put a recording that could not be cut to its song in its place. It can hold minutes of the song before, so
+ * it never replaces a song: with one at `finalPath` it goes to `nextFreePath()`. Returns where it is now.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A good old song lost for a worse new file (#70): anything at `finalPath` stays, whatever the settings say.
+ * - The recording lost: when there is no other name or the rename fails, the error is reported and the file is
+ *   still at `tmpPath`.
+ * - Overwriting a third song: the name is checked and used without a pause in between, so nothing else in
+ *   this app can take it.
+ */
+export function placeUncut(tmpPath: string, finalPath: string, nextFreePath: () => string | null): string {
+  const path = exists(finalPath) ? nextFreePath() : finalPath
+  if (!path) throw new Error('No free name for the recording')
+  renameSync(tmpPath, path)
+  return path
+}
+
 function exists(path: string): boolean {
   try {
     statSync(path)

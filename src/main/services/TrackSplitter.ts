@@ -6,7 +6,7 @@ import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { buildEncodeTags } from './MetadataTagger'
-import { encodeRecording, placeSong } from './AudioEncoder'
+import { encodeRecording, placeSong, placeUncut } from './AudioEncoder'
 import { removeTempWav } from './TempFileRemoval'
 import type { SongSwitch } from './CutClips'
 import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, LOADING_PAUSE_MS, MAX_JUMP_CORRECTION_MS, MIN_PIECE_SEC, NEXT_AFTER_PAUSE_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
@@ -2558,10 +2558,11 @@ export class TrackSplitter extends EventEmitter {
       this._reservedOutputPaths.add(outputPath)
       let savedPath = outputPath
       let oldFileKept = false
-      const place = (from: string, to: string): void => {
-        savedPath = placeSong(from, to, () => resolveOutputPath({ ...target, duplicateAction: 'increment' }))
+      const placeWith = (how: typeof placeSong) => (from: string, to: string): void => {
+        savedPath = how(from, to, () => resolveOutputPath({ ...target, duplicateAction: 'increment' }))
         oldFileKept = savedPath !== to
       }
+      const place = placeWith(placeSong)
       const savedFields = (): Pick<RecordingEntry, 'filePath' | 'oldFileKept'> => ({
         filePath: savedPath,
         ...(oldFileKept ? { oldFileKept } : {})
@@ -2656,8 +2657,8 @@ export class TrackSplitter extends EventEmitter {
             try {
               await AudioRecorder.trimWav(tmpWav, outputPath, trimSec, cutLengthSec, place)
             } catch {
-              // Fallback: save untrimmed if trim failed.
-              place(tmpWav, outputPath)
+              // Fallback: save untrimmed if trim failed, but never over an old song.
+              placeWith(placeUncut)(tmpWav, outputPath)
             }
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
           } else {

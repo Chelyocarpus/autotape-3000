@@ -64,7 +64,7 @@ vi.mock('../FileManager', () => ({
   ensureParentDir: vi.fn()
 }))
 vi.mock('../MetadataTagger', () => ({ buildEncodeTags: vi.fn(() => ({})) }))
-vi.mock('../AudioEncoder', () => ({ encodeRecording: vi.fn().mockResolvedValue(undefined), placeSong: vi.fn((_from: string, to: string) => to) }))
+vi.mock('../AudioEncoder', () => ({ encodeRecording: vi.fn().mockResolvedValue(undefined), placeSong: vi.fn((_from: string, to: string) => to), placeUncut: vi.fn((_from: string, to: string) => to) }))
 vi.mock('../TempFileRemoval', () => ({ removeTempWav: vi.fn().mockResolvedValue('removed') }))
 vi.mock('../LosslessSourceCache', () => ({ LosslessSourceCache: { register: vi.fn(), get: vi.fn(() => null) } }))
 

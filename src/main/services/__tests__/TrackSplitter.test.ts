@@ -94,6 +94,7 @@ vi.mock('../MetadataTagger', () => ({
 
 vi.mock('../AudioEncoder', () => ({
   placeSong: vi.fn((_from: string, to: string) => to),
+  placeUncut: vi.fn((_from: string, to: string) => to),
   encodeRecording: vi.fn().mockResolvedValue(undefined)
 }))
 
@@ -126,7 +127,7 @@ import { LosslessSourceCache } from '../LosslessSourceCache'
 import { resolveOutputPath } from '../FileManager'
 import { TrackSplitter } from '../TrackSplitter'
 import { buildEncodeTags } from '../MetadataTagger'
-import { encodeRecording, placeSong } from '../AudioEncoder'
+import { encodeRecording, placeSong, placeUncut } from '../AudioEncoder'
 import { removeTempWav } from '../TempFileRemoval'
 import type { RecorderPhase } from '../../../shared/types'
 
@@ -515,7 +516,7 @@ describe('TrackSplitter', () => {
     ['when recording is stopped', async (splitter: TrackSplitter) => { await splitter.stopListening() }]
   ])('reports a save that throws %s under the id it was announced with', async (_when, end) => {
     vi.mocked(AudioRecorder.trimWav).mockRejectedValueOnce(new Error('trim failed'))
-    vi.mocked(placeSong).mockImplementationOnce(() => { throw new Error('EBUSY') })
+    vi.mocked(placeUncut).mockImplementationOnce(() => { throw new Error('EBUSY') })
     const T0 = 6_300_000
     vi.setSystemTime(T0)
     const song = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
