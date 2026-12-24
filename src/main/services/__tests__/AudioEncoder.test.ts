@@ -444,7 +444,7 @@ describe('retrimFile', () => {
       nextProbe(PROBE_192)
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       // The probe and the one encode: no tag reading before it and no tag writing after it.
@@ -462,11 +462,22 @@ describe('retrimFile', () => {
     it('trims only the audio input, not the old file used for its tags', async () => {
       nextProbe(PROBE_192)
       nextRun()
-      await retrimFile('C:\\rec\\song.mp3', 2, 7, 'C:\\Temp\\autotape_source.wav')
+      await retrimFile('C:\\rec\\song.mp3', 2, 7, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
       const args = argsOf(1)
       expect(valueAfter(args, '-ss')).toBe('2.000')
       expect(valueAfter(args, '-t')).toBe('5.000')
       expect(args.filter((a) => a === '-ss')).toHaveLength(1)
+    })
+
+    it.each([
+      ['counts from where the song starts in the recording', 2, 7, '25.300', '5.000'],
+      ['stops where the song ends, not in the next one', 170, 185, '193.300', '10.000']
+    ])('%s (#73)', async (_name, from, to, ss, t) => {
+      nextProbe(PROBE_192)
+      nextRun()
+      await retrimFile('C:\\rec\\song.mp3', from, to, { path: 'C:\\Temp\\autotape_source.wav', startSec: 23.3, endSec: 203.3 })
+      expect(valueAfter(argsOf(1), '-ss')).toBe(ss)
+      expect(valueAfter(argsOf(1), '-t')).toBe(t)
     })
 
     it('falls back to the lossy re-encode when the source run fails (e.g. evicted mid-race)', async () => {
@@ -474,7 +485,7 @@ describe('retrimFile', () => {
       nextRun(new Error('ENOENT: no such file or directory'))
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_gone.wav')
+      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_gone.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(execFileMock).toHaveBeenCalledTimes(3)
@@ -491,7 +502,7 @@ describe('retrimFile', () => {
     it('trims a FLAC by decoding and encoding it again: lossless, so no source and no bitrate probe', async () => {
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.flac', 1, 3, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.flac', 1, 3, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(execFileMock).toHaveBeenCalledTimes(1)
@@ -509,7 +520,7 @@ describe('retrimFile', () => {
       nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 128 kb/s\n  Stream #0:0: Audio: opus, 48000 Hz, stereo, fltp')
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.opus', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.opus', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       const args = argsOf(1)
@@ -528,7 +539,7 @@ describe('retrimFile', () => {
       nextProbe(PROBE_192)
       nextRun()
 
-      await retrimFile('C:\\rec\\song.opus', 1, 5, withSource ? 'C:\\Temp\\autotape_source.wav' : undefined)
+      await retrimFile('C:\\rec\\song.opus', 1, 5, withSource ? { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 } : undefined)
 
       const args = argsOf(1)
       expect(valueAfter(args, '-map_metadata')).toBe(input)
@@ -539,7 +550,7 @@ describe('retrimFile', () => {
       nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 256 kb/s\n  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 256 kb/s')
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       const args = argsOf(1)
@@ -555,7 +566,7 @@ describe('retrimFile', () => {
       nextRun(new Error('source gone'))
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\gone.wav')
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, { path: 'C:\\Temp\\gone.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(valueAfter(argsOf(2), '-i')).toBe('C:\\rec\\song.m4a')
@@ -570,7 +581,7 @@ describe('retrimFile', () => {
     nextProbe(PROBE_192)
     nextRun(error)
 
-    await expect(retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_source.wav')).rejects.toBeDefined()
+    await expect(retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })).rejects.toBeDefined()
 
     expect(execFileMock).toHaveBeenCalledTimes(2)
     expect(renameSync).not.toHaveBeenCalled()

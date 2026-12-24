@@ -2612,7 +2612,7 @@ export class TrackSplitter extends EventEmitter {
             }, place)
             if (formatSpec.lossy) {
               // Kept for a quick retrim from the original instead of the lossy file; the cache deletes it.
-              LosslessSourceCache.register(savedPath, tmpWav)
+              LosslessSourceCache.register(savedPath, tmpWav, trimSec, cutLengthSec)
             } else {
               // A lossless file is its own source, so nothing will read this WAV again.
               try { unlinkSync(tmpWav) } catch { /* ignore */ }

@@ -13,7 +13,7 @@ import { UpdateService } from './services/UpdateService'
 import { TrackSplitter } from './services/TrackSplitter'
 import { CutClips } from './services/CutClips'
 import { AudioRecorder } from './services/AudioRecorder'
-import { retrimFile } from './services/AudioEncoder'
+import { trimSong } from './services/SongTrim'
 import { AUDIO_FORMATS } from '../shared/audioFormats'
 import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
 import { startArtworkTempCleanup } from './services/ArtworkTempCleanup'
@@ -774,7 +774,7 @@ function registerIpcHandlers(): void {
   // - Nonsense ranges (NaN, negative, end before start, enormous): rejected before ffmpeg runs.
   // - Two trims of the same file at once: the second is refused (trimsInFlight) rather than racing
   //   the first's in-place replacement.
-  // - Reporting success that didn't happen: the result is only returned after retrimFile resolves;
+  // - Reporting success that didn't happen: the result is only returned after trimSong resolves;
   //   a failure propagates as a rejection, and the in-flight claim is always released.
   handleTrusted('trim:apply', async (_event, filePath: string, startSec: number, endSec: number) => {
     if (!isKnownRecording(filePath) || !READABLE_AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase())) {
@@ -785,14 +785,7 @@ function registerIpcHandlers(): void {
     if (trimsInFlight.has(claimKey)) throw new Error('A trim of this file is already in progress')
     trimsInFlight.add(claimKey)
     try {
-      const losslessSource = LosslessSourceCache.get(filePath)
-      const { usedLosslessSource } = await retrimFile(filePath, startSec, endSec, losslessSource)
-      if (losslessSource && !usedLosslessSource) {
-        // A source was retained but retrimFile couldn't use it (e.g. evicted mid-race,
-        // or otherwise unreadable) — drop the now-known-bad entry so a later trim on
-        // this file doesn't keep retrying (and re-logging) the same failure.
-        LosslessSourceCache.evict(filePath)
-      }
+      await trimSong(filePath, startSec, endSec)
       return { durationSec: Math.round(endSec - startSec) }
     } finally {
       trimsInFlight.delete(claimKey)

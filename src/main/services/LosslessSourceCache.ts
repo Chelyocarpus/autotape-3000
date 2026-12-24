@@ -11,6 +11,15 @@ import { log, logWarn } from './log'
  */
 export const MAX_RETAINED_SOURCES = 12
 
+/** A retained recording and the part of it that is in the saved file now. */
+export interface LosslessSource {
+  readonly path: string
+  /** Second of the recording at which the file starts. Often minutes: the recorder was already waiting during the song before. */
+  readonly startSec: number
+  /** Second of the recording at which the file ends. Undefined: the file goes on to the recording's end. */
+  readonly endSec?: number
+}
+
 /**
  * Maps a finalized MP3's output path to the still-lossless temp WAV it was
  * encoded from, so a retrim shortly afterward can re-encode from the WAV
@@ -35,24 +44,34 @@ export const MAX_RETAINED_SOURCES = 12
  *   the map if it was deleted externally (outside register()/evict()'s own
  *   bookkeeping) — otherwise a caller could be told a lossless source is
  *   available when reading it would actually fail.
+ * - A trim reading the wrong part of the recording (#73): every entry says which part is in the file,
+ *   and trimmed() narrows it after each trim.
+ * - The same path saved again while a trim ran (#72): the file then holds the older recording, but the
+ *   entry the newer one. trimmed() notices (compared by identity) and drops the entry, so the next trim
+ *   reads the file itself, which is always the right audio.
  */
 export class LosslessSourceCache {
-  private static _map = new Map<string, string>()
+  private static _map = new Map<string, LosslessSource>()
 
-  static register(outputFilePath: string, tmpWavPath: string): void {
-    const existing = LosslessSourceCache._map.get(outputFilePath)
+  /** `startSec` and `durationSec` are what the file was encoded with: the part of the WAV that is in it. */
+  static register(outputFilePath: string, tmpWavPath: string, startSec: number, durationSec?: number): void {
+    const existing = LosslessSourceCache._map.get(outputFilePath)?.path
     if (existing !== undefined && existing !== tmpWavPath) {
       try { unlinkSync(existing) } catch { /* best-effort — may already be gone */ }
     }
     // Delete-then-set moves this key to the end (most recent) of Map iteration
     // order, which the eviction loop below relies on for "oldest first".
     LosslessSourceCache._map.delete(outputFilePath)
-    LosslessSourceCache._map.set(outputFilePath, tmpWavPath)
+    LosslessSourceCache._map.set(outputFilePath, {
+      path: tmpWavPath,
+      startSec,
+      endSec: durationSec === undefined ? undefined : startSec + durationSec
+    })
 
     while (LosslessSourceCache._map.size > MAX_RETAINED_SOURCES) {
       const oldestKey = LosslessSourceCache._map.keys().next().value
       if (oldestKey === undefined) break
-      const oldestPath = LosslessSourceCache._map.get(oldestKey)
+      const oldestPath = LosslessSourceCache._map.get(oldestKey)?.path
       LosslessSourceCache._map.delete(oldestKey)
       if (oldestPath) {
         try { unlinkSync(oldestPath) } catch { /* best-effort — may already be gone */ }
@@ -62,18 +81,30 @@ export class LosslessSourceCache {
   }
 
   /**
-   * Returns the retained temp WAV path, or null if none is retained — or if
+   * Returns the retained temp WAV and the part of it that is in the file, or null if none is retained — or if
    * one was retained but its file no longer exists on disk (in which case
    * the stale mapping is dropped so future calls don't keep reporting it).
    */
-  static get(outputFilePath: string): string | null {
-    const tmpWavPath = LosslessSourceCache._map.get(outputFilePath)
-    if (tmpWavPath === undefined) return null
-    if (!existsSync(tmpWavPath)) {
+  static get(outputFilePath: string): LosslessSource | null {
+    const source = LosslessSourceCache._map.get(outputFilePath)
+    if (source === undefined) return null
+    if (!existsSync(source.path)) {
       LosslessSourceCache._map.delete(outputFilePath)
       return null
     }
-    return tmpWavPath
+    return source
+  }
+
+  /**
+   * The file was trimmed to `startSec`-`endSec` (its own seconds): the next trim counts from there.
+   * `source` is the entry the trim used. If the path has another one by now, neither fits the file for sure.
+   */
+  static trimmed(outputFilePath: string, source: LosslessSource, startSec: number, endSec: number): void {
+    if (LosslessSourceCache._map.get(outputFilePath) !== source) {
+      LosslessSourceCache.evict(outputFilePath)
+      return
+    }
+    LosslessSourceCache._map.set(outputFilePath, { path: source.path, ...partOf(source, startSec, endSec) })
   }
 
   /**
@@ -84,6 +115,14 @@ export class LosslessSourceCache {
    */
   static evict(outputFilePath: string): void {
     LosslessSourceCache._map.delete(outputFilePath)
+  }
+}
+
+/** Seconds of the file, as seconds of the recording. Never past the file's end: the next song can follow there. */
+export function partOf(source: LosslessSource, startSec: number, endSec: number): { startSec: number; endSec: number } {
+  return {
+    startSec: source.startSec + startSec,
+    endSec: Math.min(source.startSec + endSec, source.endSec ?? Infinity)
   }
 }
 

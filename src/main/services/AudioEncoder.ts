@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import { chmodSync, renameSync, statSync, unlinkSync } from 'fs'
 import { getFfmpegPath } from './FfmpegResolver'
 import { logWarn } from './log'
+import { partOf, type LosslessSource } from './LosslessSourceCache'
 import { runFfmpegAsync } from './ffmpegRun'
 import { audioFormatOfPath, getAudioFormat, usesBitrate, type MediaFormat } from '../../shared/audioFormats'
 
@@ -355,16 +356,17 @@ function retrimFromSource(
   binary: string,
   filePath: string,
   format: MediaFormat,
-  sourceWavPath: string,
+  source: LosslessSource,
   startSec: number,
   endSec: number,
   bitrateKbps: number,
   tmpPath: string
 ): Promise<void> {
-  const duration = Math.max(0.1, endSec - startSec)
+  const part = partOf(source, startSec, endSec)
+  const duration = Math.max(0.1, part.endSec - part.startSec)
   const args = [
-    '-y', '-ss', seconds(startSec), '-t', seconds(duration),
-    '-i', sourceWavPath,
+    '-y', '-ss', seconds(part.startSec), '-t', seconds(duration),
+    '-i', source.path,
     '-i', filePath,
     '-map', '0:a',
     ...(getAudioFormat(format).embedsCover ? ['-map', '1:v?', ...coverStreamArgs(format)] : []),
@@ -409,8 +411,9 @@ function retrimReencode(
  * Re-trim an already-saved file to the given [startSec, endSec] range. The result replaces the
  * original file in place, tags and cover included.
  *
- * `losslessSourcePath`, when given (lossy files only; FLAC needs none), points at the still-uncompressed temp WAV
- * captured before the original encode, letting this do a single-generation re-encode instead of
+ * `losslessSource`, when given (lossy files only; FLAC needs none), is the still-uncompressed temp WAV
+ * captured before the original encode, and the part of it that is in the file. `startSec` and `endSec` are
+ * always seconds of the file. It lets this do a single-generation re-encode instead of
  * decoding and re-encoding the already-lossy file a second time.
  *
  * The returned `usedLosslessSource` tells the caller whether a provided source was actually used:
@@ -420,6 +423,8 @@ function retrimReencode(
  * Robustness / pitfalls guarded against:
  * - The original lost or damaged by a failed trim: ffmpeg writes a temp file next to it and the
  *   original is replaced only by a complete result (see runToTempThenReplace).
+ * - Another part of the recording than the one picked on the file's waveform, even the song before (#73):
+ *   the range is moved to where the file starts in the source, and ends where the file ends (partOf).
  * - The source WAV vanishing between the caller's cache lookup and ffmpeg starting: the attempt
  *   fails, nothing was replaced, and the lossy path still gives the user their trim.
  * - Losing the tags or cover: they are copied from the original in the same run, not rewritten
@@ -432,7 +437,7 @@ export async function retrimFile(
   filePath: string,
   startSec: number,
   endSec: number,
-  losslessSourcePath?: string | null
+  losslessSource?: LosslessSource | null
 ): Promise<{ usedLosslessSource: boolean }> {
   const spec = audioFormatOfPath(filePath)
   if (!spec) throw new Error('Unsupported file')
@@ -456,9 +461,9 @@ export async function retrimFile(
   // once up front so both the lossless attempt and its lossy fallback agree.
   const bitrate = (await probeBitrateKbps(binary, filePath)) ?? 192
 
-  if (losslessSourcePath) {
+  if (losslessSource) {
     try {
-      await retrimFromSource(binary, filePath, spec.id, losslessSourcePath, startSec, endSec, bitrate, tmpPath)
+      await retrimFromSource(binary, filePath, spec.id, losslessSource, startSec, endSec, bitrate, tmpPath)
       return { usedLosslessSource: true }
     } catch (err) {
       // A timeout or a missing ffmpeg would fail the same way again, and a timeout would make the user

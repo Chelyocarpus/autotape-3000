@@ -266,7 +266,7 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
 
     it('from the lossless source keeps the tags and the cover, in one run', async () => {
       const out = await savedWithCover()
-      const result = await retrimFile(out, 1, 3, wav)
+      const result = await retrimFile(out, 1, 3, { path: wav, startSec: 0 })
       expect(result).toEqual({ usedLosslessSource: true })
       expectTagsAndCover(out)
       expect(durationOf(out)).toBeCloseTo(2, 0)
@@ -283,7 +283,7 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
 
     it('falls back to the file itself, keeping tags, when the source is gone', async () => {
       const out = await savedWithCover()
-      const result = await retrimFile(out, 1, 3, join(dir, 'evicted.wav'))
+      const result = await retrimFile(out, 1, 3, { path: join(dir, 'evicted.wav'), startSec: 0 })
       expect(result).toEqual({ usedLosslessSource: false })
       expectTagsAndCover(out)
     })
@@ -291,7 +291,7 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
     it('works on a song that has no cover', async () => {
       const out = outPath()
       await encodeRecording({ format: 'mp3', input: wav, output: out, bitrateKbps: 192, tags: { title: 'No Art' } })
-      await retrimFile(out, 0, 2, wav)
+      await retrimFile(out, 0, 2, { path: wav, startSec: 0 })
       const tags = NodeID3.read(out)
       expect(tags.title).toBe('No Art')
       expect(tags.image).toBeUndefined()
@@ -373,7 +373,7 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
     describe('retrimming', () => {
       it('keeps the tags and the cover', async () => {
         const file = await saved()
-        await retrimFile(file, 1, 3, wav)
+        await retrimFile(file, 1, 3, { path: wav, startSec: 0 })
         const meta = await full(file)
         expect(meta.common.title).toBe(TITLE)
         expect(meta.common.artist).toBe('Ärtist')
@@ -397,12 +397,12 @@ describe.skipIf(!haveFfmpeg)('AudioEncoder with the real ffmpeg', () => {
       if (lossy) {
         it('uses the lossless source when it has one', async () => {
           const file = await saved()
-          expect(await retrimFile(file, 0.5, 2.5, wav)).toEqual({ usedLosslessSource: true })
+          expect(await retrimFile(file, 0.5, 2.5, { path: wav, startSec: 0 })).toEqual({ usedLosslessSource: true })
         })
 
         it('falls back to the file itself when the source is gone, keeping the tags', async () => {
           const file = await saved()
-          expect(await retrimFile(file, 0.5, 2.5, join(dir, 'evicted.wav'))).toEqual({ usedLosslessSource: false })
+          expect(await retrimFile(file, 0.5, 2.5, { path: join(dir, 'evicted.wav'), startSec: 0 })).toEqual({ usedLosslessSource: false })
           expect((await full(file)).common.title).toBe(TITLE)
         })
       }

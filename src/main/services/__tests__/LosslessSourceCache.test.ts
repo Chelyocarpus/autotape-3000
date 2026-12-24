@@ -35,7 +35,7 @@ describe('LosslessSourceCache', () => {
       const wav = join(testTmpDir, `autotape_${i}.wav`)
       writeFileSync(wav, 'x')
       wavPaths.push(wav)
-      LosslessSourceCache.register(`C:\\out\\song${i}.mp3`, wav)
+      LosslessSourceCache.register(`C:\\out\\song${i}.mp3`, wav, 0)
     }
 
     // The 3 oldest registrations (0, 1, 2) were pushed out and their files deleted.
@@ -47,9 +47,9 @@ describe('LosslessSourceCache', () => {
     expect(existsSync(wavPaths[2])).toBe(false)
 
     // The most recent MAX_RETAINED_SOURCES registrations remain retained and untouched.
-    expect(LosslessSourceCache.get('C:\\out\\song3.mp3')).toBe(wavPaths[3])
+    expect(LosslessSourceCache.get('C:\\out\\song3.mp3')?.path).toBe(wavPaths[3])
     const lastIdx = MAX_RETAINED_SOURCES + 2
-    expect(LosslessSourceCache.get(`C:\\out\\song${lastIdx}.mp3`)).toBe(wavPaths[lastIdx])
+    expect(LosslessSourceCache.get(`C:\\out\\song${lastIdx}.mp3`)?.path).toBe(wavPaths[lastIdx])
     expect(existsSync(wavPaths[lastIdx])).toBe(true)
   })
 
@@ -60,11 +60,11 @@ describe('LosslessSourceCache', () => {
     writeFileSync(first, 'x')
     writeFileSync(second, 'x')
 
-    LosslessSourceCache.register('C:\\out\\song.mp3', first)
-    LosslessSourceCache.register('C:\\out\\song.mp3', second)
+    LosslessSourceCache.register('C:\\out\\song.mp3', first, 0)
+    LosslessSourceCache.register('C:\\out\\song.mp3', second, 0)
 
     expect(existsSync(first)).toBe(false)
-    expect(LosslessSourceCache.get('C:\\out\\song.mp3')).toBe(second)
+    expect(LosslessSourceCache.get('C:\\out\\song.mp3')?.path).toBe(second)
   })
 
   it('does not delete the file when the same output path is re-registered with the SAME source', async () => {
@@ -72,11 +72,11 @@ describe('LosslessSourceCache', () => {
     const wav = join(testTmpDir, 'autotape_same.wav')
     writeFileSync(wav, 'x')
 
-    LosslessSourceCache.register('C:\\out\\song.mp3', wav)
-    LosslessSourceCache.register('C:\\out\\song.mp3', wav)
+    LosslessSourceCache.register('C:\\out\\song.mp3', wav, 0)
+    LosslessSourceCache.register('C:\\out\\song.mp3', wav, 0)
 
     expect(existsSync(wav)).toBe(true)
-    expect(LosslessSourceCache.get('C:\\out\\song.mp3')).toBe(wav)
+    expect(LosslessSourceCache.get('C:\\out\\song.mp3')?.path).toBe(wav)
   })
 
   it('returns null for an output path that was never registered', async () => {
@@ -88,7 +88,7 @@ describe('LosslessSourceCache', () => {
     const { LosslessSourceCache } = await import('../LosslessSourceCache')
     const wav = join(testTmpDir, 'autotape_external.wav')
     writeFileSync(wav, 'x')
-    LosslessSourceCache.register('C:\\out\\song.mp3', wav)
+    LosslessSourceCache.register('C:\\out\\song.mp3', wav, 0)
 
     // Simulate external deletion (e.g. antivirus, manual cleanup) that bypasses
     // this module's own register()/evict() bookkeeping entirely.
@@ -100,20 +100,55 @@ describe('LosslessSourceCache', () => {
     // gone) old path a second time or otherwise misbehave.
     const fresh = join(testTmpDir, 'autotape_fresh.wav')
     writeFileSync(fresh, 'x')
-    LosslessSourceCache.register('C:\\out\\song.mp3', fresh)
-    expect(LosslessSourceCache.get('C:\\out\\song.mp3')).toBe(fresh)
+    LosslessSourceCache.register('C:\\out\\song.mp3', fresh, 0)
+    expect(LosslessSourceCache.get('C:\\out\\song.mp3')?.path).toBe(fresh)
   })
 
   it('evict() removes the cache entry without deleting its file', async () => {
     const { LosslessSourceCache } = await import('../LosslessSourceCache')
     const wav = join(testTmpDir, 'autotape_evict.wav')
     writeFileSync(wav, 'x')
-    LosslessSourceCache.register('C:\\out\\song.mp3', wav)
+    LosslessSourceCache.register('C:\\out\\song.mp3', wav, 0)
 
     LosslessSourceCache.evict('C:\\out\\song.mp3')
 
     expect(LosslessSourceCache.get('C:\\out\\song.mp3')).toBeNull()
     expect(existsSync(wav)).toBe(true)
+  })
+
+  describe('the part of the recording that is in the file (#73)', () => {
+    const out = 'C:\\out\\song.mp3'
+    const wav = (name: string): string => {
+      const path = join(testTmpDir, `autotape_${name}.wav`)
+      writeFileSync(path, 'x')
+      return path
+    }
+
+    it('moves with every trim, and never reaches past the end of the file', async () => {
+      const { LosslessSourceCache } = await import('../LosslessSourceCache')
+      const path = wav('a')
+      LosslessSourceCache.register(out, path, 23, 180)
+      expect(LosslessSourceCache.get(out)).toEqual({ path, startSec: 23, endSec: 203 })
+
+      LosslessSourceCache.trimmed(out, LosslessSourceCache.get(out)!, 10, 60)
+      expect(LosslessSourceCache.get(out)).toEqual({ path, startSec: 33, endSec: 83 })
+
+      LosslessSourceCache.trimmed(out, LosslessSourceCache.get(out)!, 5, 50.4)
+      expect(LosslessSourceCache.get(out)).toEqual({ path, startSec: 38, endSec: 83 })
+    })
+
+    it('drops the entry of a newer recording when an older trim ends, because the file is the older one', async () => {
+      const { LosslessSourceCache } = await import('../LosslessSourceCache')
+      LosslessSourceCache.register(out, wav('old'), 23)
+      const old = LosslessSourceCache.get(out)!
+      const path = wav('new')
+      LosslessSourceCache.register(out, path, 7)
+
+      expect(LosslessSourceCache.get(out)).toEqual({ path, startSec: 7, endSec: undefined })
+
+      LosslessSourceCache.trimmed(out, old, 10, 60)
+      expect(LosslessSourceCache.get(out)).toBeNull()
+    })
   })
 
   // sweepOrphanedLosslessSources() scans os.tmpdir(), which the mock above points at `testTmpDir`,

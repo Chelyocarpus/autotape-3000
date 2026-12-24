@@ -747,7 +747,7 @@ describe('TrackSplitter', () => {
     expect(finished[0]).toMatchObject({ title: 'Song A', status: 'ok' })
     expect(unlinkSync).not.toHaveBeenCalled()
     expect(LosslessSourceCache.register).toHaveBeenCalledTimes(1)
-    const [registeredMp3Path, registeredTmpWav] = vi.mocked(LosslessSourceCache.register).mock.calls[0]
+    const [registeredMp3Path, registeredTmpWav, ...registeredPart] = vi.mocked(LosslessSourceCache.register).mock.calls[0]
     expect(registeredMp3Path).toBe(finished[0].filePath)
     expect(registeredTmpWav).toContain('C:\\tmp\\rec-')
 
@@ -759,6 +759,8 @@ describe('TrackSplitter', () => {
       output: finished[0].filePath,
       bitrateKbps: 320
     })
+    // A later trim counts from the same part of the recording (#73).
+    expect(registeredPart).toEqual([encodeMock.mock.calls[0][0].startSec, encodeMock.mock.calls[0][0].durationSec])
     expect(vi.mocked(buildEncodeTags)).toHaveBeenCalledWith(expect.objectContaining({ title: 'Song A' }))
   })
 

@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"Don't save them" no longer deletes a song you stopped yourself** It could happen when you started recording partway through a song and your player doesn't share its length. The song now goes to `_partial`.
 - **"Replace the old file" keeps the old song until the new one is saved** If saving failed, both were gone.
 - **A new recording is no longer lost when the old song is open in another program** Autotape saves it as a numbered copy and marks it in the list.
+- **Trimming keeps the part you picked** When you trimmed an MP3, AAC or Opus song soon after recording it, the file could end up with the wrong part, even with sound from the song before.
 - **"Stop after this song" no longer loses the song** It could happen when you pressed it in the first seconds of a song and your player told Autotape the song's position late.
 - **You can clear "Skip recordings under" to type a new number** It used to jump to 0 as soon as it was empty.
 - **A setting changed while Autotape looks for ffmpeg is kept** It used to jump back when the search finished.
