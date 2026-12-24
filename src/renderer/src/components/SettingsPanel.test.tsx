@@ -16,6 +16,12 @@ function renderPanel() {
   )
 }
 
+/** Opens a list the way the keyboard does; jsdom has no pointer capture, which a click needs. */
+function openList(trigger: HTMLElement) {
+  Element.prototype.scrollIntoView = () => {}
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+}
+
 describe('SettingsPanel', () => {
   beforeEach(() => resetSettingsCache())
 
@@ -24,17 +30,17 @@ describe('SettingsPanel', () => {
     // The old text-bearing loading state is gone entirely.
     expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument()
 
-    expect(await screen.findByText('Output Folder')).toBeInTheDocument()
+    expect(await screen.findByText('Save to')).toBeInTheDocument()
     expect(screen.getByText('Format')).toBeInTheDocument()
-    expect(screen.getByText('Audio Device')).toBeInTheDocument()
-    expect(screen.getByText('ffmpeg Binary')).toBeInTheDocument()
+    expect(screen.getByText('Audio device')).toBeInTheDocument()
+    expect(screen.getByText('ffmpeg')).toBeInTheDocument()
   })
 
   it('renders the form on the very first render when settings were prefetched (revisiting the tab)', async () => {
     await prefetchSettings()
     renderPanel()
     // No await: with a warm cache the form is there synchronously, so there is nothing to flash.
-    expect(screen.getByText('Output Folder')).toBeInTheDocument()
+    expect(screen.getByText('Save to')).toBeInTheDocument()
     expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument()
   })
 
@@ -50,13 +56,13 @@ describe('SettingsPanel', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t load your settings/i)
     fireEvent.click(screen.getByRole('button', { name: /try again/i }))
-    expect(await screen.findByText('Output Folder')).toBeInTheDocument()
+    expect(await screen.findByText('Save to')).toBeInTheDocument()
   })
 
   it('shows the bitrate selector only for mp3 (the default format)', async () => {
     renderPanel()
-    await screen.findByText('Output Folder')
-    expect(screen.getByText('Bitrate')).toBeInTheDocument()
+    await screen.findByText('Save to')
+    expect(screen.getByRole('combobox', { name: 'Bitrate' })).toBeInTheDocument()
   })
 
   describe.each([
@@ -72,9 +78,9 @@ describe('SettingsPanel', () => {
         duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
       })
       renderPanel()
-      await screen.findByText('Output Folder')
-      if (hasBitrate) expect(screen.getByText('Bitrate')).toBeInTheDocument()
-      else expect(screen.queryByText('Bitrate')).not.toBeInTheDocument()
+      await screen.findByText('Save to')
+      if (hasBitrate) expect(screen.getByRole('combobox', { name: 'Bitrate' })).toBeInTheDocument()
+      else expect(screen.queryByRole('combobox', { name: 'Bitrate' })).not.toBeInTheDocument()
     })
 
     it('shows the extension in the folder example', async () => {
@@ -83,17 +89,17 @@ describe('SettingsPanel', () => {
         duplicateAction: 'increment', sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
       })
       renderPanel()
-      await screen.findByText('Output Folder')
+      await screen.findByText('Save to')
       expect(screen.getByText(new RegExp(`One More Time\\.${format}`))).toBeInTheDocument()
     })
   })
 
   it('renders each section label as a real heading, not a plain div, so screen readers can navigate by heading', async () => {
     renderPanel()
-    await screen.findByText('Output Folder')
+    await screen.findByText('Save to')
 
     const headingNames = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)
-    expect(headingNames).toEqual(['Output', 'Source', 'Behavior', 'Advanced', 'Updates'])
+    expect(headingNames).toEqual(['Sound', 'Songs', 'Files', 'Look', 'App'])
   })
 
   describe('values the app will not accept', () => {
@@ -107,7 +113,7 @@ describe('SettingsPanel', () => {
         Promise.resolve(settingsWith({ ffmpegPath: 'C:\\Tools\\ffmpeg.exe' }))
       )
       renderPanel()
-      await screen.findByText('Output Folder')
+      await screen.findByText('Save to')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 
@@ -124,7 +130,7 @@ describe('SettingsPanel', () => {
     })
   })
 
-  describe('Media Source', () => {
+  describe('Player to follow', () => {
     const withSource = (sessionFilter: string): void => {
       window.electronAPI.getSettings = vi.fn().mockResolvedValue({
         outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
@@ -138,7 +144,7 @@ describe('SettingsPanel', () => {
         { sourceAppId: 'Spotify.exe', title: 'One More Time', artist: 'Daft Punk', isPlaying: true, hasArtwork: true }
       ])
       renderPanel()
-      expect(await screen.findByText('Spotify: Daft Punk — One More Time (Playing, Art)')).toBeInTheDocument()
+      expect(await screen.findByText('Spotify: Daft Punk — One More Time')).toBeInTheDocument()
     })
 
     it('still shows the chosen app while it is closed', async () => {
@@ -149,7 +155,7 @@ describe('SettingsPanel', () => {
     })
   })
 
-  describe('Save Into Folders', () => {
+  describe('Sort into folders', () => {
     const settingsWith = (folderTemplate: string): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
       sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate, ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
@@ -158,7 +164,7 @@ describe('SettingsPanel', () => {
     it('defaults to one folder, with a preview showing the plain file path', async () => {
       window.electronAPI.getSettings = vi.fn(() => Promise.resolve(settingsWith('')))
       renderPanel()
-      expect(await screen.findByText('Save Into Folders')).toBeInTheDocument()
+      expect(await screen.findByText('Sort into folders')).toBeInTheDocument()
       expect(screen.getByText('One folder (no subfolders)')).toBeInTheDocument()
       expect(screen.getByText('D:\\Music\\Daft Punk - One More Time.mp3')).toBeInTheDocument()
       expect(screen.queryByLabelText('Folder pattern')).not.toBeInTheDocument()
@@ -263,30 +269,38 @@ describe('SettingsPanel: incomplete songs', () => {
   it('shows the stored choice', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('folder')))
     renderPanel()
-    expect(await screen.findByText('Incomplete Songs')).toBeInTheDocument()
-    expect(screen.getByText('Move them to a _partial folder')).toBeInTheDocument()
+    expect(await screen.findByText('Incomplete songs')).toBeInTheDocument()
+    expect(screen.getByText('Move to a _partial folder')).toBeInTheDocument()
   })
 
   it('shows "keep" for settings saved before this option existed', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
     renderPanel()
-    await screen.findByText('Incomplete Songs')
-    expect(screen.getByText('Keep them with the rest')).toBeInTheDocument()
+    await screen.findByText('Incomplete songs')
+    expect(screen.getByText('Keep with the rest')).toBeInTheDocument()
   })
 
   it('shows the "don\'t save" choice', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('skip')))
     renderPanel()
-    await screen.findByText('Incomplete Songs')
-    expect(screen.getByText("Don't save them")).toBeInTheDocument()
+    await screen.findByText('Incomplete songs')
+    expect(screen.getByText('Don’t save them')).toBeInTheDocument()
   })
 
-  it('says a song with no known length is judged by its start, and what "don\'t save" also drops', async () => {
+  it('says a song with no known length is judged by its start', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('keep')))
     renderPanel()
-    await screen.findByText('Incomplete Songs')
-    expect(screen.getByText(/no known length is judged by its start alone/i)).toBeInTheDocument()
-    expect(screen.getByText(/stop or pause yourself goes to the _partial folder/i)).toBeInTheDocument()
+    await screen.findByText('Incomplete songs')
+    expect(screen.getByText(/no known length is judged by its\s+start alone/i)).toBeInTheDocument()
+  })
+
+  it('says what "don\'t save" drops, and what it keeps, before it is picked', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('keep')))
+    renderPanel()
+    openList(await screen.findByRole('combobox', { name: 'Incomplete songs' }))
+    const option = screen.getByRole('option', { name: 'Don’t save them' })
+    expect(option).toHaveAccessibleDescription(/drops songs you skip past or start recording partway/i)
+    expect(option).toHaveAccessibleDescription(/stop or pause the recording yourself, the song goes to _partial instead, but only when your player reports the song’s length/i)
   })
 })
 
@@ -303,22 +317,249 @@ describe('SettingsPanel: when recording starts mid-song', () => {
   it('shows the stored choice', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('restart')))
     renderPanel()
-    expect(await screen.findByText('When Recording Starts Mid-Song')).toBeInTheDocument()
+    expect(await screen.findByText('Starting mid-song')).toBeInTheDocument()
     expect(screen.getByText('Restart the song')).toBeInTheDocument()
   })
 
   it('shows "Ask me" for settings saved before this option existed', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
     renderPanel()
-    await screen.findByText('When Recording Starts Mid-Song')
+    await screen.findByText('Starting mid-song')
     expect(screen.getByText('Ask me')).toBeInTheDocument()
   })
 
-  it('warns that restarting is audible, and that "from here" files are marked', async () => {
+  it('warns that restarting is audible, and that "from here" files are marked, before either is picked', async () => {
     window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored('ask')))
     renderPanel()
-    await screen.findByText('When Recording Starts Mid-Song')
-    expect(screen.getByText(/you will hear it/i)).toBeInTheDocument()
-    expect(screen.getByText(/marked\s+as started late/i)).toBeInTheDocument()
+    openList(await screen.findByRole('combobox', { name: 'Starting mid-song' }))
+    expect(screen.getByRole('option', { name: 'Restart the song' })).toHaveAccessibleDescription(/you will hear it/i)
+    expect(screen.getByRole('option', { name: 'Record from here' })).toHaveAccessibleDescription(/marked as started late/i)
+  })
+})
+
+describe('SettingsPanel: every field can be told apart without seeing it', () => {
+  const stored = (patch: Partial<UserSettings> = {}): UserSettings => ({
+    outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '{artist} ({year})', ffmpegPath: '', midSongStart: 'ask',
+    partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true, ...patch
+  })
+  beforeEach(() => {
+    resetSettingsCache()
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
+    window.electronAPI.getUpdateState = vi.fn(() => Promise.resolve({ kind: 'idle' as const, lastCheckedAt: null }))
+  })
+
+  it('gives every list, field, button and switch a name of its own', async () => {
+    renderPanel()
+    await screen.findByRole('switch')
+    const controls = ['combobox', 'textbox', 'spinbutton', 'button', 'switch'].flatMap((role) => screen.getAllByRole(role))
+    // jest-dom reports a control without a name by failing toHaveAccessibleName().
+    for (const control of controls) expect(control).toHaveAccessibleName()
+    for (const name of [
+      'Audio device', 'Player to follow', 'Starting mid-song', 'Incomplete songs', 'Sort into folders', 'Format',
+      'Bitrate', 'If the file already exists', 'Record button', 'Covers in the list'
+    ]) {
+      expect(screen.getByRole('combobox', { name })).toBeInTheDocument()
+    }
+    for (const name of ['Save to', 'Folder pattern', 'ffmpeg']) {
+      expect(screen.getByRole('textbox', { name })).toBeInTheDocument()
+    }
+    expect(screen.getByRole('spinbutton', { name: /^skip recordings under/i })).toBeInTheDocument()
+  })
+
+  it('keeps a button\'s own name and describes it with the row it is in', async () => {
+    renderPanel()
+    const button = await screen.findByRole('button', { name: 'Calibrate cuts' })
+    expect(button).toHaveAccessibleDescription(/where songs are cut.*set the cut by eye/i)
+  })
+
+  it('ties an error to the field it is about', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ outputDir: 'Music' })))
+    renderPanel()
+    const field = await screen.findByRole('textbox', { name: 'Save to' })
+    expect(field).toBeInvalid()
+    expect(field).toHaveAccessibleDescription(/not saved: enter a full path/i)
+    expect(screen.getByRole('textbox', { name: 'ffmpeg' })).toBeValid()
+  })
+
+  it('keeps the help under "Skip recordings under" the same for every number, so its arrows stay put', async () => {
+    renderPanel()
+    const field = await screen.findByRole('spinbutton', { name: /^skip recordings under/i })
+    const help = () => document.getElementById(field.getAttribute('aria-describedby')!)!.textContent
+    const atZero = help()
+    expect(atZero).toMatch(/shorter recordings are not saved/i)
+    fireEvent.change(field, { target: { value: '1' } })
+    expect(field).toHaveValue(1)
+    expect(help()).toBe(atZero)
+  })
+
+  it('announces the example path when the folder settings change it', async () => {
+    renderPanel()
+    await screen.findByText('Save to')
+    expect(document.getElementById('folder-example')).toHaveAttribute('aria-live', 'polite')
+  })
+
+  it('puts the settings of a section in a named group', async () => {
+    renderPanel()
+    await screen.findByText('Save to')
+    for (const name of ['Sound', 'Songs', 'Files', 'Look', 'App']) {
+      expect(screen.getByRole('group', { name })).toBeInTheDocument()
+    }
+  })
+})
+
+describe('SettingsPanel: a choice says what it costs before it is picked', () => {
+  const stored = (patch: Partial<UserSettings> = {}): UserSettings => ({
+    outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask',
+    partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true, ...patch
+  })
+  beforeEach(() => {
+    resetSettingsCache()
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored()))
+  })
+
+  it('says that replacing a file deletes the older recording', async () => {
+    renderPanel()
+    openList(await screen.findByRole('combobox', { name: 'If the file already exists' }))
+    expect(screen.getByRole('option', { name: 'Replace the old file' })).toHaveAccessibleDescription(
+      'Permanently deletes the older recording, even if saving the new one then fails.'
+    )
+  })
+
+  it.each([
+    ['Starting mid-song', 4],
+    ['Incomplete songs', 3],
+    ['If the file already exists', 3],
+    ['Format', 5]
+  ])('describes every choice of "%s", not only some of them', async (name, count) => {
+    renderPanel()
+    openList(await screen.findByRole('combobox', { name }))
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(count)
+    for (const option of options) expect(option).toHaveAccessibleDescription()
+  })
+
+  it('shows only the name of the choice in the closed list', async () => {
+    renderPanel()
+    expect(await screen.findByRole('combobox', { name: 'If the file already exists' })).toHaveTextContent(
+      /^Save a numbered copy$/
+    )
+  })
+
+  describe('the audio device', () => {
+    const cable = { id: 'dshow:audio=CABLE Output (VB-Audio Virtual Cable)', name: 'CABLE Output (VB-Audio Virtual Cable)' }
+    const mic = { id: 'dshow:audio=Microphone (USB)', name: 'Microphone (USB)' }
+
+    it.each([
+      ['a cable', cable.id, [{ id: 'default', name: `Automatic: ${cable.name}` }, cable, mic], /carries what your PC plays/i],
+      ['a microphone', mic.id, [{ id: 'default', name: `Automatic: ${cable.name}` }, cable, mic], /may be a microphone, which records the room/i],
+      ['Automatic, which stands for a cable', 'default', [{ id: 'default', name: `Automatic: ${cable.name}` }, mic, cable], /carries what your PC plays/i],
+      // The label itself contains the words "virtual cable", which must not count as having one.
+      ['Automatic, which stands for a microphone', 'default', [{ id: 'default', name: `Automatic: ${mic.name} (no virtual cable found)` }, mic], /may be a microphone, which records the room/i],
+      ['Automatic with no devices', 'default', [{ id: 'default', name: 'Automatic (no capture device found)' }], /pick a device that carries your music/i],
+      ['a device that is unplugged', 'dshow:audio=Gone', [{ id: 'default', name: `Automatic: ${cable.name}` }, cable], /isn’t in the list right now/i]
+    ])('says what is known about the chosen device: %s', async (_case, deviceId, devices, says) => {
+      window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ deviceId })))
+      window.electronAPI.getAudioDevices = vi.fn(() => Promise.resolve(devices))
+      renderPanel()
+      const field = await screen.findByRole('combobox', { name: 'Audio device' })
+      await waitFor(() => expect(field).toHaveAccessibleDescription(says))
+    })
+  })
+
+  it('warns that "Record from here" is dropped when incomplete songs are not saved', async () => {
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve(stored({ partialSongs: 'skip' })))
+    renderPanel()
+    openList(await screen.findByRole('combobox', { name: 'Starting mid-song' }))
+    expect(screen.getByRole('option', { name: 'Record from here' })).toHaveAccessibleDescription(/usually not saved/i)
+  })
+
+  it('stops "Skip recordings under" at the longest time that is stored, so it never shows an unsaved number', async () => {
+    const { unmount } = renderPanel()
+    const field = await screen.findByRole('spinbutton', { name: /^skip recordings under/i })
+    fireEvent.change(field, { target: { value: '99999' } })
+    expect(field).toHaveValue(3600)
+    window.electronAPI.saveSettings = vi.fn(() => Promise.resolve())
+    unmount()
+    expect(window.electronAPI.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ minSaveSeconds: 3600 }))
+  })
+
+  it('says what a background update check shares, next to the switch that turns it off', async () => {
+    window.electronAPI.getUpdateState = vi.fn(() => Promise.resolve({ kind: 'idle' as const, lastCheckedAt: null }))
+    renderPanel()
+    expect(await screen.findByRole('switch', { name: 'Check for updates automatically' })).toHaveAccessibleDescription(
+      /contacts GitHub, which sees\s+your IP address/i
+    )
+  })
+})
+
+describe('SettingsPanel: finding ffmpeg', () => {
+  const stored: UserSettings = {
+    outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+    sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: 'D:\\tools\\ffmpeg.exe', midSongStart: 'ask',
+    partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
+  }
+  beforeEach(() => {
+    resetSettingsCache()
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve({ ...stored }))
+    window.electronAPI.saveSettings = vi.fn(() => Promise.resolve())
+  })
+
+  it('keeps what was changed while the search was running', async () => {
+    let found: (path: string) => void = () => {}
+    window.electronAPI.detectFfmpeg = vi.fn(() => new Promise<string>((resolve) => { found = resolve }))
+    const { unmount } = renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Find ffmpeg automatically' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: /^skip recordings under/i }), { target: { value: '30' } })
+    await act(async () => found('C:\\found\\ffmpeg.exe'))
+    expect(screen.getByRole('spinbutton', { name: /^skip recordings under/i })).toHaveValue(30)
+    // Closing the page saves what is still waiting.
+    unmount()
+    expect(window.electronAPI.saveSettings).toHaveBeenLastCalledWith({ ...stored, minSaveSeconds: 30, ffmpegPath: '' })
+  })
+
+  it('keeps a path that was typed while the search was running', async () => {
+    let found: (path: string) => void = () => {}
+    window.electronAPI.detectFfmpeg = vi.fn(() => new Promise<string>((resolve) => { found = resolve }))
+    renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Find ffmpeg automatically' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'ffmpeg' }), { target: { value: 'E:\\new\\ffmpeg.exe' } })
+    await act(async () => found('C:\\found\\ffmpeg.exe'))
+    expect(screen.getByRole('textbox', { name: 'ffmpeg' })).toHaveValue('E:\\new\\ffmpeg.exe')
+  })
+
+  it('keeps your own path when the search finds nothing', async () => {
+    window.electronAPI.detectFfmpeg = vi.fn(() => Promise.resolve(''))
+    const { unmount } = renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Find ffmpeg automatically' }))
+    await act(async () => {})
+    unmount()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(window.electronAPI.saveSettings).not.toHaveBeenCalled()
+  })
+
+  it('says your own copy is used only when there is a path', async () => {
+    renderPanel()
+    const field = await screen.findByRole('textbox', { name: 'ffmpeg' })
+    expect(field).toHaveAccessibleDescription(/using your own copy/i)
+    fireEvent.change(field, { target: { value: '  ' } })
+    expect(field).toHaveAccessibleDescription(/leave empty to find it automatically/i)
+  })
+})
+
+describe('SettingsPanel: changing the format', () => {
+  it('moves the bitrate to the closest one the new format offers', async () => {
+    resetSettingsCache()
+    window.electronAPI.getSettings = vi.fn(() => Promise.resolve({
+      outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',
+      sessionFilter: 'auto', minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask',
+      partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
+    } as UserSettings))
+    renderPanel()
+    openList(await screen.findByRole('combobox', { name: 'Format' }))
+    fireEvent.keyDown(screen.getByRole('option', { name: 'Opus' }), { key: 'Enter' })
+    expect(await screen.findByRole('combobox', { name: 'Format' })).toHaveTextContent('Opus')
+    expect(screen.getByRole('combobox', { name: 'Bitrate' })).toHaveTextContent('192 kbps')
   })
 })

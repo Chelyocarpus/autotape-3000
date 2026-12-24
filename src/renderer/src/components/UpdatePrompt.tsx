@@ -37,7 +37,7 @@ function writeDismissed(version: string): void {
  * - Interrupting a recording or another dialog: `suppressed` hides the prompt (nothing is lost, it
  *   shows when the window is free again). Restart also refuses while a song is being saved.
  * - Nagging: "Later", Escape and a click outside remember the version, so the same version never
- *   opens the prompt on its own again; Settings → Updates still offers it.
+ *   opens the prompt on its own again; Settings → App still offers it.
  * - A download the user started from Settings: the prompt does not pop up over it, because it only
  *   follows updates the user acted on inside the prompt.
  * - A failed download or install after the user acted here: the dialog stays and shows the error with

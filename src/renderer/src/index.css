@@ -29,6 +29,9 @@
   /* Recording / error accent — dark theme (6.4:1 on z-900 card bg — WCAG AA) */
   --rec-500: #d9826f;
 
+  /* Outline of a field or an off switch — dark theme (4.7:1 on z-900 card bg — WCAG AA UI component) */
+  --field-edge: #957c62;
+
   /* "Saved in full" check in the recordings list — dark theme (4.1:1 on app bg — WCAG AA UI component) */
   --ok-500: #13865e;
 }
@@ -89,6 +92,9 @@
   /* Recording / error accent — light theme (6.0:1 on z-950 bg — WCAG AA) */
   --rec-500: #844f44;
 
+  /* Outline of a field or an off switch — light theme (4.1:1 on z-900 card bg, 3.6:1 on z-800 — WCAG AA UI component) */
+  --field-edge: #8a6a55;
+
   /* "Saved in full" check — light theme (5.0:1 on app bg, 4.5:1 on a hovered row — WCAG AA) */
   --ok-500: #047857;
 }
@@ -113,6 +119,9 @@
   --color-amber-500: var(--amber-500);
   --color-amber-600: var(--amber-600);
   --color-amber-700: var(--amber-700);
+
+  /* Field outline — theme-aware */
+  --color-field-edge: var(--field-edge);
 
   /* Recording / error accent — theme-aware. Prefer referencing this as a raw
      var(--rec-500) in arbitrary values (e.g. text-[var(--rec-500)]) rather than
@@ -337,4 +346,69 @@ html, body, #root {
   .soundwave-bar-1 { transform: scaleY(0.45); }
   .soundwave-bar-2 { transform: scaleY(1); }
   .soundwave-bar-3 { transform: scaleY(0.7); }
+}
+
+/* Up and down arrows of a number field. Still the browser's own control, so holding an arrow and the
+   arrow keys work as usual; only its look changes, to match the arrow of the lists. The browser shows
+   it on hover only, which hides it from anyone who doesn't point at the field, so it always shows.
+   The arrows and the line beside them are a mask, so they take their color from the theme. */
+input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+  opacity: 1;
+  width: 28px;
+  height: 34px;
+  margin: -4px -12px -4px 8px;
+  cursor: pointer;
+  background-color: var(--z-400);
+  mask-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 15 6-6 6 6'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"),
+    linear-gradient(rgb(0 0 0 / 0.35) 0 0);
+  mask-size: 14px 14px, 14px 14px, 1px 100%;
+  mask-position: center 3px, center calc(100% - 3px), left;
+  mask-repeat: no-repeat;
+}
+input[type='number']::-webkit-inner-spin-button:hover {
+  background-color: var(--z-100);
+}
+/* Windows contrast themes replace background colors and drop shadows. Everything the window shows with
+   only those is given a system color here: the arrows above, the mark around the focused control, the
+   highlighted choice of an open list, and the switch, which would look the same on and off. */
+@media (forced-colors: active) {
+  :focus-visible,
+  [role='combobox']:focus,
+  [role='option'][data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  [role='option'][data-highlighted] {
+    outline-offset: -2px;
+  }
+  /* The arrow of a list and the check mark of its chosen entry. */
+  [role='combobox'] svg,
+  [role='option'] svg {
+    color: CanvasText;
+  }
+  [role='switch'] {
+    forced-color-adjust: none;
+    box-shadow: none;
+    outline-offset: 3px;
+    border-color: ButtonText;
+    background-color: ButtonFace;
+  }
+  [role='switch'] > span {
+    background-color: ButtonText;
+  }
+  [role='switch'][data-state='checked'] {
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+  [role='switch'][data-state='checked'] > span {
+    background-color: HighlightText;
+  }
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-inner-spin-button:hover {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
 }

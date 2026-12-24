@@ -28,7 +28,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Cut calibration**: see your last song changes as waveforms and drag the cut into the silence between the songs
-- **Session filter**: lock recording to a specific source, or let Autotape stay with the player whose song is playing
+- **Player to follow**: lock recording to a specific source, or let Autotape stay with the player whose song is playing
 - **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
@@ -63,10 +63,10 @@ If you press record more than a few seconds into a song, Autotape asks what to d
 
 Autotape compares each recording with the song length your player reports and marks the row in the recordings list. A green check means the whole song is there. An hourglass means the start is missing. A fast-forward means your player moved on before the song ended, and an octagon with an X means recording stopped before it ended. A question mark means your player gave no length, so the song wasn't checked. Point at a song's picture or name to see how much is missing. The check allows a gap of a few seconds (or 2% of a long song), so a song with a silent tail still counts as complete. It compares recording time with song length, so a changed playback speed or jumping around inside a song can give a wrong mark.
 
-Under **Settings → Behavior**, **Incomplete Songs** decides what happens to a song that is missing its start or end. **Keep them with the rest** is the default. **Move them to a _partial folder** saves them in `_partial` inside your output folder, with your folder template applied inside it. **Don't save them** drops them, and the row says why. Autotape can only check the end of a song when your player reports its length, so a song with no known length is judged by its start alone. "Don't save them" drops songs your player skipped past and songs you start recording more than a few seconds in, including the second half of a song you paused. A recording you end yourself, with stop or pause, goes to `_partial` instead of being deleted, even if it started partway in. With **Duplicate action** set to skip, a song is not recorded again when a whole copy already exists, even if this time it would only be partial.
+Under **Settings → Songs**, **Incomplete songs** decides what happens to a song that is missing its start or end. **Keep with the rest** is the default. **Move to a _partial folder** saves them in `_partial` inside your output folder, with your folder template applied inside it. **Don't save them** drops them, and the row says why. Autotape can only check the end of a song when your player reports its length, so a song with no known length is judged by its start alone. "Don't save them" drops songs your player skipped past and songs you start recording more than a few seconds in, including the second half of a song you paused. A recording you end yourself, with stop or pause, goes to `_partial` instead of being deleted, even if it started partway in. That needs the song's length too: without it, a recording that started partway in is dropped even when you stop it yourself. With **If the file already exists** set to **Don't record it again**, a song is not recorded again when a whole copy already exists, even if this time it would only be partial.
 
 > [!NOTE]
-> ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → ffmpeg Binary**.
+> ffmpeg is bundled with the app. If the bundled binary fails, install [ffmpeg](https://ffmpeg.org/download.html) separately and point the app to it in **Settings → App → ffmpeg**.
 
 ---
 
@@ -98,19 +98,19 @@ Things to know about portable:
 
 ## Updates
 
-Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, a window opens with the version's release notes, and **Settings → Updates** says so too. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
+Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, a window opens with the version's release notes, and **Settings → App** says so too. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
 
 <!-- media:update-prompt -->
 ![The update window: the new version, its size, what is new and a Download button](docs/media/update-prompt.png)
 <!-- /media:update-prompt -->
 
-- **The window waits.** It never opens over a recording, a trim, the setup wizard or the silence warning. It opens when you are done. **Later**, Escape or a click outside closes it, and that version doesn't open it again by itself. **Settings → Updates** still offers the update.
+- **The window waits.** It never opens over a recording, a trim, the setup wizard or the silence warning. It opens when you are done. **Later**, Escape or a click outside closes it, and that version doesn't open it again by itself. **Settings → App** still offers the update.
 - **Recording is safe.** **Restart to update** refuses while you record, while a song saves or while a trim runs. Stop recording first.
 - **You decide.** Autotape downloads nothing until you press **Download**, and installs nothing until you press **Restart to update**.
 - **Privacy.** Each check contacts GitHub, which sees your IP address. Switch off **Check for updates automatically** to stop the background checks. **Check for updates** still works.
 - **If an update fails,** Settings says the update didn't install and keeps you on your current version. The log has the details (`[Update]` lines).
 - **Versions before this feature can't update themselves.** Install the new version once by hand. With the installer, run the new `Autotape3000-win-Setup.exe`, then remove the old copy in Windows Settings. Your settings stay, because both use the same `%APPDATA%\autotape3000` folder.
-- **Copies started from source** (`pnpm dev`) can't update. Settings → Updates says so.
+- **Copies started from source** (`pnpm dev`) can't update. Settings → App says so.
 
 ---
 
@@ -149,7 +149,7 @@ You can trim any recorded track after Autotape saves it. Open a track from the *
 Players report a new song a moment before you hear it, and how long that takes depends on your player and audio device. If your songs start with a bit of the one before, or lose their first moment, set the cut yourself:
 
 1. Record a few songs. Let some play to the end, and change some by hand.
-2. Stop recording and press **Calibrate cuts** under **Settings → Behavior**. Each row shows the sound around one song change: the old song left of the line, the new one right of it.
+2. Stop recording and press **Calibrate cuts** under **Settings → Songs**. Each row shows the sound around one song change: the old song left of the line, the new one right of it.
 3. Drag the line into the silence, or press **Use suggested**. You can also move it with the arrow keys. The buttons beside each row play the end of the old song and the start of the new one.
 4. Do the same in the other tab. **Song ran out** and **Changed by hand** have separate lines, because players act differently in the two cases.
 5. Press **Save**. The new cut applies from the next song change. Songs you already saved stay as they are.
@@ -169,24 +169,31 @@ Autotape keeps the sound of the last five changes of each kind in memory, and dr
 All settings are in the **Settings** tab:
 
 <!-- media:settings -->
-![The Settings tab: output folder, format, bitrate, audio device and the other options](docs/media/settings.png)
+![The Settings tab: sound, song, file, look and app settings on one page](docs/media/settings.png)
 <!-- /media:settings -->
 
 | Setting | Default | Description |
 |---|---|---|
-| Output folder | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
-| Save into folders | One folder | Sort recordings into subfolders: by artist, artist then album, date, year then month, date then artist, or a custom pattern. Patterns use `{artist}`, `{album}`, `{date}`, `{year}`, `{month}` and `{day}`, for example `{artist}/{album}` |
-| Format | `mp3` | `mp3`, `flac`, `opus`, `m4a` or `wav`. FLAC and WAV are lossless. Opus files carry title, artist and album but no cover picture. WAV files carry no tags |
-| Bitrate | `320 kbps` | MP3, Opus and AAC only. Opus offers 64–192 kbps, the others 128–320 kbps. Changing the format moves the bitrate to the closest choice the new format offers |
-| Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |
-| Session filter | `auto` | Lock to one app, or stay with the player whose song is playing. On `auto`, another player takes over about 5 seconds after that one stops. Spotify's desktop app can be listed as `Chromium (Spotify or similar)` |
-| Min save duration | `0 s` | Discard clips shorter than this. Pieces under 1 s that a song change or a pause leaves behind are never saved |
-| Duplicate action | `increment` | `skip`, `overwrite`, or `increment`. A song on repeat counts as a duplicate from its second play on |
-| Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
-| When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
+| **Sound** | | |
+| Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed. Settings warns you when the device may be a microphone, which records the room |
+| Player to follow | Automatic | Lock to one app, or stay with the player whose song is playing. On Automatic, another player takes over about 5 seconds after that one stops. Spotify's desktop app can be listed as `Chromium (Spotify or similar)` |
+| **Songs** | | |
+| Starting mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
+| Incomplete songs | Keep with the rest | `Keep with the rest`, `Move to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
+| Skip recordings under | `0` seconds | Discard clips shorter than this, up to 3600. Pieces under 1 s that a song change or a pause leaves behind are never saved |
 | Where songs are cut | 1.2 s, by hand 0.25 s | How long after your player reports a new song the cut falls, from 0 to 2.5 s. See [Calibrating Cuts](#calibrating-cuts) |
+| **Files** | | |
+| Save to | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
+| Sort into folders | One folder | Sort recordings into subfolders: by artist, artist then album, date, year then month, date then artist, or a custom pattern. Patterns use `{artist}`, `{album}`, `{date}`, `{year}`, `{month}` and `{day}`, for example `{artist}/{album}` |
+| Format | MP3 | MP3, FLAC, Opus, AAC (M4A) or WAV. FLAC and WAV are lossless. Opus files carry title, artist and album but no cover picture. WAV files carry no tags |
+| Bitrate (next to Format) | `320 kbps` | MP3, Opus and AAC only. Opus offers 64–192 kbps, the others 128–320 kbps. Changing the format moves the bitrate to the closest choice the new format offers |
+| If the file already exists | Save a numbered copy | `Save a numbered copy`, `Replace the old file` (deletes the older recording, even if saving the new one then fails), or `Don't record it again`. A song on repeat counts as an existing file from its second play on |
+| **Look** | | |
+| Record button | Cassette tape | `Cassette tape` or `Vinyl record` |
+| Covers in the list | Big | `Small`, `Medium` or `Big` |
+| **App** | | |
 | Check for updates automatically | On | Looks for a new version when Autotape starts and every six hours. Nothing downloads until you press **Download** |
-| ffmpeg binary | _(auto)_ | Leave blank to auto-detect, or enter the full path to `ffmpeg.exe` |
+| ffmpeg | _(found automatically)_ | Leave blank to find it automatically, or enter the full path to `ffmpeg.exe` |
 
 ---
 
@@ -229,9 +236,9 @@ pnpm exec electron-builder --win
 pnpm pack:win --fetch-previous
 ```
 
-`pnpm dev` is not a Velopack install, so Settings → Updates reports that updates are off.
+`pnpm dev` is not a Velopack install, so Settings → App reports that updates are off.
 
-`pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work. It also jumps to whichever player Windows puts in front, sends no covers, and leaves the Media Source list empty.
+`pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work. It also jumps to whichever player Windows puts in front, sends no covers, and leaves the **Player to follow** list empty.
 
 ### README pictures
 

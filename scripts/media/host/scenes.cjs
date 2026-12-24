@@ -66,7 +66,7 @@ async function runScenes(ctx) {
   await ctx.load('light')
   await saveSongs(fx.library)
   await ctx.click(tab('Settings'), 'the Settings tab')
-  await ctx.waitFor(hasText('Output Folder'), 'the Settings tab')
+  await ctx.waitFor(hasText('Audio device'), 'the Settings tab')
   await ctx.shot('settings')
 
   // The trim editor, on a song whose waveform the host serves.
