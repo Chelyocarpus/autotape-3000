@@ -10,7 +10,10 @@ export interface SongSwitch {
   wavPath: string
   /** When that recorder was launched (epoch ms). */
   launchedAt: number
-  /** When the player began the new song (epoch ms). */
+  /**
+   * When the player began the new song (epoch ms). TrackSplitter still changes this and `ranOut` when
+   * the player corrects itself a moment later, so read them after the wait.
+   */
   switchedAt: number
   ranOut: boolean
   fromTitle: string

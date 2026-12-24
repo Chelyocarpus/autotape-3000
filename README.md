@@ -28,7 +28,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Track details on hover**: point at a recording's picture or name for one second to see its full title, artist, album and recorded time, plus a saved song's length, format, file name and folder
 - **Audio trimming**: drag-to-select waveform editor; re-encodes in place
 - **Cut calibration**: see your last song changes as waveforms and drag the cut into the silence between the songs
-- **Session filter**: lock recording to a specific source or follow whichever app is active
+- **Session filter**: lock recording to a specific source, or let Autotape stay with the player whose song is playing
 - **Folder sorting**: save recordings into subfolders by artist, album, or date, or with your own pattern
 - **Duplicate handling**: skip, overwrite, or auto-increment filenames
 - **Minimum save duration**: discard clips below a threshold you set
@@ -179,9 +179,9 @@ All settings are in the **Settings** tab:
 | Format | `mp3` | `mp3`, `flac`, `opus`, `m4a` or `wav`. FLAC and WAV are lossless. Opus files carry title, artist and album but no cover picture. WAV files carry no tags |
 | Bitrate | `320 kbps` | MP3, Opus and AAC only. Opus offers 64–192 kbps, the others 128–320 kbps. Changing the format moves the bitrate to the closest choice the new format offers |
 | Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed |
-| Session filter | `auto` | Lock to one source or follow active media |
-| Min save duration | `0 s` | Discard clips shorter than this |
-| Duplicate action | `increment` | `skip`, `overwrite`, or `increment` |
+| Session filter | `auto` | Lock to one app, or stay with the player whose song is playing. On `auto`, another player takes over about 5 seconds after that one stops. Spotify's desktop app can be listed as `Chromium (Spotify or similar)` |
+| Min save duration | `0 s` | Discard clips shorter than this. Pieces under 1 s that a song change or a pause leaves behind are never saved |
+| Duplicate action | `increment` | `skip`, `overwrite`, or `increment`. A song on repeat counts as a duplicate from its second play on |
 | Incomplete songs | Keep them with the rest | `Keep them with the rest`, `Move them to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
 | When recording starts mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
 | Where songs are cut | 1.2 s, by hand 0.25 s | How long after your player reports a new song the cut falls, from 0 to 2.5 s. See [Calibrating Cuts](#calibrating-cuts) |
@@ -215,6 +215,8 @@ Building needs [Node.js](https://nodejs.org/) 22 or newer, [pnpm](https://pnpm.i
 pnpm install              # install dependencies
 pnpm build:gsmtc-helper   # build the player helper → resources/gsmtc-helper/
 pnpm dev                  # start dev server with HMR
+pnpm test                 # test the app
+pnpm test:helper          # test the helper: picking a player, saving covers
 pnpm build:win            # build the helper and the app, then pack with Velopack → dist/velopack/
 ```
 
@@ -229,7 +231,7 @@ pnpm pack:win --fetch-previous
 
 `pnpm dev` is not a Velopack install, so Settings → Updates reports that updates are off.
 
-`pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work.
+`pnpm dev` does not rebuild the helper. Run `pnpm build:gsmtc-helper` once after cloning, and again after you pull changes to `native/gsmtc-helper/`. Close the app first, because Windows won't overwrite the helper while it runs. An old helper still plays and records, but it can't report song lengths, so every song shows "Not checked" and the mid-song restart offer can't work. It also jumps to whichever player Windows puts in front, sends no covers, and leaves the Media Source list empty.
 
 ### README pictures
 
@@ -257,5 +259,4 @@ A test fails when the app gets a new window that has no picture. Name the window
 - [node-id3](https://github.com/Zazama/node-id3): ID3 metadata tagging
 - [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static): bundled ffmpeg binary (ffmpeg 6.1.1, GPL build)
 - [Velopack](https://velopack.io/): installer, portable build and self-updates
-- .NET 9 + WinRT: event-driven GSMTC integration
-- PowerShell: one-shot GSMTC metadata and album art extraction
+- .NET 9 + WinRT: song changes, positions and album art from GSMTC

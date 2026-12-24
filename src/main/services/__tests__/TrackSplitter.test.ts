@@ -365,7 +365,7 @@ describe('TrackSplitter', () => {
 
     // Track already playing when listening starts, so _startRecording runs immediately
     // against the base recorder (no warm-recorder promotion involved).
-    const initialTrack = track({ artist: 'Artist', title: 'Song A', positionMs: 0, isPlaying: true })
+    const initialTrack = track({ artist: 'Artist', title: 'Song A', positionMs: 30_000, isPlaying: true })
     const gsmtc = new FakeGsmtc(initialTrack)
     const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
     const started: GsmtcTrack[] = []
@@ -430,7 +430,7 @@ describe('TrackSplitter', () => {
     expect(started.map((t) => t.title)).toEqual(['Song B'])
 
     // Pause again during song B: stop 2 begins, while stop 1 has still not finished.
-    vi.setSystemTime(T0 + 300)
+    vi.setSystemTime(T0 + 1_500)
     gsmtc.currentTrack = { ...songB, isPlaying: false }
     gsmtc.emit('playStateChanged', false)
     await flush()
@@ -441,7 +441,7 @@ describe('TrackSplitter', () => {
 
     // Resume while stop 2 is still open: it has to wait for it, not give up because the recorder
     // is still (briefly) running.
-    vi.setSystemTime(T0 + 400)
+    vi.setSystemTime(T0 + 1_600)
     gsmtc.currentTrack = songB
     gsmtc.emit('playStateChanged', true)
     await flush()

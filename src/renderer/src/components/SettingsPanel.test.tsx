@@ -124,6 +124,31 @@ describe('SettingsPanel', () => {
     })
   })
 
+  describe('Media Source', () => {
+    const withSource = (sessionFilter: string): void => {
+      window.electronAPI.getSettings = vi.fn().mockResolvedValue({
+        outputDir: 'C:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default',
+        duplicateAction: 'increment', sessionFilter, minSaveSeconds: 0, folderTemplate: '', ffmpegPath: '', midSongStart: 'ask', partialSongs: 'keep', cutAfterRanOutSec: 1.2, cutAfterByHandSec: 0.25, autoCheckUpdates: true
+      })
+    }
+
+    it('names the app next to its song', async () => {
+      withSource('Spotify.exe')
+      window.electronAPI.listSessions = vi.fn().mockResolvedValue([
+        { sourceAppId: 'Spotify.exe', title: 'One More Time', artist: 'Daft Punk', isPlaying: true, hasArtwork: true }
+      ])
+      renderPanel()
+      expect(await screen.findByText('Spotify: Daft Punk — One More Time (Playing, Art)')).toBeInTheDocument()
+    })
+
+    it('still shows the chosen app while it is closed', async () => {
+      withSource('Chromium.SQMKDU6YP47IOPXUYE7XS6SN3I')
+      window.electronAPI.listSessions = vi.fn().mockResolvedValue([])
+      renderPanel()
+      expect(await screen.findByText('Chromium (Spotify or similar)')).toBeInTheDocument()
+    })
+  })
+
   describe('Save Into Folders', () => {
     const settingsWith = (folderTemplate: string): UserSettings => ({
       outputDir: 'D:\\Music', format: 'mp3', bitrate: 320, deviceId: 'default', duplicateAction: 'increment',

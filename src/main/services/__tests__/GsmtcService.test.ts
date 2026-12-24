@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 vi.mock('electron', () => ({
   app: { isPackaged: false }
@@ -9,7 +9,7 @@ const spawnMock = vi.fn()
 
 vi.mock('child_process', () => {
   const spawn = (...args: unknown[]) => spawnMock(...args)
-  return { execFile: vi.fn(), spawn, ChildProcess: class {}, default: { execFile: vi.fn(), spawn } }
+  return { spawn, ChildProcess: class {}, default: { spawn } }
 })
 
 /** Captures the 'line' callback GsmtcService registers for the helper's stdout, so tests
@@ -37,7 +37,7 @@ vi.mock('readline', () => {
   return { createInterface, default: { createInterface } }
 })
 
-import { GsmtcService, isLikelyNextTrack, tracksEqual, type GsmtcTrack } from '../GsmtcService'
+import { GsmtcService, isLikelyNextTrack, tracksEqual, type GsmtcTrack, type TrackChangeInfo } from '../GsmtcService'
 
 /** Fake ChildProcess covering exactly what GsmtcService._spawnLoop() touches. */
 class FakeChildProcess extends EventEmitter {
@@ -363,6 +363,18 @@ describe('GsmtcService restart backoff', () => {
     // No further spawn should be scheduled once given up.
     vi.advanceTimersByTime(60_000)
     expect(spawnMock).toHaveBeenCalledTimes(10)
+  })
+
+  it('lists no players any more after giving up', async () => {
+    const service = new GsmtcService()
+    service.on('error', () => {})
+    service.start()
+    const list = service.listSessions()
+    latestLineHandler!(JSON.stringify({ reply: 1, ok: true, reason: null, track: null, sessions: [track({ sourceAppId: 'Spotify.exe' })] }))
+    expect(await list).toHaveLength(1)
+    for (let i = 1; i <= 10; i++) failLatestProcessAndAdvance(i)
+    expect(service.isFailed).toBe(true)
+    expect(await service.listSessions()).toEqual([])
   })
 
   it('clears isFailed when start() is called again after giving up', () => {
@@ -851,5 +863,556 @@ describe('GsmtcService telling a song that ran out from one changed by hand', ()
     vi.advanceTimersByTime(500)
     latestLineHandler!(next({ positionMs: 40, sourceAppId: 'Other.exe' }))
     expect(ranOut).toEqual([false])
+  })
+})
+
+describe('GsmtcService list of open players', () => {
+  let svc: GsmtcService
+  let proc: FakeChildProcess
+
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    svc = new GsmtcService()
+    svc.start()
+    proc = spawnMock.mock.results[0].value as FakeChildProcess
+  })
+  afterEach(() => svc.stop())
+
+  const answer = (reply: Record<string, unknown>): void => {
+    const { id, cmd } = JSON.parse(String(proc.stdin.write.mock.calls.at(-1)![0])) as { id: number; cmd: string }
+    expect(cmd).toBe('list')
+    latestLineHandler!(JSON.stringify({ reply: id, reason: null, track: null, ...reply }))
+  }
+
+  it('comes from the running helper, in its order, one entry per app', async () => {
+    const list = svc.listSessions()
+    answer({
+      ok: true,
+      sessions: [
+        { ...track({ sourceAppId: 'Chrome', title: 'Playing tab', isPlaying: true }), hasArtwork: true },
+        track({ sourceAppId: 'Spotify.exe', title: 'Paused', isPlaying: false }),
+        track({ sourceAppId: 'Chrome', title: 'Second window', isPlaying: false }),
+        track({ sourceAppId: '', title: 'No app' })
+      ]
+    })
+    expect(await list).toEqual([
+      { sourceAppId: 'Chrome', title: 'Playing tab', artist: 'Artist', isPlaying: true, hasArtwork: true },
+      { sourceAppId: 'Spotify.exe', title: 'Paused', artist: 'Artist', isPlaying: false, hasArtwork: false }
+    ])
+  })
+
+  it('stays as it was while the helper is busy or gone', async () => {
+    const first = svc.listSessions()
+    answer({ ok: true, sessions: [track({ sourceAppId: 'Spotify.exe' })] })
+    const known = await first
+    expect(known).toHaveLength(1)
+
+    const busy = svc.listSessions()
+    answer({ ok: false, reason: 'busy' })
+    expect(await busy).toEqual(known)
+
+    proc.emit('exit')
+    expect(await svc.listSessions()).toEqual(known)
+  })
+
+  it('is empty when the helper has never answered', async () => {
+    const list = svc.listSessions()
+    answer({ ok: false, reason: 'failed' })
+    expect(await list).toEqual([])
+  })
+})
+
+describe('GsmtcService cover art', () => {
+  let svc: GsmtcService
+  let updated: Mock<(track: GsmtcTrack) => void>
+  let changed: Mock<(from: GsmtcTrack, to: GsmtcTrack) => void>
+
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    svc = new GsmtcService()
+    updated = vi.fn()
+    changed = vi.fn()
+    svc.on('artworkUpdated', updated)
+    svc.on('trackChanged', changed)
+    svc.start()
+  })
+  afterEach(() => svc.stop())
+
+  const line = (o: Partial<GsmtcTrack> = {}): void => latestLineHandler!(JSON.stringify(track({ title: 'Mine', ...o })))
+  const cover = (o: Partial<GsmtcTrack> = {}): void => {
+    const t = track({ title: 'Mine' })
+    const art = { artist: t.artist, title: t.title, album: t.album, sourceAppId: t.sourceAppId, albumArtFile: 'C:/t/a.jpg', albumArtMime: 'image/jpeg', ...o }
+    latestLineHandler!(JSON.stringify({ art }))
+  }
+
+  it('is added to the song that is playing', () => {
+    line()
+    cover()
+    expect(updated).toHaveBeenCalledTimes(1)
+    expect(updated.mock.calls[0][0]).toMatchObject({ title: 'Mine', albumArtFile: 'C:/t/a.jpg', albumArtMime: 'image/jpeg' })
+    expect(svc.currentTrack.albumArtFile).toBe('C:/t/a.jpg')
+  })
+
+  it('is never taken for a line about the player', () => {
+    const played = vi.fn()
+    svc.on('playStateChanged', played)
+    line({ positionMs: 60_000 })
+    cover()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(played).not.toHaveBeenCalled()
+    expect(svc.estimatePositionMs()).toBeGreaterThanOrEqual(60_000)
+  })
+
+  it.each([{ title: 'Other' }, { artist: 'Someone else' }, { album: 'Another' }, { sourceAppId: 'other.exe' }])(
+    'is left out when it belongs to another song (%o)',
+    (other) => {
+      line()
+      cover(other)
+      expect(updated).not.toHaveBeenCalled()
+      expect(svc.currentTrack.albumArtFile).toBe('')
+    }
+  )
+
+  it('can be replaced and taken back for the same song', () => {
+    line()
+    cover({ albumArtFile: 'C:/t/old.jpg' })
+    cover({ albumArtFile: 'C:/t/new.jpg' })
+    expect(svc.currentTrack.albumArtFile).toBe('C:/t/new.jpg')
+    cover({ albumArtFile: '', albumArtMime: '' })
+    expect(svc.currentTrack.albumArtFile).toBe('')
+    expect(updated).toHaveBeenCalledTimes(3)
+  })
+
+  it('is still there after a pause, so the rest of the song gets it too', () => {
+    line()
+    cover()
+    line({ isPlaying: false })
+    line({ isPlaying: true })
+    expect(svc.currentTrack).toMatchObject({ isPlaying: true, albumArtFile: 'C:/t/a.jpg' })
+  })
+
+  it('does not go to the next song', () => {
+    line()
+    cover()
+    line({ title: 'Next' })
+    expect(changed.mock.calls.at(-1)![1]).toMatchObject({ title: 'Next', albumArtFile: '' })
+  })
+
+  it('comes back when the same song starts over', () => {
+    const metadata = vi.fn()
+    svc.on('trackMetadataUpdated', metadata)
+    line({ positionMs: 180_000 })
+    cover()
+    line({ positionMs: 100 })
+    expect(changed.mock.calls.at(-1)![1]).toMatchObject({ title: '', albumArtFile: '' })
+    for (let i = 0; i < 30; i++) line({ positionMs: 1_000 + i })
+    expect(metadata).toHaveBeenCalledTimes(1)
+    expect(metadata.mock.calls[0][0]).toMatchObject({ title: 'Mine', albumArtFile: 'C:/t/a.jpg' })
+  })
+
+  it('is announced again on request, but only when there is one', () => {
+    line()
+    svc.fetchArtworkForCurrentTrack()
+    expect(updated).not.toHaveBeenCalled()
+    cover()
+    svc.fetchArtworkForCurrentTrack()
+    expect(updated).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GsmtcService telling a new helper which player was followed', () => {
+  beforeEach(() => {
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+  })
+
+  const argsAfter = (...lines: GsmtcTrack[]): string[] => {
+    const svc = new GsmtcService()
+    svc.start()
+    for (const line of lines) latestLineHandler!(JSON.stringify(line))
+    svc.setSourceFilter('Other.exe')
+    svc.stop()
+    return spawnMock.mock.calls[1][1] as string[]
+  }
+
+  it('names the app that last played a song', () => {
+    expect(argsAfter(track({ sourceAppId: 'Spotify.exe', isPlaying: true }))).toEqual(['Other.exe', 'Spotify.exe'])
+  })
+
+  it('is not changed by a paused player or one without a song', () => {
+    expect(
+      argsAfter(
+        track({ sourceAppId: 'Spotify.exe', isPlaying: true }),
+        track({ sourceAppId: 'Paused.exe', isPlaying: false }),
+        track({ sourceAppId: 'Nameless.exe', isPlaying: true, title: '' })
+      )
+    ).toEqual(['Other.exe', 'Spotify.exe'])
+  })
+})
+
+describe('GsmtcService when a player corrects where a song began', () => {
+  const T0 = 50_000_000
+  let svc: GsmtcService
+  let events: string[]
+  let changes: Mock<(from: GsmtcTrack, to: GsmtcTrack, info: TrackChangeInfo) => void>
+  let corrected: Mock<(track: GsmtcTrack, info: TrackChangeInfo | null) => void>
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(T0)
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => new FakeChildProcess())
+    svc = new GsmtcService()
+    events = []
+    changes = vi.fn((_from, to) => void events.push(`song ${to.title || '?'}`))
+    corrected = vi.fn((t) => void events.push(`corrected ${t.title} ${t.positionMs}`))
+    svc.on('trackChanged', changes)
+    svc.on('startCorrected', corrected)
+    svc.on('trackMetadataUpdated', (t) => events.push(`title ${t.title}`))
+    svc.on('playStateChanged', (playing) => events.push(playing ? 'play' : 'pause'))
+    svc.start()
+  })
+  afterEach(() => {
+    svc.stop()
+    vi.useRealTimers()
+  })
+
+  /** The helper's line at `ms` after the test began. */
+  const at = (ms: number, title: string, positionMs: number, o: Partial<GsmtcTrack> = {}): void => {
+    vi.setSystemTime(T0 + ms)
+    latestLineHandler!(JSON.stringify(track({ title, positionMs, durationMs: 200_000, ...o })))
+  }
+
+  it('sees one change when the new title comes with the old position first', () => {
+    at(0, 'A', 0)
+    at(60_000, 'B', 60_000)
+    at(60_009, 'B', 6)
+    expect(events).toEqual(['song A', 'song B', 'corrected B 6'])
+    expect(changes.mock.calls[1][2]).toEqual({ ranOut: false, wentBackAt: null, oldPosition: true })
+    expect(corrected.mock.calls[0][1]).toEqual({ ranOut: false, wentBackAt: T0 + 60_003 })
+    expect(svc.currentTrack).toMatchObject({ title: 'B', positionMs: 6 })
+  })
+
+  it.each<[string, number, number, Partial<GsmtcTrack>, true | undefined]>([
+    ['carries on from the old song', 4_500, 4_501, {}, true],
+    ['carries on from a paused song', 60_000, 4_000, { isPlaying: false }, true],
+    ['is the time since the change', 60_000, 4_000, {}, undefined],
+    ['is well past the old song\'s', 4_500, 6_000, {}, undefined],
+    ['is under a second, as after two quick changes', 700, 600, {}, undefined]
+  ])('tells whose position comes with a new title: %s', (_what, ms, position, old, expected) => {
+    at(0, 'X', 0)
+    at(1, 'A', old.isPlaying === false ? 4_000 : 0, old)
+    at(ms, 'B', position)
+    expect(changes.mock.calls.at(-1)![2].oldPosition).toBe(expected)
+  })
+
+  it('never takes another app\'s position for the old song\'s', () => {
+    at(0, 'A', 0)
+    at(60_000, 'A', 60_000)
+    at(60_100, 'B', 60_100, { sourceAppId: 'other' })
+    expect(changes.mock.calls.at(-1)![2].oldPosition).toBeUndefined()
+  })
+
+  it('says with the correction that the old song had run out, and not again at the next change', () => {
+    at(0, 'A', 0)
+    at(199_500, 'B', 199_500)
+    at(199_510, 'B', 10)
+    expect(corrected.mock.calls[0][1]).toMatchObject({ ranOut: true })
+    at(201_000, 'C', 1_500)
+    expect(changes.mock.calls.at(-1)![2]).toMatchObject({ ranOut: false, wentBackAt: null })
+  })
+
+  it('reports the next song after one that loaded paused (issue 116)', () => {
+    at(-20_000, 'Old', 0)
+    at(0, 'A', 0, { isPlaying: false })
+    at(1_363, 'A', 0, { isPlaying: false })
+    at(5_060, 'A', 3_699)
+    at(5_061, 'A', 70)
+    at(5_877, 'A', 886)
+    at(14_887, 'A', 9_895)
+    at(18_293, 'A', 2)
+    at(18_463, 'B', 163)
+    expect(events).toEqual(['song Old', 'song A', 'play', 'corrected A 70', 'song B'])
+  })
+
+  it('leaves a jump right after a resume to the song whose title is still to come', () => {
+    at(0, 'A', 0)
+    at(50_000, 'A', 50_000, { isPlaying: false })
+    at(60_000, 'A', 50_000)
+    at(60_300, 'A', 0)
+    expect(corrected).toHaveBeenCalledWith(expect.objectContaining({ title: 'A' }), null)
+    at(60_500, 'B', 200)
+    expect(changes.mock.calls.at(-1)![2]).toEqual({ ranOut: false, wentBackAt: T0 + 60_300 })
+  })
+
+  it.each([
+    ['half a second after the title', (): void => { at(60_000, 'B', 60_000); at(60_501, 'B', 0) }],
+    ['the song had been playing and only its album came late', (): void => { at(60_000, 'A', 60_000, { album: 'Late' }); at(60_100, 'A', 0, { album: 'Late' }) }],
+    ['the song is another app\'s', (): void => { at(60_000, 'B', 90_000, { sourceAppId: 'other' }); at(60_100, 'B', 0, { sourceAppId: 'other' }) }]
+  ])('still takes a jump for a song change: %s', (_when, lines) => {
+    at(0, 'A', 0)
+    lines()
+    expect(corrected).not.toHaveBeenCalled()
+    expect(events.at(-1)).toBe('song ?')
+  })
+})
+
+describe('GsmtcService when the same song starts over', () => {
+  const T0 = 60_000_000
+  let svc: GsmtcService
+  let proc: FakeChildProcess
+  let events: string[]
+  let changes: Mock<(from: GsmtcTrack, to: GsmtcTrack, info: TrackChangeInfo) => void>
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(T0)
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => (proc = new FakeChildProcess()))
+    svc = new GsmtcService()
+    events = []
+    changes = vi.fn((_from, to) => void events.push(`song ${to.title || '?'}`))
+    svc.on('trackChanged', changes)
+    svc.on('trackMetadataUpdated', (t) => events.push(`title ${t.title}`))
+    svc.on('playStateChanged', (playing) => events.push(playing ? 'play' : 'pause'))
+    svc.start()
+  })
+  afterEach(() => {
+    svc.stop()
+    vi.useRealTimers()
+  })
+
+  const LENGTH = 200_000
+  const at = async (ms: number, title: string, positionMs: number, o: Partial<GsmtcTrack> = {}): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(T0 + ms - Date.now())
+    latestLineHandler!(JSON.stringify(track({ title, positionMs, durationMs: LENGTH, ...o })))
+  }
+  /** The helper answers the question that is open, if there is one. */
+  const answer = async (title: string, positionMs: number, o: Partial<GsmtcTrack> = {}): Promise<void> => {
+    const last = proc.stdin.write.mock.calls.at(-1)
+    if (!last) return
+    const id = JSON.parse(String(last[0])).id
+    latestLineHandler!(JSON.stringify({ reply: id, ok: true, reason: null, track: track({ title, positionMs, durationMs: LENGTH, ...o }) }))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  const later = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
+  /** B plays from 1 s after T0 and is at its start again `ms` after T0. */
+  const repeatAt = async (ms: number, positionMs = 100): Promise<void> => {
+    await at(0, 'A', 0)
+    await at(1_000, 'B', 200)
+    await at(ms, 'B', positionMs)
+  }
+
+  it('reports it five seconds later, with the moment it did', async () => {
+    await repeatAt(200_500)
+    await later(4_999)
+    expect(events).toEqual(['song A', 'song B'])
+    await later(1)
+    await answer('B', 5_100)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+    const startedAt = T0 + 200_400
+    expect(changes.mock.calls[2][2]).toEqual({ ranOut: true, wentBackAt: startedAt, repeatedAt: startedAt })
+    expect(changes.mock.calls[2][1]).toMatchObject({ title: 'B', positionMs: 5_100 })
+  })
+
+  it('goes by the last line when the helper does not answer', async () => {
+    await repeatAt(200_500)
+    await later(6_100)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('does not take a jump in the middle of a song for a repeat when the player says no more', async () => {
+    await repeatAt(100_000)
+    await later(8_000)
+    expect(events).toEqual(['song A', 'song B'])
+    await answer('B', 8_100) // too late
+    expect(events).toEqual(['song A', 'song B'])
+  })
+
+  it('waits for the answer of a slow player in the middle of a song', async () => {
+    await repeatAt(100_000)
+    await later(5_000 + 2_100)
+    await answer('B', 7_200)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('goes by a line that came after the jump when the helper does not answer', async () => {
+    await repeatAt(100_000)
+    await at(102_000, 'B', 2_100)
+    await later(6_000)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('takes a corrected position for one when the title came late with the old position', async () => {
+    const corrected = vi.fn()
+    svc.on('startCorrected', corrected)
+    await at(0, 'A', 50_000)
+    await at(50_000, 'A', 100)
+    await at(50_100, 'B', 100_100)
+    await at(50_300, 'B', 300)
+    expect(events).toEqual(['song A', 'song ?', 'title B'])
+    expect(corrected).toHaveBeenCalledTimes(1)
+    expect(corrected.mock.calls[0][0]).toMatchObject({ title: 'B', positionMs: 300 })
+  })
+
+  it('reports each repeat, and the next song as usual', async () => {
+    await repeatAt(200_500)
+    await later(5_000)
+    await answer('B', 5_100)
+    await at(400_500, 'B', 50)
+    await later(5_000)
+    await answer('B', 5_050)
+    await at(500_000, 'C', 100)
+    expect(events).toEqual(['song A', 'song B', 'song B', 'song B', 'song C'])
+  })
+
+  it('counts a restart by hand, but only one to the very start', async () => {
+    await repeatAt(60_000, 400)
+    await later(5_000)
+    await answer('B', 5_400)
+    expect(changes).toHaveBeenCalledTimes(3)
+    expect(changes.mock.calls[2][2]).toMatchObject({ ranOut: false })
+    await at(120_000, 'B', 600)
+    await later(6_100)
+    await at(180_000, 'B', 40_000)
+    await later(6_100)
+    expect(changes).toHaveBeenCalledTimes(3)
+  })
+
+  it('notices it in the lines of a player that reports every 6 s', async () => {
+    const o = { durationMs: 15_000 }
+    await at(0, 'A', 0, o)
+    await at(6_000, 'B', 6, o)
+    await at(12_059, 'B', 6_044, o)
+    await at(18_093, 'B', 12_078, o)
+    await at(24_149, 'B', 3_133, o)
+    await later(5_000)
+    await answer('B', 8_133, o)
+    await at(30_179, 'B', 9_163, o)
+    await at(36_203, 'B', 187, o)
+    await later(5_000)
+    await answer('B', 5_187, o)
+    expect(changes.mock.calls.slice(2).map((c) => [c[2].repeatedAt! - T0, c[2].ranOut])).toEqual([
+      [21_016, true],
+      [36_016, true]
+    ])
+  })
+
+  it('does not take a jump back at the end for a new start when it is no such thing', async () => {
+    await repeatAt(199_500, 9_000)
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not take the old position of the song before for a play of this one', async () => {
+    await at(0, 'A', 0, { durationMs: 10_000 })
+    await at(9_000, 'B', 9_000, { durationMs: 10_000 })
+    await at(9_010, 'B', 900)
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows for a silence between the plays', async () => {
+    await at(0, 'A', 0)
+    await at(1_000, 'B', 200)
+    await at(196_800, 'B', 196_000)
+    await at(206_800, 'B', 700)
+    await later(6_100)
+    expect(events).toEqual(['song A', 'song B', 'song B'])
+  })
+
+  it('does not time the next song by a jump to the middle', async () => {
+    await repeatAt(100_000, 50_000)
+    await at(102_000, 'C', 52_000)
+    expect(changes.mock.calls[2][2]).toMatchObject({ ranOut: false, wentBackAt: null })
+  })
+
+  it('takes a start a bit further in when the song had run out', async () => {
+    await repeatAt(200_500, 900)
+    await later(6_100)
+    expect(changes).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves the change to a new title that comes late', async () => {
+    await repeatAt(200_500)
+    await at(204_500, 'C', 4_100)
+    await later(6_100)
+    expect(events).toEqual(['song A', 'song B', 'song C'])
+    expect(changes.mock.calls[2][2]).not.toHaveProperty('repeatedAt')
+  })
+
+  it.each([
+    ['is somewhere else in the song', 'B', 65_000, {}],
+    ['always says 0:00', 'B', 0, {}],
+    ['is at another song', 'C', 5_100, {}],
+    ['is paused', 'B', 5_100, { isPlaying: false }]
+  ])('reports nothing when the player %s by then', async (_what, title, positionMs, o) => {
+    await repeatAt(60_000)
+    await later(5_000)
+    await answer(title, positionMs, o)
+    expect(events).toEqual(['song A', 'song B'])
+  })
+
+  it.each<[string, () => unknown]>([
+    ['the music pauses', () => at(61_000, 'B', 1_100, { isPlaying: false })],
+    ['the music pauses only for a moment (the recorder has made a cut there)', async () => {
+      await at(61_000, 'B', 1_100, { isPlaying: false })
+      await at(61_500, 'B', 1_100)
+    }],
+    ['this app asked for the jump afterwards', () => svc.expectRestart(100)],
+    ['the source is changed', () => svc.setSourceFilter('other.exe')],
+    ['the helper ends', () => proc.emit('exit')],
+    ['the service is stopped', () => svc.stop()]
+  ])('reports nothing when %s', async (_what, act) => {
+    await repeatAt(60_000)
+    await act()
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports nothing when this app had asked for the jump', async () => {
+    await at(0, 'A', 0)
+    await at(59_000, 'A', 59_000)
+    svc.expectRestart(3_000)
+    await at(60_000, 'A', 0)
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports nothing for a jump while the music is paused', async () => {
+    await at(0, 'A', 0)
+    await at(50_000, 'A', 50_000, { isPlaying: false })
+    await at(52_000, 'A', 0, { isPlaying: false })
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports nothing for a song that had hardly begun', async () => {
+    await at(0, 'A', 0)
+    await at(1_000, 'B', 0)
+    await at(3_900, 'B', 0)
+    await later(8_000)
+    expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports nothing when the song changes while the player is asked', async () => {
+    await repeatAt(200_500)
+    await later(5_000)
+    await at(205_600, 'C', 5_200)
+    await answer('B', 5_300)
+    expect(events).toEqual(['song A', 'song B', 'song C'])
+  })
+
+  it('ends the wait for a title, so the next song does not become the repeated one', async () => {
+    await at(0, 'A', 0)
+    await at(50_000, 'A', 50_000, { isPlaying: false })
+    await at(60_000, 'A', 50_000)
+    await at(209_900, 'A', 100) // a jump without a title, known from the resume
+    await later(5_000)
+    await answer('A', 5_100)
+    await at(400_000, 'B', 100)
+    expect(events).toEqual(['song A', 'pause', 'play', 'song ?', 'title A', 'song B'])
   })
 })

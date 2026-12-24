@@ -12,6 +12,7 @@ import { Separator } from './ui/separator'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { DeviceSelectItems } from './DeviceSelectItems'
 import { UpdateSection } from './UpdateSection'
+import { appName } from '../../../shared/appName'
 import { useSettings, useAudioDevices, useSourceSessions, useFfmpegPath, useAppVersion } from '../hooks/useIpc'
 import type { RecordStyle } from './RecordButton'
 import type { ThumbSize } from './RecordingLog'
@@ -308,19 +309,26 @@ export function SettingsPanel({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="auto">Auto (best detected stream)</SelectItem>
+              {/* The chosen app isn't in the list while it is closed; without this the field would be blank. */}
+              {local.sessionFilter !== 'auto' && !sourceSessions.some((s) => s.sourceAppId === local.sessionFilter) && (
+                <SelectItem value={local.sessionFilter}>{appName(local.sessionFilter)}</SelectItem>
+              )}
               {sourceSessions.map((s) => {
                 const state = s.isPlaying ? 'Playing' : 'Idle'
                 const art = s.hasArtwork ? 'Art' : 'No art'
-                const title = [s.artist, s.title].filter(Boolean).join(' — ') || s.sourceAppId
+                const title = [s.artist, s.title].filter(Boolean).join(' — ')
                 return (
                   <SelectItem key={s.sourceAppId} value={s.sourceAppId}>
-                    {`${title} (${state}, ${art})`}
+                    {`${appName(s.sourceAppId)}${title ? `: ${title}` : ''} (${state}, ${art})`}
                   </SelectItem>
                 )
               })}
             </SelectContent>
           </Select>
-          <p className="text-xs text-zinc-500">Pick a specific stream/app, or keep Auto.</p>
+          <p className="text-xs text-zinc-500">
+            Auto stays with the player whose song is playing and moves to another one about 5 seconds after
+            it stops. Pick an app to follow only that one.
+          </p>
         </div>
 
         <div className="flex flex-col gap-1.5">
