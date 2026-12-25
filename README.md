@@ -100,7 +100,7 @@ Things to know about portable:
 
 ## Updates
 
-Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, a window opens with the version's release notes, and **Settings → App** says so too. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger.
+Autotape checks GitHub for a new version 30 seconds after it starts, then every six hours. When one exists, a window opens with the version's release notes, and **Settings → App** says so too. Press **Download**, then **Restart to update**. Autotape downloads only the parts that changed when it can, and the whole package when it can't. A release that changes only the app's own code is a small download. One that changes Electron, ffmpeg or the player helper is larger. The first update of a portable copy is always the whole package (about 180 MB), because the zip doesn't include the package that a small update builds on.
 
 <!-- media:update-prompt -->
 ![The update window: the new version, its size, what is new and a Download button](docs/media/update-prompt.png)
