@@ -158,7 +158,7 @@ Players report a new song a moment before you hear it, and how long that takes d
 5. Press **Save**. The new cut applies from the next song change. Songs you already saved stay as they are.
 
 <!-- media:cut-calibration -->
-![The calibration window: the last five song changes as waveforms, with one line through the silence between the songs](docs/media/cut-calibration.png)
+![The calibration window with the last five song changes as waveforms: the line starts inside the music, is dragged into the silence between the songs, and the warnings go away](docs/media/cut-calibration.gif)
 <!-- /media:cut-calibration -->
 
 A suggestion needs three song changes with a silence they share. Songs that blend into each other have none, so there you place the line by ear. **Reset** brings back the defaults.

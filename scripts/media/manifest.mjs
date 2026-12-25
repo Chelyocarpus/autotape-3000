@@ -13,7 +13,7 @@ export const MEDIA_DIR = 'docs/media'
 export const WINDOW = { width: 860, height: 600 }
 
 /**
- * `kind: 'png'` is one still. `kind: 'gif'` is an animation made from the frames its scene records.
+ * `kind: 'png'` is one still. `kind: 'gif'` is an animation made from the frames its scene records under its id.
  * `alt` is the text a screen reader or a broken image shows, so it says what the picture shows.
  * `window` names the component of the window it shows, if it shows one (see NO_PICTURE).
  */
@@ -57,10 +57,10 @@ export const SHOTS = [
   },
   {
     id: 'cut-calibration',
-    kind: 'png',
-    file: 'cut-calibration.png',
+    kind: 'gif',
+    file: 'cut-calibration.gif',
     window: 'CutCalibration',
-    alt: 'The calibration window: the last five song changes as waveforms, with one line through the silence between the songs'
+    alt: 'The calibration window with the last five song changes as waveforms: the line starts inside the music, is dragged into the silence between the songs, and the warnings go away'
   },
   {
     id: 'update-prompt',
