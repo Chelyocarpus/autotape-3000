@@ -7,7 +7,7 @@ const KNOWN = new Map([
   ['308046b0af4a39cb', 'Firefox'],
   ['msedge', 'Microsoft Edge'],
   ['chrome', 'Google Chrome'],
-  ['chromium', 'Chromium (Spotify or similar)']
+  ['chromium', 'Chromium-based app']
 ])
 
 /**
@@ -16,7 +16,7 @@ const KNOWN = new Map([
  * - `Spotify.exe` → Spotify
  * - `SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify` → Spotify (a Store app: the part after the "!",
  *   or the package name when that part is only "App")
- * - `Chromium.SQMKDU6YP47IOPXUYE7XS6SN3I` → Chromium (Spotify or similar)
+ * - `Chromium.SQMKDU6YP47IOPXUYE7XS6SN3I` → Chromium-based app
  * - anything else is shown as it is
  */
 export function appName(appId: string): string {
