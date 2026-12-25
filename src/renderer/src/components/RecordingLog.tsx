@@ -308,6 +308,7 @@ function CompletenessRows({ entry }: { entry: RecordingEntry }) {
  */
 function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
   const file = describeFile(entry.filePath)
+  const kept = entry.keptFile ? describeFile(entry.keptFile) : null
   const album = entry.album?.trim()
   const note = savingNote(entry)
   return (
@@ -333,6 +334,8 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
         )}
         {file && <DetailRow label="File">{file.fileName}</DetailRow>}
         {file?.folder && <DetailRow label="Folder">{file.folder}</DetailRow>}
+        {kept && <DetailRow label="Kept file">{kept.fileName}</DetailRow>}
+        {kept?.folder && <DetailRow label="Kept in">{kept.folder}</DetailRow>}
         {entry.status !== 'ok' && (
           <DetailRow label={entry.status === 'error' ? 'Error' : 'Skipped'}>
             {entry.error || 'No reason given'}
@@ -505,6 +508,8 @@ function RecordingRow({
   filterMatchDelayMs?: number
 }) {
   const note = savingNote(entry)
+  /** The song, or the recording that was kept because it could not be saved. */
+  const onDisk = entry.filePath || entry.keptFile
   return (
     <div
       data-track-row
@@ -578,32 +583,32 @@ function RecordingRow({
 
         <div className="w-14 flex items-center justify-end gap-2">
         {entry.filePath && (
-          <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-amber-400 hover:bg-zinc-700/50"
-                  onClick={() => onTrimEntry(entry)}
-                  aria-label="Trim recording"
-                >
-                  <Scissors className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Trim recording</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-zinc-300 hover:bg-zinc-700/50"
-                  onClick={() => window.electronAPI.openPath(entry.filePath)}
-                  aria-label="Open file location"
-                >
-                  <Folder className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Open file location</TooltipContent>
-            </Tooltip>
-          </>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-amber-400 hover:bg-zinc-700/50"
+                onClick={() => onTrimEntry(entry)}
+                aria-label="Trim recording"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Trim recording</TooltipContent>
+          </Tooltip>
+        )}
+        {onDisk && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-zinc-300 hover:bg-zinc-700/50"
+                onClick={() => window.electronAPI.openPath(onDisk)}
+                aria-label={entry.filePath ? 'Open file location' : 'Open location of the kept recording'}
+              >
+                <Folder className="w-3.5 h-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{entry.filePath ? 'Open file location' : 'Open location of the kept recording'}</TooltipContent>
+          </Tooltip>
         )}
         </div>
       </div>

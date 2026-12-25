@@ -14,13 +14,13 @@ const ffmpeg: string = typeof ffmpegStatic === 'string' ? ffmpegStatic : ''
 /** What a recorder that starts now leaves behind when it stops: a file's content, or null for no file at all. */
 const capture = vi.hoisted(() => ({ dir: '', count: 0, leaves: '' as string | Buffer | null }))
 
-/** Moves of a file with this in its name that Windows still refuses, as for a file a virus scanner has open. */
-const refuse = vi.hoisted(() => ({ name: '', times: 0 }))
+/** Moves of a file whose name ends like this, to a place under `into`, that Windows still refuses. */
+const refuse = vi.hoisted(() => ({ name: '', into: '', times: 0 }))
 
 vi.mock('fs', async (original) => {
   const real = await original<typeof import('fs')>()
   const renameSync: typeof real.renameSync = (from, to) => {
-    if (refuse.times > 0 && String(from).endsWith(refuse.name)) {
+    if (refuse.times > 0 && String(from).endsWith(refuse.name) && String(to).startsWith(refuse.into)) {
       refuse.times--
       throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' })
     }
@@ -63,6 +63,9 @@ vi.mock('../AudioRecorder', async (original) => {
 import { SongFiles } from '../SongFiles'
 import { trimSong } from '../SongTrim'
 import { TrackSplitter } from '../TrackSplitter'
+import { UnsavedRecordings } from '../UnsavedRecordings'
+import { sweepOrphanedLosslessSources } from '../LosslessSourceCache'
+import { finishBeforeQuit } from '../quitWait'
 
 const OLD = 'the old song'
 const BROKEN = 'not a recording ffmpeg can read'
@@ -109,7 +112,7 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the 
     music = join(root, 'music')
     mkdirSync(music)
     capture.dir = root
-    refuse.times = 0
+    Object.assign(refuse, { name: '', into: '', times: 0 })
     vi.useFakeTimers({ toFake: ['Date'] })
   })
   afterEach(() => {
@@ -171,10 +174,10 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the 
 
   describe('a WAV song after a song change, whose recorder already ran during the song before', () => {
     /** "First" plays for 20 s, then "Second" for 10 s. The recorder of "Second" leaves 40 s, about 20 of them before the song. */
-    async function second(): Promise<RecordingEntry> {
+    async function second(keep?: UnsavedRecordings): Promise<RecordingEntry> {
       capture.leaves = silence(40)
       const gsmtc = new FakeGsmtc()
-      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService, new SongFiles(), keep && ((wav, song) => keep.keep(wav, song)))
       const rows: RecordingEntry[] = []
       splitter.on('error', () => {})
       splitter.on('recordingFinished', (row) => rows.push(row))
@@ -212,15 +215,105 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the 
       expect(readdirSync(music).sort()).toEqual(['Artist - First.wav', 'Artist - Second.wav'])
     }, 20_000)
 
-    it('is an error, never "saved", when the uncut recording cannot be moved either; the recording is not deleted', async () => {
-      Object.assign(refuse, { name: '', times: 1000 }) // every file
-      const row = await second()
-      expect(row).toMatchObject({ status: 'error', filePath: '', error: expect.stringContaining('EBUSY') })
+    it('is an error, never "saved", when the uncut recording cannot be moved either; the whole recording is kept', async () => {
+      Object.assign(refuse, { into: music, times: 1000 })
+      const row = await second(new UnsavedRecordings(join(root, 'unsaved')))
+      expect(row).toMatchObject({ status: 'error', filePath: '', error: expect.stringMatching(/^Couldn't save this song: Windows did not allow it\..* Its recording was kept/) })
       expect(row).not.toHaveProperty('savedUncut')
       expect(readdirSync(music)).toEqual([])
-      expect(readdirSync(capture.dir).filter((f) => f.endsWith('.wav')).map((f) => Math.round(lengthOf(join(capture.dir, f))))).toContain(40)
+      expect(row.keptFile).toMatch(/unsaved[\\/]Artist - Second \[.*\]\.wav$/)
+      expect(lengthOf(row.keptFile!)).toBeCloseTo(40, 0)
     }, 20_000)
   })
+
+  describe('a song that cannot be saved (#133)', () => {
+    async function unsaved(format: 'mp3' | 'wav', outputDir: string): Promise<RecordingEntry> {
+      capture.leaves = silence(10)
+      const gsmtc = new FakeGsmtc()
+      const keep = new UnsavedRecordings(join(root, 'unsaved'))
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService, new SongFiles(), (wav, song) => keep.keep(wav, song))
+      splitter.on('error', () => {})
+      const row = new Promise<RecordingEntry>((resolve) => splitter.once('recordingFinished', resolve))
+      splitter.startListening({
+        outputDir, format, bitrate: 192, deviceId: 'default', duplicateAction: 'overwrite', sessionFilter: 'auto', minSaveSeconds: 0
+      })
+      gsmtc.currentTrack = { ...nothing, artist: 'Artist', title: 'Song', isPlaying: true }
+      gsmtc.emit('trackChanged', nothing, gsmtc.currentTrack)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      vi.setSystemTime(Date.now() + 10_000)
+      await splitter.stopListening()
+      return row
+    }
+
+    it.each(['mp3', 'wav'] as const)('%s: is kept when its file is blocked for good, and the next start does not delete it', async (format) => {
+      Object.assign(refuse, { into: music, times: 1000 })
+      const row = await unsaved(format, music)
+      expect(row).toMatchObject({ status: 'error', filePath: '', keptFile: expect.any(String) })
+      sweepOrphanedLosslessSources()
+      expect(lengthOf(row.keptFile!)).toBeCloseTo(10, 0)
+      expect(readdirSync(music)).toEqual([])
+    }, 20_000)
+
+    it.each(['mp3', 'wav'] as const)('%s: is kept when the output folder is gone and cannot be made again', async (format) => {
+      writeFileSync(join(root, 'not a folder'), '')
+      const row = await unsaved(format, join(root, 'not a folder', 'music'))
+      expect(row).toMatchObject({ status: 'error', filePath: '' })
+      expect(lengthOf(row.keptFile!)).toBeCloseTo(10, 0)
+    })
+  })
+
+  it('sends one row, "saved", also when a listener fails on it', async () => {
+    capture.leaves = silence(10)
+    const gsmtc = new FakeGsmtc()
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const rows: RecordingEntry[] = []
+    splitter.on('error', () => {})
+    splitter.on('recordingFinished', (row) => {
+      rows.push(row)
+      throw new Error('the window is gone')
+    })
+    splitter.startListening({
+      outputDir: music, format: 'mp3', bitrate: 192, deviceId: 'default', duplicateAction: 'overwrite', sessionFilter: 'auto', minSaveSeconds: 0
+    })
+    gsmtc.currentTrack = { ...nothing, artist: 'Artist', title: 'Song', isPlaying: true }
+    gsmtc.emit('trackChanged', nothing, gsmtc.currentTrack)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    vi.setSystemTime(Date.now() + 10_000)
+    await splitter.stopListening()
+    expect(rows).toMatchObject([{ status: 'ok' }])
+  })
+
+  it('finishes a song that is still saving in the background before the app quits (#134)', async () => {
+    capture.leaves = silence(40)
+    const gsmtc = new FakeGsmtc()
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const rows: RecordingEntry[] = []
+    splitter.on('error', () => {})
+    splitter.on('recordingFinished', (row) => rows.push(row))
+    splitter.startListening({
+      outputDir: music, format: 'mp3', bitrate: 192, deviceId: 'default', duplicateAction: 'overwrite', sessionFilter: 'auto', minSaveSeconds: 0
+    })
+    const first = { ...nothing, artist: 'Artist', title: 'First', isPlaying: true }
+    gsmtc.currentTrack = first
+    gsmtc.emit('trackChanged', nothing, first)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    vi.setSystemTime(Date.now() + 20_000)
+    // "First" can't be moved for a moment, so it is still saving long after "Second" has been stopped.
+    Object.assign(refuse, { name: 'First.mp3.part', times: 3 })
+    const next = { ...first, title: 'Second' }
+    gsmtc.currentTrack = next
+    gsmtc.emit('trackChanged', first, next)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    await splitter.stopListening()
+    expect(rows.filter((row) => row.title === 'First')).toEqual([]) // what the app used to wait for
+    // An app that gives up waiting here knows which recording it must not lose.
+    await vi.waitFor(() => expect(splitter.recordingsBeingSaved.map((wav) => Math.round(lengthOf(wav)))).toEqual([40]))
+    expect(await finishBeforeQuit(() => splitter.stopListening(), () => splitter.isBusy)).toBe(true)
+    expect(rows.find((row) => row.title === 'First')).toMatchObject({ status: 'ok' })
+    expect(splitter.recordingsBeingSaved).toEqual([])
+    expect(readdirSync(music)).toContain('Artist - First.mp3')
+  }, 20_000)
 
   describe('while the same song is being written already (#72)', () => {
     it.each(['mp3', 'wav'] as const)('%s: a second save waits, and its recording is the one that stays', async (format) => {

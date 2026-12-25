@@ -8,6 +8,7 @@ import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction
 import { buildEncodeTags } from './MetadataTagger'
 import { encodeRecording, moveIntoPlace, placeSong, placeUncut } from './AudioEncoder'
 import { SongFiles } from './SongFiles'
+import { saveProblem } from './UnsavedRecordings'
 import { removeTempWav } from './TempFileRemoval'
 import type { SongSwitch } from './CutClips'
 import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, LOADING_PAUSE_MS, MAX_JUMP_CORRECTION_MS, MIN_PIECE_SEC, NEXT_AFTER_PAUSE_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
@@ -166,6 +167,8 @@ export class TrackSplitter extends EventEmitter {
   private _active = false
   /** Saves (encode + move into place) still running, including ones finishing in the background. */
   private _savesInFlight = 0
+  /** The captured WAVs of the songs that are being saved right now. */
+  private readonly _beingSaved = new Set<string>()
   private _currentTrack: GsmtcTrack | null = null
   /** When the current song's recorder was started. All cuts are counted from here. */
   private _recordingStartedAt = 0
@@ -230,8 +233,16 @@ export class TrackSplitter extends EventEmitter {
   private _flowId = 0
   private _beginInFlight = false
 
-  /** `_songFiles` knows which files are being written, and lets one write at a time touch each. */
-  constructor(private readonly _gsmtc: GsmtcService, private readonly _songFiles = new SongFiles()) {
+  /**
+   * `_songFiles` knows which files are being written, and lets one write at a time touch each.
+   * `_keepUnsaved` takes over the recording of a song that could not be saved and says where it is now, or
+   * null when there is none. It must not throw (see UnsavedRecordings).
+   */
+  constructor(
+    private readonly _gsmtc: GsmtcService,
+    private readonly _songFiles = new SongFiles(),
+    private readonly _keepUnsaved: (wavPath: string, song: GsmtcTrack) => Promise<string | null> = async () => null
+  ) {
     super()
     this._wireRecorderToSplitter(this._recorder)
   }
@@ -670,12 +681,61 @@ export class TrackSplitter extends EventEmitter {
     )
   }
 
-  /** Runs one save, counting it while it runs so isBusy sees saves that finish in the background. */
-  private _finalizeStoppedRecording(args: FinalizeArgs): Promise<void> {
+  /** The only copies of songs that are not saved yet, for an app that can't wait for them any longer. */
+  get recordingsBeingSaved(): string[] {
+    return [...this._beingSaved]
+  }
+
+  /**
+   * Runs one save and tells the list how it ended.
+   *
+   * Robustness / pitfalls guarded against:
+   * - An app update or a closed window cutting off a save in the background: it is counted while it runs, up
+   *   to and including its row, so isBusy sees it.
+   * - A song lost because it could not be saved (full disk, output drive gone, file blocked): whatever threw,
+   *   its recording is kept, and the row says why and where it is.
+   * - A saved song reported as failed because a listener threw: the row is sent after the save is over, and
+   *   the error is logged here, not passed on to the callers, which would add an error row.
+   */
+  private async _finalizeStoppedRecording(args: FinalizeArgs): Promise<void> {
     this._savesInFlight++
-    return this._finalizeStoppedRecordingCore(args).finally(() => {
+    this._beingSaved.add(args.tmpWav)
+    try {
+      let row: RecordingEntry | null
+      try {
+        row = await this._finalizeStoppedRecordingCore(args)
+      } catch (err) {
+        row = await this._unsavedRow(args, err)
+      }
+      try {
+        if (row) this.emit('recordingFinished', row)
+      } catch (err) {
+        logError(`[Splitter] a listener failed on the row of "${args.track.title}"`, err)
+      }
+    } finally {
+      this._beingSaved.delete(args.tmpWav)
       this._savesInFlight--
-    })
+    }
+  }
+
+  /** Keeps the recording of a song that could not be saved, and gives the row for the list. */
+  private async _unsavedRow({ entryId, track, tmpWav, durationSec, recordedAt }: FinalizeArgs, err: unknown): Promise<RecordingEntry> {
+    logError(`[Splitter] "${track.title}" could not be saved`, err)
+    const keptFile = await this._keepUnsaved(tmpWav, track)
+    return {
+      id: entryId,
+      artist: track.artist,
+      title: track.title,
+      album: track.album,
+      filePath: '',
+      albumArtFile: track.albumArtFile,
+      albumArtMime: track.albumArtMime,
+      durationSec,
+      status: 'error',
+      error: `Couldn't save this song: ${saveProblem(err)}.${keptFile ? ' Its recording was kept: use the folder button to find it.' : ''}`,
+      ...(keptFile ? { keptFile } : {}),
+      startedAt: recordedAt
+    }
   }
 
   /** True while a "stop after this song" request is waiting for the song to end. */
@@ -2378,7 +2438,7 @@ export class TrackSplitter extends EventEmitter {
    *   That holds without a known song length too. Only a song known to have played to its end is dropped
    *   for its missing start, although a stop or a pause came after it.
    * - Losing the old song to a failed save: with duplicateAction 'overwrite' it stays until the new file is
-   *   complete, and is then replaced in one step (see replaceSong). A failed save reports an error row.
+   *   complete, and is then replaced in one step (see replaceSong).
    * - Losing the new song because the old one can't be replaced (a player has it open): it is saved under
    *   the next free number, and its row has that path and says so (`oldFileKept`, see placeSong).
    * - A WAV song with the song before it in the file, shown as an ordinary one: the uncut recording is saved only
@@ -2393,7 +2453,7 @@ export class TrackSplitter extends EventEmitter {
    * - A partial copy hiding a whole one, or the reverse: duplicates are judged separately inside
    *   "_partial" (see resolveOutputPath), so replaying a song can still produce the whole version.
    */
-  private async _finalizeStoppedRecordingCore(args: FinalizeArgs): Promise<void> {
+  private async _finalizeStoppedRecordingCore(args: FinalizeArgs): Promise<RecordingEntry | null> {
     const { entryId, settings, track, recordedAt, tmpWav, durationSec, dropIfShortOnTrackChange } = args
     const { trimSec = 0, maxDurationSec } = args
     const cutLengthSec = args.keepToEnd ? undefined : maxDurationSec
@@ -2422,7 +2482,7 @@ export class TrackSplitter extends EventEmitter {
       if (!track.title || (track.sourceAppId && track.title === track.sourceAppId)) {
         log(`[Splitter] _finalize: DISCARD — no real title (title="${track.title}" sourceAppId="${track.sourceAppId}")`)
         try { unlinkSync(tmpWav) } catch { /* ignore */ }
-        return
+        return null
       }
 
       const minSaveSeconds = Number.isFinite(settings.minSaveSeconds)
@@ -2463,7 +2523,7 @@ export class TrackSplitter extends EventEmitter {
           error: reason,
           startedAt: recordedAt
         } satisfies RecordingEntry)
-        return
+        return null
       }
 
       // A song that is known to be missing its start or its end. A missing start is a fact without
@@ -2503,7 +2563,7 @@ export class TrackSplitter extends EventEmitter {
           error: `Not saved: ${what} (Settings → Songs → Incomplete songs)`,
           startedAt: recordedAt
         } satisfies RecordingEntry)
-        return
+        return null
       }
 
       // Re-resolve the path (in case settings changed or the pending track updated it)
@@ -2544,7 +2604,7 @@ export class TrackSplitter extends EventEmitter {
           error: TrackSplitter.DUPLICATE_SKIP_REASON,
           startedAt: recordedAt
         } satisfies RecordingEntry)
-        return
+        return null
       }
 
       // Past the discard/duplicate checks — an encode or disk write is about to
@@ -2572,31 +2632,11 @@ export class TrackSplitter extends EventEmitter {
         ...(oldFileKept ? { oldFileKept } : {}),
         ...(savedUncut ? { savedUncut } : {})
       })
-      await this._songFiles.save(outputPath, async () => {
+      return this._songFiles.save(outputPath, async (): Promise<RecordingEntry> => {
         // Subfolders are only created now, once the recording is certain to be saved — not
         // when the path was first worked out, which would leave empty folders behind for
         // recordings that are then skipped or discarded.
-        try {
-          ensureParentDir(outputPath)
-        } catch (dirErr) {
-          const message = dirErr instanceof Error ? dirErr.message : String(dirErr)
-          logError(`[Splitter] _finalize: could not create folder for "${track.title}"`, dirErr)
-          try { unlinkSync(tmpWav) } catch { /* ignore */ }
-          this.emit('recordingFinished', {
-            id: entryId,
-            artist: track.artist,
-            title: track.title,
-            album: track.album,
-            filePath: '',
-            albumArtFile: track.albumArtFile,
-            albumArtMime: track.albumArtMime,
-            durationSec,
-            status: 'error',
-            error: `Couldn't create the folder for this recording: ${message}`,
-            startedAt: recordedAt
-          } satisfies RecordingEntry)
-          return
-        }
+        ensureParentDir(outputPath)
         const formatSpec = getAudioFormat(settings.format)
         if (formatSpec.encoded) {
           log(`[Splitter] _finalize: SAVING ${formatSpec.id} "${track.title}" (${durationSec}s trimSec=${trimSec.toFixed(3)})`)
@@ -2605,55 +2645,23 @@ export class TrackSplitter extends EventEmitter {
           // actual write target, so the reservation above must continue to key on
           // the same value this stays equal to.
           const encodedPath = swapExtension(outputPath, formatSpec.id)
-          try {
-            // One ffmpeg run writes the audio, the tags and the cover; nothing touches the file after.
-            await encodeRecording({
-              format: formatSpec.id,
-              input: tmpWav,
-              output: encodedPath,
-              bitrateKbps: settings.bitrate,
-              startSec: trimSec,
-              durationSec: cutLengthSec,
-              tags: buildEncodeTags(track)
-            }, place)
-            if (formatSpec.lossy) {
-              // Kept for a quick retrim from the original instead of the lossy file; the cache deletes it.
-              LosslessSourceCache.register(savedPath, tmpWav, trimSec, cutLengthSec)
-            } else {
-              // A lossless file is its own source, so nothing will read this WAV again.
-              try { unlinkSync(tmpWav) } catch { /* ignore */ }
-            }
-            this.emit('recordingFinished', {
-              id: entryId,
-              artist: track.artist,
-              title: track.title,
-              album: track.album,
-              ...savedFields(),
-              albumArtFile: track.albumArtFile,
-              albumArtMime: track.albumArtMime,
-              durationSec,
-              status: 'ok',
-              startedAt: recordedAt,
-              ...completenessFields
-            } satisfies RecordingEntry)
-          } catch (encErr) {
-            logError(`[Splitter] _finalize: ${formatSpec.id} encode FAILED for "${track.title}"`, encErr)
-            // The encoder only ever writes a temp file and removes it when it fails, so there is no
-            // half-written song at encodedPath to clean up (and nothing of anyone else's to delete).
+          // One ffmpeg run writes the audio, the tags and the cover; nothing touches the file after. It only
+          // ever writes a temp file and removes it when it fails, so there is no half-written song to clean up.
+          await encodeRecording({
+            format: formatSpec.id,
+            input: tmpWav,
+            output: encodedPath,
+            bitrateKbps: settings.bitrate,
+            startSec: trimSec,
+            durationSec: cutLengthSec,
+            tags: buildEncodeTags(track)
+          }, place)
+          if (formatSpec.lossy) {
+            // Kept for a quick retrim from the original instead of the lossy file; the cache deletes it.
+            LosslessSourceCache.register(savedPath, tmpWav, trimSec, cutLengthSec)
+          } else {
+            // A lossless file is its own source, so nothing will read this WAV again.
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
-            this.emit('recordingFinished', {
-              id: entryId,
-              artist: track.artist,
-              title: track.title,
-              album: track.album,
-              filePath: '',
-              albumArtFile: track.albumArtFile,
-              albumArtMime: track.albumArtMime,
-              durationSec,
-              status: 'error',
-              error: describeError(encErr),
-              startedAt: recordedAt
-            } satisfies RecordingEntry)
           }
         } else {
           log(`[Splitter] _finalize: SAVING wav "${track.title}" (${durationSec}s trimSec=${trimSec.toFixed(3)})`)
@@ -2671,19 +2679,19 @@ export class TrackSplitter extends EventEmitter {
           } else {
             await moveIntoPlace(tmpWav, outputPath, place)
           }
-          this.emit('recordingFinished', {
-            id: entryId,
-            artist: track.artist,
-            title: track.title,
-            album: track.album,
-            ...savedFields(),
-            albumArtFile: track.albumArtFile,
-            albumArtMime: track.albumArtMime,
-            durationSec,
-            status: 'ok',
-            startedAt: recordedAt,
-            ...completenessFields
-          } satisfies RecordingEntry)
+        }
+        return {
+          id: entryId,
+          artist: track.artist,
+          title: track.title,
+          album: track.album,
+          ...savedFields(),
+          albumArtFile: track.albumArtFile,
+          albumArtMime: track.albumArtMime,
+          durationSec,
+          status: 'ok',
+          startedAt: recordedAt,
+          ...completenessFields
         }
       })
   }

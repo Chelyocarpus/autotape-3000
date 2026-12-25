@@ -161,8 +161,8 @@ describe('LosslessSourceCache', () => {
     const wrongSuffix = join(testTmpDir, 'autotape_sweep-c.txt')
     for (const p of [orphanA, orphanB, unrelated, wrongPrefix, wrongSuffix]) writeFileSync(p, 'x')
 
-    const { sweepOrphanedLosslessSources } = await import('../LosslessSourceCache')
-    sweepOrphanedLosslessSources()
+    const { sweepOrphanedLosslessSources, SWEEP_MIN_AGE_MS } = await import('../LosslessSourceCache')
+    sweepOrphanedLosslessSources(Date.now() + SWEEP_MIN_AGE_MS + 1_000)
 
     expect(existsSync(orphanA)).toBe(false)
     expect(existsSync(orphanB)).toBe(false)
@@ -171,13 +171,46 @@ describe('LosslessSourceCache', () => {
     expect(existsSync(wrongSuffix)).toBe(true)
   })
 
+  it('leaves a file alone that another running Autotape may still be saving', async () => {
+    const { sweepOrphanedLosslessSources, SWEEP_MIN_AGE_MS } = await import('../LosslessSourceCache')
+    const fresh = join(testTmpDir, 'autotape_fresh.wav')
+    writeFileSync(fresh, 'x')
+    sweepOrphanedLosslessSources()
+    sweepOrphanedLosslessSources(Date.now() + SWEEP_MIN_AGE_MS - 5_000)
+    expect(existsSync(fresh)).toBe(true)
+    // A clock that was set back must not keep files for ever.
+    sweepOrphanedLosslessSources(Date.now() - 86_400_000)
+    expect(existsSync(fresh)).toBe(false)
+  })
+
+  it('keeps the marked recording of a song that could not be saved for 30 days, then removes it with its mark', async () => {
+    const { sweepOrphanedLosslessSources, markKept } = await import('../LosslessSourceCache')
+    const wav = join(testTmpDir, 'autotape_kept.wav')
+    writeFileSync(wav, 'x')
+    expect(markKept(wav)).toBe(true)
+    const day = 86_400_000
+    sweepOrphanedLosslessSources(Date.now() + 29 * day)
+    sweepOrphanedLosslessSources(Date.now() - 2 * day) // the clock was set back
+    expect(existsSync(wav)).toBe(true)
+    sweepOrphanedLosslessSources(Date.now() + 31 * day)
+    expect(readdirSync(testTmpDir)).toEqual([])
+  })
+
+  it('removes a mark whose recording is gone', async () => {
+    const { sweepOrphanedLosslessSources, markKept } = await import('../LosslessSourceCache')
+    expect(markKept(join(testTmpDir, 'autotape_saved-after-all.wav'))).toBe(true)
+    writeFileSync(join(testTmpDir, 'other.wav.keep'), '')
+    sweepOrphanedLosslessSources()
+    expect(readdirSync(testTmpDir)).toEqual(['other.wav.keep'])
+  })
+
   it('only looks at the first MAX_SWEEP_ENTRIES names in a huge tmpdir and leaves the rest alone', async () => {
     const extra = 3
-    const { sweepOrphanedLosslessSources, MAX_SWEEP_ENTRIES } = await import('../LosslessSourceCache')
+    const { sweepOrphanedLosslessSources, MAX_SWEEP_ENTRIES, SWEEP_MIN_AGE_MS } = await import('../LosslessSourceCache')
     const names = Array.from({ length: MAX_SWEEP_ENTRIES + extra }, (_, i) => `autotape_big-${i}.wav`)
     for (const n of names) writeFileSync(join(testTmpDir, n), '')
 
-    sweepOrphanedLosslessSources()
+    sweepOrphanedLosslessSources(Date.now() + SWEEP_MIN_AGE_MS + 1_000)
 
     // Which names fall past the limit depends on the filesystem's listing order, so count them.
     expect(readdirSync(testTmpDir)).toHaveLength(extra)

@@ -536,7 +536,7 @@ describe('TrackSplitter', () => {
     await flush()
 
     expect(saving).toHaveLength(1)
-    expect(finished.map((e) => [e.id, e.status, e.error])).toEqual([[saving[0], 'error', 'EBUSY']])
+    expect(finished.map((e) => [e.id, e.status, e.error])).toEqual([[saving[0], 'error', "Couldn't save this song: EBUSY."]])
   })
 
   it('does not emit recordingFinalizing for a recording dropped below minSaveSeconds', async () => {
@@ -768,14 +768,15 @@ describe('TrackSplitter', () => {
     expect(vi.mocked(buildEncodeTags)).toHaveBeenCalledWith(expect.objectContaining({ title: 'Song A' }))
   })
 
-  it('still deletes the temp WAV immediately on an mp3 encode failure, without registering the lossless source cache', async () => {
+  it('keeps the recording when an mp3 encode fails and says where, without registering the lossless source cache', async () => {
     encodeMock.mockRejectedValueOnce(new Error('ffmpeg exploded'))
 
     const T0 = 6_500_000
     vi.setSystemTime(T0)
 
     const gsmtc = new FakeGsmtc(track({ isPlaying: false, title: '' }))
-    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+    const keep = vi.fn(async (_wav: string, _song: GsmtcTrack) => 'C:\\data\\unsaved\\kept.wav')
+    const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService, new SongFiles(), keep)
     const finished: RecordingEntry[] = []
     splitter.on('recordingFinished', (e) => finished.push(e))
 
@@ -790,12 +791,16 @@ describe('TrackSplitter', () => {
     await flush()
 
     expect(finished).toHaveLength(1)
-    expect(finished[0]).toMatchObject({ title: 'Song A', status: 'error' })
-    expect(unlinkSync).toHaveBeenCalled()
+    expect(finished[0]).toMatchObject({
+      title: 'Song A',
+      status: 'error',
+      keptFile: 'C:\\data\\unsaved\\kept.wav',
+      error: "Couldn't save this song: ffmpeg exploded. Its recording was kept: use the folder button to find it."
+    })
+    expect(keep).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('C:\\tmp\\rec-'), expect.objectContaining({ title: 'Song A' }))
+    // Neither the recording nor the song's own path (which could be another file by now) is deleted from here.
+    expect(unlinkSync).not.toHaveBeenCalled()
     expect(LosslessSourceCache.register).not.toHaveBeenCalled()
-    // The encoder only writes a temp file and removes it itself, so the song's own path (which could be
-    // another file by now) is never deleted from here.
-    expect(unlinkSync).not.toHaveBeenCalledWith('C:\\Music\\Artist A - Song A.mp3')
     expect(finished[0].filePath).toBe('')
   })
 
@@ -849,13 +854,13 @@ describe('TrackSplitter', () => {
       }
     })
 
-    it('deletes the temp WAV and reports the error when the encode fails, whatever the format', async () => {
+    it('reports the error and deletes nothing when the encode fails, whatever the format', async () => {
       encodeMock.mockRejectedValueOnce(new Error('ffmpeg exploded'))
       const finished = await recordTwoSongs(7_200_000)
 
       expect(finished[0]).toMatchObject({ status: 'error', filePath: '' })
       expect(LosslessSourceCache.register).not.toHaveBeenCalled()
-      expect(unlinkSync).toHaveBeenCalledTimes(1)
+      expect(unlinkSync).not.toHaveBeenCalled()
     })
   })
 

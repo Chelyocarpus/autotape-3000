@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, unlinkSync } from 'fs'
+import { existsSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { log, logWarn } from './log'
+import { log, logError, logWarn } from './log'
 
 /**
  * Max number of finalized MP3 recordings' lossless WAV sources retained at once.
@@ -131,6 +131,30 @@ const ORPHAN_PREFIX = 'autotape_'
 const ORPHAN_SUFFIX = '.wav'
 /** Defensive cap on how many tmpdir entries a single sweep will process. */
 export const MAX_SWEEP_ENTRIES = 5000
+/** A file written to this recently can belong to an Autotape that is still running. */
+export const SWEEP_MIN_AGE_MS = 10 * 60_000
+/** `<wav>.keep` says that the WAV is the only copy of a song that could not be saved (see UnsavedRecordings). */
+export const KEEP_MARK = '.keep'
+const KEEP_MARKED_MS = 30 * 24 * 60 * 60_000
+
+/**
+ * Marks a temp WAV so that later starts leave it alone.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A mark that can't be written (full disk, no permission): logged, and false, so the caller doesn't promise
+ *   that the file stays.
+ * - Marking twice: the empty mark is written over itself.
+ */
+export function markKept(wavPath: string): boolean {
+  try {
+    writeFileSync(wavPath + KEEP_MARK, '')
+    log(`[LosslessSourceCache] stays in the temp folder for 30 days: ${wavPath}`)
+    return true
+  } catch (err) {
+    logError(`[LosslessSourceCache] could not mark ${wavPath}; a later start will delete it`, err)
+    return false
+  }
+}
 
 /**
  * Delete leftover autotape_*.wav temp files in os.tmpdir() from a prior
@@ -147,10 +171,14 @@ export const MAX_SWEEP_ENTRIES = 5000
  *   so it never touches unrelated files that happen to share the temp dir.
  * - Per-file deletion is best-effort (a file may be in use or already gone);
  *   one failure doesn't abort the sweep of the rest.
+ * - A song that another Autotape is still saving: after its window is closed it can go on for a while, and the
+ *   app can be started again meanwhile. Files written to in the last SWEEP_MIN_AGE_MS stay for a later start.
+ * - The only copy of a song that could not be saved: a marked file stays for 30 days, then it and its mark go.
+ *   A mark whose file is gone (saved after all, or taken by the user) goes at the next start.
  * - Directory listing is clamped to MAX_SWEEP_ENTRIES so an unexpectedly huge
  *   or adversarial tmpdir can't turn this into an unbounded scan.
  */
-export function sweepOrphanedLosslessSources(): void {
+export function sweepOrphanedLosslessSources(now = Date.now()): void {
   const dir = tmpdir()
   let entries: string[]
   try {
@@ -160,12 +188,25 @@ export function sweepOrphanedLosslessSources(): void {
     return
   }
 
+  const marks = new Set(entries.filter((name) => name.startsWith(ORPHAN_PREFIX) && name.endsWith(ORPHAN_SUFFIX + KEEP_MARK)))
   for (const name of entries.slice(0, MAX_SWEEP_ENTRIES)) {
     if (!name.startsWith(ORPHAN_PREFIX) || !name.endsWith(ORPHAN_SUFFIX)) continue
+    const path = join(dir, name)
+    const marked = marks.has(name + KEEP_MARK)
     try {
-      unlinkSync(join(dir, name))
+      const age = now - statSync(path).mtimeMs
+      // An age below zero is a clock that was set back. A marked file is safe from that; an unmarked one must
+      // not stay for ever because of it.
+      if (marked ? age < KEEP_MARKED_MS : age > -60_000 && age < SWEEP_MIN_AGE_MS) continue
+      unlinkSync(path)
+      if (marked) unlinkSync(path + KEEP_MARK)
     } catch {
       // best-effort — file may be in use or already gone
     }
+  }
+  const files = new Set(entries)
+  for (const mark of [...marks].slice(0, MAX_SWEEP_ENTRIES)) {
+    if (files.has(mark.slice(0, -KEEP_MARK.length))) continue
+    try { unlinkSync(join(dir, mark)) } catch { /* the next start tries again */ }
   }
 }

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A file that is blocked for a moment no longer spoils a song** A virus scanner can briefly hold a new file. A WAV could then be saved with the song before it still in the file, and other songs could lose their cover. Autotape now waits and tries again.
+- **A song that can't be saved is no longer thrown away** This happened when the disk was full or the output drive was gone. Autotape now keeps the whole recording in a folder named `unsaved`. The list says why the song wasn't saved, and its folder button takes you to the recording.
+- **Closing Autotape no longer cuts off a song that is still being saved** The window closes right away, and Autotape ends once the song is saved, or after two and a half minutes at the latest.
 
 ## [2.7.5] - 2026-12-24
 

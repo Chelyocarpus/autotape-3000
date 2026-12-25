@@ -37,6 +37,7 @@ A Windows desktop app that records system audio per track. It watches the Window
 - **Mid-song start**: press record partway into a song and choose to restart it, wait for the next one, or record from here. Songs saved from the middle are marked as started late
 - **Whole-song check**: each saved song shows a mark for complete, started late, skipped early, cut off, or not checked when your player doesn't report the song's length
 - **Incomplete songs**: keep songs that miss their start or end like the rest, move them to a `_partial` folder, or don't save them
+- **Kept when saving fails**: if the disk is full or the output drive is gone, the recording moves to a folder in Autotape's data folder, and its row in the list takes you there
 
 ---
 
@@ -200,6 +201,18 @@ All settings are in the **Settings** tab:
 ---
 
 ## Troubleshooting
+
+### A song could not be saved
+
+If a song can't be saved, for example because the disk is full or the output drive is gone, its row in the list says why. Autotape keeps the whole recording as a WAV file, which can also have sound from before the song. The folder button in the row takes you to it. The files are here:
+
+```
+%APPDATA%\autotape3000\unsaved
+```
+
+The portable version keeps them in `Autotape3000-data\unsaved` next to the exe instead. Copy what you need and delete the rest. When the folder grows past 5 GB, Autotape deletes the oldest recordings in it. If a recording can't be moved there, Autotape tries to leave it in the Windows temp folder for 30 days, with a name that starts with `autotape_`. The row only says that a recording was kept when that worked. Autotape does the same with a song that is still not saved two and a half minutes after you closed the window.
+
+### Log file
 
 Autotape writes a log file you can attach to a bug report:
 

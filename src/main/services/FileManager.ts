@@ -47,7 +47,7 @@ function sanitize(s: string): string {
   return /^\.+$/.test(cleaned) ? '' : cleaned
 }
 
-function buildBaseName(artist: string, title: string): string {
+export function buildBaseName(artist: string, title: string): string {
   const a = sanitize(artist) || 'Unknown Artist'
   const t = sanitize(title) || 'Unknown Title'
   return `${a} - ${t}`

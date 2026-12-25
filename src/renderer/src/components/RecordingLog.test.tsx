@@ -595,6 +595,24 @@ describe('RecordingLog: a song saved next to the old file it should have replace
   })
 })
 
+describe('RecordingLog: a song that could not be saved (#133)', () => {
+  const failed = { id: '1', title: 'Song', artist: 'Band', filePath: '', status: 'error' as const, error: "Couldn't save this song: the disk is full." }
+
+  it('opens the place of the recording that was kept, which cannot be trimmed', () => {
+    const openPath = vi.spyOn(window.electronAPI, 'openPath')
+    renderWithTooltip(<RecordingLog entries={[entry({ ...failed, keptFile: 'C:\\data\\unsaved\\Band - Song.wav' })]} onTrimEntry={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open location of the kept recording' }))
+    expect(openPath).toHaveBeenCalledExactlyOnceWith('C:\\data\\unsaved\\Band - Song.wav')
+    expect(screen.queryByRole('button', { name: 'Trim recording' })).not.toBeInTheDocument()
+    openPath.mockRestore()
+  })
+
+  it('has no folder button when nothing was kept', () => {
+    renderWithTooltip(<RecordingLog entries={[entry(failed)]} onTrimEntry={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /open .*location/i })).not.toBeInTheDocument()
+  })
+})
+
 describe('RecordingLog: a recording that could not be cut to its song', () => {
   const uncut = { id: '1', title: 'Song', artist: 'Band', filePath: 'C:\\Music\\Song.wav', durationSec: 150, savedUncut: true }
 

@@ -14,9 +14,11 @@ import { TrackSplitter } from './services/TrackSplitter'
 import { CutClips } from './services/CutClips'
 import { AudioRecorder } from './services/AudioRecorder'
 import { SongFiles } from './services/SongFiles'
+import { UnsavedRecordings } from './services/UnsavedRecordings'
+import { finishBeforeQuit } from './services/quitWait'
 import { trimSong } from './services/SongTrim'
 import { AUDIO_FORMATS } from '../shared/audioFormats'
-import { LosslessSourceCache, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
+import { LosslessSourceCache, markKept, sweepOrphanedLosslessSources } from './services/LosslessSourceCache'
 import { startArtworkTempCleanup } from './services/ArtworkTempCleanup'
 import { listAudioDevices } from './services/AudioDevices'
 import { loadSettings, saveSettings } from './services/SettingsStore'
@@ -133,14 +135,17 @@ let _flushWindowState: (() => void) | null = null
 const gsmtcService = new GsmtcService()
 /** Shared, so a save and a trim of the same song never run at once. */
 const songFiles = new SongFiles()
-const trackSplitter = new TrackSplitter(gsmtcService, songFiles)
+/** Where the recording of a song goes that could not be saved. In portable mode this is next to the exe. */
+const unsavedRecordings = new UnsavedRecordings(join(app.getPath('userData'), 'unsaved'))
+const trackSplitter = new TrackSplitter(gsmtcService, songFiles, (wavPath, song) => unsavedRecordings.keep(wavPath, song))
+/** A song or a trim is being written, or recording is on: the app must not quit now. */
+const isBusy = (): boolean => trackSplitter.isBusy || songFiles.isTrimming
 const cutClips = new CutClips()
 
 const updateService = new UpdateService({
   createManager: createUpdateManager,
   currentVersion: app.getVersion(),
-  // An update must not quit the app halfway through a trim either.
-  isBusy: () => trackSplitter.isBusy || songFiles.isTrimming,
+  isBusy,
   quit: () => app.quit(),
   pending: {
     read: () => {
@@ -837,7 +842,11 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', async () => {
-  await trackSplitter.stopListening()
+  // An earlier song can still be saving in the background. There is no window by now, so this can't be seen.
+  if (!(await finishBeforeQuit(() => trackSplitter.stopListening(), isBusy))) {
+    // Quitting cuts these saves off, so their recordings must outlast the next start.
+    for (const wavPath of trackSplitter.recordingsBeingSaved) markKept(wavPath)
+  }
   gsmtcService.stop()
   // Window state is already flushed in mainWindow.on('closed') above
   if (process.platform !== 'darwin') app.quit()

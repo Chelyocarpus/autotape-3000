@@ -156,6 +156,8 @@ export interface RecordingEntry {
   oldFileKept?: boolean
   /** The recording could not be cut to its song (WAV), so the file can also hold sound from before it. */
   savedUncut?: boolean
+  /** For a song that could not be saved: where its whole recording is kept instead (see UnsavedRecordings). */
+  keptFile?: string
 }
 
 /** How much of the song playing now has been recorded. */
