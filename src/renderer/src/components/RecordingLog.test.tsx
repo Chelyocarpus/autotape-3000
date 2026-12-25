@@ -595,6 +595,29 @@ describe('RecordingLog: a song saved next to the old file it should have replace
   })
 })
 
+describe('RecordingLog: a recording that could not be cut to its song', () => {
+  const uncut = { id: '1', title: 'Song', artist: 'Band', filePath: 'C:\\Music\\Song.wav', durationSec: 150, savedUncut: true }
+
+  it.each([
+    ['with no old file', {}, false],
+    ['next to an old file', { oldFileKept: true }, true]
+  ])('says that it is not cut, and does not blame another program (%s)', (_when, extra, oldStays) => {
+    const { rerender } = renderWithTooltip(<RecordingLog entries={[]} onTrimEntry={vi.fn()} />)
+    rerender(
+      <TooltipProvider>
+        <RecordingLog entries={[entry({ ...uncut, ...extra })]} onTrimEntry={vi.fn()} />
+      </TooltipProvider>
+    )
+    for (const place of [screen.getByTestId('saved-uncut'), screen.getByRole('status')]) {
+      expect(place).toHaveTextContent('Saved without cutting: the file can also have sound from before this song')
+      expect(place).not.toHaveTextContent('Another program')
+      if (oldStays) expect(place).toHaveTextContent('The old file is still there')
+      else expect(place).not.toHaveTextContent('old file')
+    }
+    expect(screen.queryByTestId('old-file-kept')).not.toBeInTheDocument()
+  })
+})
+
 describe('RecordingLog: was the whole song recorded', () => {
   const saved = { filePath: 'C:\\a.mp3', durationSec: 150 }
 

@@ -14,6 +14,20 @@ const ffmpeg: string = typeof ffmpegStatic === 'string' ? ffmpegStatic : ''
 /** What a recorder that starts now leaves behind when it stops: a file's content, or null for no file at all. */
 const capture = vi.hoisted(() => ({ dir: '', count: 0, leaves: '' as string | Buffer | null }))
 
+/** Moves of a file with this in its name that Windows still refuses, as for a file a virus scanner has open. */
+const refuse = vi.hoisted(() => ({ name: '', times: 0 }))
+
+vi.mock('fs', async (original) => {
+  const real = await original<typeof import('fs')>()
+  const renameSync: typeof real.renameSync = (from, to) => {
+    if (refuse.times > 0 && String(from).endsWith(refuse.name)) {
+      refuse.times--
+      throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' })
+    }
+    real.renameSync(from, to)
+  }
+  return { ...real, default: { ...real, renameSync }, renameSync }
+})
 vi.mock('electron', () => ({ powerSaveBlocker: { start: vi.fn(() => 1), stop: vi.fn() } }))
 vi.mock('../FfmpegResolver', async () => {
   const { default: bundled } = await import('ffmpeg-static')
@@ -95,6 +109,7 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the 
     music = join(root, 'music')
     mkdirSync(music)
     capture.dir = root
+    refuse.times = 0
     vi.useFakeTimers({ toFake: ['Date'] })
   })
   afterEach(() => {
@@ -142,17 +157,70 @@ describe.skipIf(ffmpeg === '' || !existsSync(ffmpeg))('saving with "Replace the 
     writeFileSync(join(music, 'Artist - Song.wav'), OLD)
     const row = await record('wav', BROKEN)
     expect(read('Artist - Song.wav')).toBe(OLD)
-    expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Song (2).wav'), oldFileKept: true })
+    expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Song (2).wav'), oldFileKept: true, savedUncut: true })
     expect(read('Artist - Song (2).wav')).toBe(BROKEN)
     expect(readdirSync(music)).toHaveLength(2)
   }, 20_000)
 
   it('wav: saves a recording that cannot be cut under its own name when there is no old song', async () => {
     const row = await record('wav', BROKEN)
-    expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Song.wav') })
+    expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Song.wav'), savedUncut: true })
     expect(row).not.toHaveProperty('oldFileKept')
     expect(readdirSync(music)).toEqual(['Artist - Song.wav'])
   }, 20_000)
+
+  describe('a WAV song after a song change, whose recorder already ran during the song before', () => {
+    /** "First" plays for 20 s, then "Second" for 10 s. The recorder of "Second" leaves 40 s, about 20 of them before the song. */
+    async function second(): Promise<RecordingEntry> {
+      capture.leaves = silence(40)
+      const gsmtc = new FakeGsmtc()
+      const splitter = new TrackSplitter(gsmtc as unknown as GsmtcService)
+      const rows: RecordingEntry[] = []
+      splitter.on('error', () => {})
+      splitter.on('recordingFinished', (row) => rows.push(row))
+      splitter.startListening({
+        outputDir: music, format: 'wav', bitrate: 192, deviceId: 'default', duplicateAction: 'overwrite', sessionFilter: 'auto', minSaveSeconds: 0
+      })
+      let playing = nothing
+      for (const [title, sec] of [['First', 20], ['Second', 10]] as const) {
+        const next = { ...nothing, artist: 'Artist', title, isPlaying: true }
+        gsmtc.currentTrack = next
+        gsmtc.emit('trackChanged', playing, next)
+        playing = next
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        vi.setSystemTime(Date.now() + sec * 1000)
+      }
+      await splitter.stopListening()
+      await vi.waitFor(() => expect(rows).toHaveLength(2), { timeout: 10_000 })
+      return rows.find((row) => row.title === 'Second')!
+    }
+
+    it('is saved cut when the move of the cut file is refused for a moment', async () => {
+      Object.assign(refuse, { name: 'Second.wav.part', times: 2 })
+      const row = await second()
+      expect(refuse.times).toBe(0)
+      expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Second.wav') })
+      expect(row).not.toHaveProperty('savedUncut')
+      expect(lengthOf(row.filePath)).toBeLessThan(21)
+    }, 20_000)
+
+    it('is saved whole, and says so, when the cut file can never be moved', async () => {
+      Object.assign(refuse, { name: 'Second.wav.part', times: 1000 })
+      const row = await second()
+      expect(row).toMatchObject({ status: 'ok', filePath: join(music, 'Artist - Second.wav'), savedUncut: true })
+      expect(lengthOf(row.filePath)).toBeCloseTo(40, 0)
+      expect(readdirSync(music).sort()).toEqual(['Artist - First.wav', 'Artist - Second.wav'])
+    }, 20_000)
+
+    it('is an error, never "saved", when the uncut recording cannot be moved either; the recording is not deleted', async () => {
+      Object.assign(refuse, { name: '', times: 1000 }) // every file
+      const row = await second()
+      expect(row).toMatchObject({ status: 'error', filePath: '', error: expect.stringContaining('EBUSY') })
+      expect(row).not.toHaveProperty('savedUncut')
+      expect(readdirSync(music)).toEqual([])
+      expect(readdirSync(capture.dir).filter((f) => f.endsWith('.wav')).map((f) => Math.round(lengthOf(join(capture.dir, f))))).toContain(40)
+    }, 20_000)
+  })
 
   describe('while the same song is being written already (#72)', () => {
     it.each(['mp3', 'wav'] as const)('%s: a second save waits, and its recording is the one that stays', async (format) => {

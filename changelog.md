@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.6] - 2026-12-25
+
+### Changed
+
+- **The list says when a WAV recording couldn't be cut to its song** Such a file can also have sound from before the song. You can trim it in the list.
+
+### Fixed
+
+- **A file that is blocked for a moment no longer spoils a song** A virus scanner can briefly hold a new file. A WAV could then be saved with the song before it still in the file, and other songs could lose their cover. Autotape now waits and tries again.
+
 ## [2.7.5] - 2026-12-24
 
 ### Added

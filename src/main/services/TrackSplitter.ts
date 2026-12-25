@@ -6,7 +6,7 @@ import { AudioRecorder } from './AudioRecorder'
 import { LosslessSourceCache } from './LosslessSourceCache'
 import { ensureParentDir, resolveOutputPath, swapExtension, type DuplicateAction, type MediaFormat } from './FileManager'
 import { buildEncodeTags } from './MetadataTagger'
-import { encodeRecording, placeSong, placeUncut } from './AudioEncoder'
+import { encodeRecording, moveIntoPlace, placeSong, placeUncut } from './AudioEncoder'
 import { SongFiles } from './SongFiles'
 import { removeTempWav } from './TempFileRemoval'
 import type { SongSwitch } from './CutClips'
@@ -2381,6 +2381,9 @@ export class TrackSplitter extends EventEmitter {
    *   complete, and is then replaced in one step (see replaceSong). A failed save reports an error row.
    * - Losing the new song because the old one can't be replaced (a player has it open): it is saved under
    *   the next free number, and its row has that path and says so (`oldFileKept`, see placeSong).
+   * - A WAV song with the song before it in the file, shown as an ordinary one: the uncut recording is saved only
+   *   when cutting it or moving the cut file has failed for good, because the alternative is to lose it. Its row
+   *   then says so (`savedUncut`).
    * - Duplicate checks at the start of a recording look at the normal folder only (they cannot know
    *   yet whether the song will end up partial), so with duplicateAction 'skip' a whole copy that
    *   already exists also stops a partial recording of the same song from starting.
@@ -2557,15 +2560,17 @@ export class TrackSplitter extends EventEmitter {
       // With 'overwrite' they do share it: the later one waits, then replaces the earlier (#72).
       let savedPath = outputPath
       let oldFileKept = false
+      let savedUncut = false
       const placeWith = (how: typeof placeSong) => (from: string, to: string): void => {
         savedPath = how(from, to, () => resolveOutputPath({ ...target, duplicateAction: 'increment' }))
         oldFileKept = savedPath !== to
         this._songFiles.replaced(savedPath)
       }
       const place = placeWith(placeSong)
-      const savedFields = (): Pick<RecordingEntry, 'filePath' | 'oldFileKept'> => ({
+      const savedFields = (): Pick<RecordingEntry, 'filePath' | 'oldFileKept' | 'savedUncut'> => ({
         filePath: savedPath,
-        ...(oldFileKept ? { oldFileKept } : {})
+        ...(oldFileKept ? { oldFileKept } : {}),
+        ...(savedUncut ? { savedUncut } : {})
       })
       await this._songFiles.save(outputPath, async () => {
         // Subfolders are only created now, once the recording is certain to be saved — not
@@ -2656,13 +2661,15 @@ export class TrackSplitter extends EventEmitter {
             // Trim pre-roll / clamp duration via stream-copy (no re-encode).
             try {
               await AudioRecorder.trimWav(tmpWav, outputPath, trimSec, cutLengthSec, place)
-            } catch {
+            } catch (cutErr) {
               // Fallback: save untrimmed if trim failed, but never over an old song.
-              placeWith(placeUncut)(tmpWav, outputPath)
+              logError(`[Splitter] _finalize: "${track.title}" could not be cut, saving the whole recording`, cutErr)
+              await moveIntoPlace(tmpWav, outputPath, placeWith(placeUncut))
+              savedUncut = true
             }
             try { unlinkSync(tmpWav) } catch { /* ignore */ }
           } else {
-            place(tmpWav, outputPath)
+            await moveIntoPlace(tmpWav, outputPath, place)
           }
           this.emit('recordingFinished', {
             id: entryId,

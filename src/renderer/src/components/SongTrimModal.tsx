@@ -625,7 +625,8 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     setSaveError(null)
     try {
       const result = await window.electronAPI.trimApply(entry.filePath, startSec, endSec)
-      onSaved({ ...entry, durationSec: result.durationSec })
+      // The file now holds the part that was picked here, so "not cut" no longer applies.
+      onSaved({ ...entry, durationSec: result.durationSec, savedUncut: undefined })
     } catch (err: unknown) {
       console.error('[SongTrimModal] save failed', err)
       // Electron puts its own words before a message from the main process.

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../FfmpegResolver', () => ({
   getFfmpegPath: () => 'C:\\fake\\ffmpeg.exe',
@@ -17,10 +17,12 @@ vi.mock('fs', () => {
   const renameSync = vi.fn()
   const statSync = vi.fn()
   const unlinkSync = vi.fn()
-  return { renameSync, statSync, unlinkSync, default: { renameSync, statSync, unlinkSync } }
+  const chmodSync = vi.fn()
+  return { renameSync, statSync, unlinkSync, chmodSync, default: { renameSync, statSync, unlinkSync, chmodSync } }
 })
 
-import { renameSync, statSync, unlinkSync } from 'fs'
+import { chmodSync, renameSync, statSync, unlinkSync } from 'fs'
+import { logWarn } from '../log'
 import { buildEncodeArgs, encodeRecording, retrimFile, sanitizeTagValue, type EncodeRequest } from '../AudioEncoder'
 
 type ExecFileCallback = (err: Error | null, stdout?: string, stderr?: string) => void
@@ -301,6 +303,70 @@ describe('encodeRecording', () => {
 
     await expect(encodeRecording(request())).rejects.toThrow(/EPERM/)
     expect(unlinkSync).toHaveBeenLastCalledWith('C:\\Music\\song.mp3.part')
+  })
+
+  describe('when Windows refuses to move the finished song (a virus scanner has it open)', () => {
+    const refused = (code = 'EBUSY'): Error => Object.assign(new Error(`${code}: resource busy or locked, rename`), { code })
+    const withCover = (): EncodeRequest => request({ tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } })
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.mocked(statSync).mockReturnValue({ size: 1000, mode: 0o666 } as ReturnType<typeof statSync>) // not write-protected
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.mocked(chmodSync).mockReset()
+    })
+
+    it.each(['EBUSY', 'EPERM', 'EACCES'])('tries the move again after %s and keeps the cover: one encode, not two', async (code) => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementationOnce(() => { throw refused(code) })
+      const saved = encodeRecording(withCover())
+      await vi.advanceTimersByTimeAsync(5_000)
+      await saved
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      expect(argsOf(0)).toContain('C:\\Temp\\art.jpg')
+      expect(renameSync).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives up after about two seconds with the reason, without encoding again', async () => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused() })
+      const failed = expect(encodeRecording(withCover())).rejects.toMatchObject({ message: expect.stringContaining('EBUSY'), code: 'EBUSY' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      expect(renameSync).toHaveBeenCalledTimes(5)
+      expect(unlinkSync).toHaveBeenLastCalledWith('C:\\Music\\song.mp3.part')
+    })
+
+    it('logs it when the write protection of the old song cannot be put back, and still reports the move', async () => {
+      nextRun()
+      vi.mocked(statSync).mockReturnValue({ size: 1000, mode: 0o444 } as ReturnType<typeof statSync>)
+      vi.mocked(renameSync).mockImplementation(() => { throw refused('EPERM') })
+      vi.mocked(chmodSync).mockImplementation((_path, mode) => { if (mode === 0o444) throw refused('EACCES') })
+      const failed = expect(encodeRecording(request())).rejects.toMatchObject({ code: 'EPERM' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('write protection'), expect.objectContaining({ code: 'EACCES' }))
+    })
+
+    it.each(['ENOENT', 'ENOSPC', 'EXDEV'])('does not wait for something that will not pass (%s)', async (code) => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused(code) })
+      await expect(encodeRecording(withCover())).rejects.toMatchObject({ code })
+      expect(renameSync).toHaveBeenCalledTimes(1)
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a trim does not compress the song a second time from the MP3 itself', async () => {
+      nextProbe(PROBE_192)
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused() })
+      const failed = expect(retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })).rejects.toMatchObject({ code: 'EBUSY' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(execFileMock).toHaveBeenCalledTimes(2) // the bitrate probe and one encode
+    })
   })
 
   it('clears a temp file left by an earlier crash before it starts', async () => {

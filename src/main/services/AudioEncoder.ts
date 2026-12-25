@@ -35,6 +35,8 @@ export type PlaceFile = (from: string, to: string) => void
 
 /** An encode or a trim of a few minutes of audio is seconds; this only stops a hung ffmpeg. */
 const FFMPEG_TIMEOUT_MS = 120_000
+/** How long to wait before each new try at a move that Windows refused, about two seconds in all. */
+const MOVE_RETRY_MS = [100, 300, 600, 1000]
 /** A tag value longer than this is cut: it is a title, not a document, and every value is a command-line argument. */
 const MAX_TAG_LENGTH = 1024
 
@@ -165,8 +167,18 @@ function runFfmpeg(binary: string, args: string[]): Promise<void> {
   })
 }
 
-/** Trying again cannot help: ffmpeg timed out or cannot be started. */
+/** The finished file is fine, but it could not be moved to its final name. Has the message and code of the move's own error. */
+export class MoveError extends Error {
+  readonly code?: string
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.code = (cause as NodeJS.ErrnoException | undefined)?.code
+  }
+}
+
+/** Running ffmpeg again cannot help: it timed out, cannot be started, or did its work and only the move failed. */
 function isHopeless(err: unknown): boolean {
+  if (err instanceof MoveError) return true
   const e = err as NodeJS.ErrnoException & { killed?: boolean }
   return e.killed === true || e.code === 'ENOENT'
 }
@@ -195,7 +207,12 @@ export function replaceSong(tmpPath: string, finalPath: string): void {
     try {
       renameSync(tmpPath, finalPath)
     } catch (again) {
-      try { chmodSync(finalPath, 0o444) } catch { /* the rename's own error says more */ }
+      try {
+        chmodSync(finalPath, 0o444)
+      } catch (err) {
+        // The caller gets the rename's own error, which says more.
+        logWarn('[AudioEncoder] the write protection of the old song could not be put back', err)
+      }
       throw again
     }
   }
@@ -251,6 +268,33 @@ export function placeUncut(tmpPath: string, finalPath: string, nextFreePath: () 
   return path
 }
 
+/**
+ * Move a finished file with `place`, and try again for about two seconds while Windows refuses it: a virus
+ * scanner or the search index often has a new file open for a moment.
+ *
+ * Robustness / pitfalls guarded against:
+ * - A good file given up for a lock that lasts a moment: refused moves (EPERM, EACCES, EBUSY) are tried again.
+ *   Another problem (full disk, folder gone) is reported at once.
+ * - Waiting for ever: MOVE_RETRY_MS bounds the number of tries. Then the last error is thrown as a MoveError.
+ * - Moving twice: a try that throws has moved nothing, so the next one starts from the same state. `place` looks
+ *   at the target and asks for a free name again each time, because both can have changed during the wait.
+ * - A failed move taken for a failed ffmpeg run, which made callers do or drop good work: only a move throws MoveError.
+ * - Another write to the target during the wait: not handled here, callers hold the path (SongFiles).
+ */
+export async function moveIntoPlace(from: string, to: string, place: PlaceFile): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      place(from, to)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code
+      const refused = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+      if (!refused || tries >= MOVE_RETRY_MS.length) throw new MoveError(err)
+      await new Promise((resolve) => setTimeout(resolve, MOVE_RETRY_MS[tries]))
+    }
+  }
+}
+
 function exists(path: string): boolean {
   try {
     statSync(path)
@@ -279,8 +323,9 @@ function isWriteProtected(path: string): boolean {
  *   checked afterwards, and a missing or empty one is an error.
  * - A leftover temp file after a failure: it is removed on every error path (a stale one from an
  *   earlier crash is cleared first, so it can never be mistaken for this run's output).
- * - The rename failing (the destination is open in a player, no permission): reported as the error,
- *   and the temp file is removed, so nothing is left half-done and the caller does not say "saved".
+ * - The rename failing (the destination is open in a player, no permission): tried again for a moment, then
+ *   reported as a MoveError (see moveIntoPlace), and the temp file is removed, so nothing is left half-done
+ *   and the caller does not say "saved".
  *   How it is moved is up to `place`: a trim keeps to a plain rename, so it never changes a
  *   write-protected song or makes a second one; a new recording can use placeSong.
  * - A concurrent write to the same `finalPath`: not handled here. Callers hold the path (the splitter
@@ -298,7 +343,7 @@ export async function runToTempThenReplace(
     await runFfmpeg(binary, args)
     const size = statSync(tmpPath).size
     if (size <= 0) throw new Error('ffmpeg produced an empty file')
-    place(tmpPath, finalPath)
+    await moveIntoPlace(tmpPath, finalPath, place)
   } catch (err) {
     removeQuietly(tmpPath)
     throw err
@@ -326,6 +371,8 @@ function validateRequest(req: EncodeRequest): void {
  *   the song is saved with its text tags instead of lost. Safe to repeat: the first attempt only ever
  *   wrote the temp file, which is cleared before the second. Not repeated when ffmpeg timed out or
  *   cannot be started: that would double the wait, or fail the same way.
+ * - A good cover dropped because the finished song could not be moved: that is not the cover's fault, so
+ *   the move is tried again, never the encode (see moveIntoPlace).
  * - Nonsense numbers (NaN, negative, zero length) and tag text a command line cannot carry (NUL,
  *   lone surrogates, huge values): rejected or cleaned before ffmpeg runs (see validateRequest and
  *   sanitizeTagValue), so one bad title cannot fail the save or inject arguments (each value is one
@@ -444,7 +491,8 @@ function retrimReencode(
  * - Another part of the recording than the one picked on the file's waveform, even the song before (#73):
  *   the range is moved to where the file starts in the source, and ends where the file ends (partOf).
  * - The source WAV vanishing between the caller's cache lookup and ffmpeg starting: the attempt
- *   fails, nothing was replaced, and the lossy path still gives the user their trim.
+ *   fails, nothing was replaced, and the lossy path still gives the user their trim. Not when only the move
+ *   failed: that would compress the song a second time for nothing.
  * - Losing the tags or cover: they are copied from the original in the same run, not rewritten
  *   afterwards.
  * - Re-compressing at a different quality: the original's bitrate is probed and reused; a failed
@@ -484,8 +532,8 @@ export async function retrimFile(
       await retrimFromSource(binary, filePath, spec.id, losslessSource, startSec, endSec, bitrate, tmpPath)
       return { usedLosslessSource: true }
     } catch (err) {
-      // A timeout or a missing ffmpeg would fail the same way again, and a timeout would make the user
-      // wait twice as long for the same error.
+      // A timeout, a missing ffmpeg or a refused move would fail the same way again, and a timeout would
+      // make the user wait twice as long for the same error.
       if (isHopeless(err)) throw err
       logWarn('[AudioEncoder] retrim from lossless source failed, falling back to lossy re-encode', err)
     }

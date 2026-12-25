@@ -93,6 +93,7 @@ vi.mock('../MetadataTagger', () => ({
 }))
 
 vi.mock('../AudioEncoder', () => ({
+  moveIntoPlace: vi.fn(async (from: string, to: string, place: (from: string, to: string) => void) => place(from, to)),
   placeSong: vi.fn((_from: string, to: string) => to),
   placeUncut: vi.fn((_from: string, to: string) => to),
   encodeRecording: vi.fn().mockResolvedValue(undefined)

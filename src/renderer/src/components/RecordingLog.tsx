@@ -15,6 +15,7 @@ import {
   CircleCheck,
   CircleHelp,
   Files,
+  TriangleAlert,
   type LucideIcon
 } from 'lucide-react'
 import { ScrollArea } from './ui/scroll-area'
@@ -101,14 +102,25 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
   )
 }
 
-/** Why a song has a number although the settings say to replace the old file. */
-const OLD_FILE_KEPT = "Saved as a copy: the old file couldn't be replaced. Another program may have it open"
+/** What went differently when this song was saved, or null when nothing did. */
+function savingNote(entry: RecordingEntry): { icon: LucideIcon; testId: string; label: string; text: string } | null {
+  if (entry.savedUncut) {
+    const kept = entry.oldFileKept ? '. The old file is still there' : ''
+    return { icon: TriangleAlert, testId: 'saved-uncut', label: 'Not cut', text: `Saved without cutting: the file can also have sound from before this song${kept}` }
+  }
+  // A number although the settings say to replace the old file.
+  if (entry.oldFileKept) {
+    return { icon: Files, testId: 'old-file-kept', label: 'Copy', text: "Saved as a copy: the old file couldn't be replaced. Another program may have it open" }
+  }
+  return null
+}
 
 /** What a screen reader hears when a recording lands in the list. */
 function describeArrival(entry: RecordingEntry, trackNumber: number): string {
   const name = entry.artist ? `${entry.title || 'Unknown'} by ${entry.artist}` : entry.title || 'Unknown'
   if (entry.status === 'ok') {
     const c = completenessOf(entry)
+    const note = savingNote(entry)
     const notes = [
       c.startedLateSec ? `. Started late: the first ${formatMissing(c.startedLateSec)} is missing` : '',
       c.skippedEarlySec ? `. Skipped early: the last ${formatMissing(c.skippedEarlySec)} is missing` : '',
@@ -116,7 +128,7 @@ function describeArrival(entry: RecordingEntry, trackNumber: number): string {
       c.state === 'complete' ? '. Whole song recorded' : '',
       hasKnownLength(entry) ? '' : ". Not checked: the player didn't say how long the song is"
     ].join('')
-    return `Track ${trackNumber} saved: ${name}${notes}${entry.oldFileKept ? `. ${OLD_FILE_KEPT}` : ''}`
+    return `Track ${trackNumber} saved: ${name}${notes}${note ? `. ${note.text}` : ''}`
   }
   if (entry.status === 'skipped') return `Track ${trackNumber} skipped: ${name}${entry.error ? `. ${entry.error}` : ''}`
   return `Track ${trackNumber} failed: ${name}${entry.error ? `. ${entry.error}` : ''}`
@@ -297,6 +309,7 @@ function CompletenessRows({ entry }: { entry: RecordingEntry }) {
 function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
   const file = describeFile(entry.filePath)
   const album = entry.album?.trim()
+  const note = savingNote(entry)
   return (
     <TooltipContent
       side="top"
@@ -314,9 +327,7 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
         )}
         {file?.format && <DetailRow label="Format">{file.format}</DetailRow>}
         <CompletenessRows entry={entry} />
-        {entry.oldFileKept && (
-          <DetailRow label="Copy">The old file couldn't be replaced. Another program may have it open</DetailRow>
-        )}
+        {note && <DetailRow label={note.label}>{note.text}</DetailRow>}
         {entry.startedAt > 0 && (
           <DetailRow label="Recorded">{new Date(entry.startedAt).toLocaleString()}</DetailRow>
         )}
@@ -493,6 +504,7 @@ function RecordingRow({
    *  meaningful signal. */
   filterMatchDelayMs?: number
 }) {
+  const note = savingNote(entry)
   return (
     <div
       data-track-row
@@ -549,9 +561,7 @@ function RecordingRow({
           <div className="w-24 flex items-center justify-end gap-1.5">
           <StatusIcon status={entry.status} />
           <CompletenessMarks entry={entry} />
-          {entry.oldFileKept && (
-            <CompletenessMark icon={Files} tone="text-[color:var(--warn-500)]" testId="old-file-kept" text={OLD_FILE_KEPT} />
-          )}
+          {note && <CompletenessMark icon={note.icon} tone="text-[color:var(--warn-500)]" testId={note.testId} text={note.text} />}
           {entry.status === 'ok' && entry.durationSec > 0 && (
             <span className="text-[11px] text-zinc-400 font-mono tabular-nums">
               {formatTime(entry.durationSec)}

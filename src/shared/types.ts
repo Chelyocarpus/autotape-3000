@@ -154,6 +154,8 @@ export interface RecordingEntry {
   endedBy?: EndedBy
   /** The old file could not be replaced as the settings ask, so it is still there and this one has a number. */
   oldFileKept?: boolean
+  /** The recording could not be cut to its song (WAV), so the file can also hold sound from before it. */
+  savedUncut?: boolean
 }
 
 /** How much of the song playing now has been recorded. */
