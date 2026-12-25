@@ -246,6 +246,9 @@ async function main() {
     wc.send('demo:emit', channel, payload)
   }
 
+  /** A mouse event sent through the page's own input path (CDP), so it lands where the page is, not where the window is. */
+  const mouse = (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, ...extra })
+
   /** A real mouse click at the middle of the element `expr` finds (Radix tabs react to mouse-down, not to .click()). */
   async function click(expr, what) {
     log(`click ${what}`)
@@ -256,8 +259,6 @@ async function main() {
       return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) }
     })()`)
     if (!point) throw new Error(`Nothing to click for ${what}`)
-    // Sent through the page's own input path (CDP), so it lands where the page is, not where the window is.
-    const mouse = (type, x, y, extra = {}) => cdp('Input.dispatchMouseEvent', { type, x, y, ...extra })
     await mouse('mouseMoved', point.x, point.y)
     await mouse('mousePressed', point.x, point.y, { button: 'left', clickCount: 1 })
     await mouse('mouseReleased', point.x, point.y, { button: 'left', clickCount: 1 })
@@ -265,6 +266,23 @@ async function main() {
     // Away from everything, so no hover glow or tooltip ends up in the picture.
     await mouse('mouseMoved', 4, 4)
     await sleep(80)
+  }
+
+  /** Draws a mouse pointer at a point of the page: a capture never contains the real one, and a drag is hard to follow without it. */
+  async function showPointer(x, y) {
+    await evalInPage(`(() => {
+      let pointer = document.getElementById('demo-pointer')
+      if (!pointer) {
+        pointer = document.createElement('div')
+        pointer.id = 'demo-pointer'
+        pointer.setAttribute('aria-hidden', 'true')
+        pointer.style.cssText = 'position:fixed;width:18px;height:24px;z-index:2147483647;pointer-events:none'
+        pointer.innerHTML = '<svg width="18" height="24" viewBox="0 0 18 24"><path d="M1 1v18l4.6-4.3 3 7 3-1.3-3-6.8H15z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+        document.body.appendChild(pointer)
+      }
+      pointer.style.left = '${Number(x)}px'
+      pointer.style.top = '${Number(y)}px'
+    })()`)
   }
 
   /** Moves the page's clock forward and waits for the one-second recording timer to notice. */
@@ -302,14 +320,17 @@ async function main() {
     sleep,
     waitFor,
     evalInPage,
+    mouse,
+    showPointer,
     /** One still picture, named for its entry in the manifest. */
     async shot(id) {
       shots.push({ id, file: await capture(`${id}.png`) })
     },
-    /** One frame of the animation, shown for `ms` milliseconds. */
-    async frame(ms) {
-      const file = await capture(`demo-${String(frames.length + 1).padStart(2, '0')}.png`)
-      frames.push({ file, ms })
+    /** One frame of the animation with this id in the manifest, shown for `ms` milliseconds. */
+    async frame(id, ms) {
+      const count = frames.filter((f) => f.id === id).length + 1
+      const file = await capture(`${id}-${String(count).padStart(2, '0')}.png`)
+      frames.push({ id, file, ms })
     }
   }
 

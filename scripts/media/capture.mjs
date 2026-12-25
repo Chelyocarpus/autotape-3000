@@ -7,7 +7,7 @@
  *
  * How it works: fixtures.mjs makes a made-up library; host/main.cjs is a small Electron program that
  * opens out/renderer/index.html against a stand-in for the app's API, plays host/scenes.cjs and saves
- * raw PNGs; this file shrinks the PNGs, builds the GIF with the ffmpeg that ships with the app, copies
+ * raw PNGs; this file shrinks the PNGs, builds the GIFs with the ffmpeg that ships with the app, copies
  * the results into docs/media and rewrites the marked blocks in README.md.
  */
 import { spawnSync } from 'node:child_process'
@@ -140,9 +140,9 @@ async function encodePng(rawFile, finalFile) {
   writeFileSync(finalFile, out.data)
 }
 
-/** The animation: the host's frames, each held as long as the scene said, one shared palette. */
+/** An animation: the frames the host took for it, each held as long as the scene said, one shared palette. */
 function encodeGif(rawDir, frames, finalFile) {
-  if (frames.length < 2) throw new Error('The animation needs at least two frames')
+  if (frames.length < 2) throw new Error(`${finalFile}: an animation needs at least two frames, got ${frames.length}`)
   const list = ['ffconcat version 1.0']
   for (const frame of frames) list.push(`file '${frame.file}'`, `duration ${(frame.ms / 1000).toFixed(3)}`)
   // ffmpeg ignores the last duration unless the file is named once more.
@@ -252,7 +252,7 @@ async function main() {
         if (!taken) throw new Error(`The window took no picture for "${shot.id}"`)
         await encodePng(join(capturedDir, taken.file), staged)
       } else {
-        encodeGif(capturedDir, frames, staged)
+        encodeGif(capturedDir, frames.filter((f) => f.id === shot.id), staged)
       }
     }
 
