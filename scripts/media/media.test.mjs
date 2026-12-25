@@ -47,6 +47,11 @@ describe('renderPlacement', () => {
     expect(renderPlacement({ marker: 'm', layout: 'table', headers: ['One'], shots: ['x'] }, odd, 'd')).toContain('| ![Left \\| right](d/x.png) |')
   })
 
+  it('keeps a backslash in front of a pipe from undoing its escape', () => {
+    const odd = new Map([['x', { id: 'x', kind: 'png', file: 'x.png', alt: 'Left \\| right' }]])
+    expect(renderPlacement({ marker: 'm', layout: 'table', headers: ['One'], shots: ['x'] }, odd, 'd')).toContain('| ![Left \\\\\\| right](d/x.png) |')
+  })
+
   it('rejects an unknown shot, a header count that does not match, and an unknown layout', () => {
     expect(() => renderPlacement({ marker: 'm', layout: 'single', shots: ['nope'] }, byId, 'd')).toThrow(/unknown shot/)
     expect(() => renderPlacement({ marker: 'm', layout: 'table', headers: ['One'], shots: ['a', 'b'] }, byId, 'd')).toThrow(/one header per shot/)
