@@ -10,12 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The list says when a WAV recording couldn't be cut to its song** Such a file can also have sound from before the song. You can trim it in the list.
+- **The project page is short now** It shows the app in pictures and gets you started in a few steps. The details moved to a separate guide.
+- **Neutral names in Settings** Under **Player to follow**, desktop apps that don't share their own name are now listed as **Chromium-based app**. The bitrate list no longer compares 160 kbps to a streaming service.
 
 ### Fixed
 
 - **A file that is blocked for a moment no longer spoils a song** A virus scanner can briefly hold a new file. A WAV could then be saved with the song before it still in the file, and other songs could lose their cover. Autotape now waits and tries again.
 - **A song that can't be saved is no longer thrown away** This happened when the disk was full or the output drive was gone. Autotape now keeps the whole recording in a folder named `unsaved`. The list says why the song wasn't saved, and its folder button takes you to the recording.
 - **Closing Autotape no longer cuts off a song that is still being saved** The window closes right away, and Autotape ends once the song is saved, or after two and a half minutes at the latest.
+- **The virtual cable steps name the right device** Your player plays into **CABLE Input**, and Autotape records from **CABLE Output**. The old steps named **CABLE Output** for both.
 
 ## [2.7.5] - 2026-12-24
 

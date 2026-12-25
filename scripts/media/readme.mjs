@@ -10,8 +10,8 @@ const CLOSE = (name) => `<!-- /media:${name} -->`
 
 /** The image link for one shot. Alt text comes from the manifest, never from the README. */
 function image(shot, mediaDir) {
-  // Alt text sits inside [...]: a `]` or a newline would end it early.
-  const alt = shot.alt.replace(/[\r\n]+/g, ' ').replace(/[[\]]/g, '')
+  // Alt text sits inside [...]: a `]` or a newline would end it early. In a table, a `|` would end the cell.
+  const alt = shot.alt.replace(/[\r\n]+/g, ' ').replace(/[[\]]/g, '').replace(/\|/g, '\\|')
   return `![${alt}](${mediaDir}/${shot.file})`
 }
 

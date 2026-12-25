@@ -82,14 +82,12 @@ export const NO_PICTURE = {
 
 /**
  * `layout: 'single'` puts the first shot on its own. `layout: 'table'` puts the shots side by side
- * under `headers`, as the light and dark pair at the top of the README is.
+ * under `headers`, which double as their captions.
  */
 export const PLACEMENTS = [
   { marker: 'hero', layout: 'single', shots: ['demo'] },
   { marker: 'themes', layout: 'table', headers: ['Light', 'Dark'], shots: ['app-light', 'app-dark'] },
-  { marker: 'mid-song', layout: 'single', shots: ['mid-song'] },
-  { marker: 'update-prompt', layout: 'single', shots: ['update-prompt'] },
-  { marker: 'settings', layout: 'single', shots: ['settings'] },
-  { marker: 'trim-editor', layout: 'single', shots: ['trim-editor'] },
-  { marker: 'cut-calibration', layout: 'single', shots: ['cut-calibration'] }
+  { marker: 'cut-calibration', layout: 'single', shots: ['cut-calibration'] },
+  { marker: 'songs', layout: 'table', headers: ['Trim a saved song', 'Start in the middle of a song'], shots: ['trim-editor', 'mid-song'] },
+  { marker: 'app', layout: 'table', headers: ['Settings on one page', 'Updates when you say so'], shots: ['settings', 'update-prompt'] }
 ]
