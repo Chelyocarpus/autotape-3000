@@ -63,6 +63,12 @@ export const MIN_PIECE_SEC = 1
  */
 export const LOADING_PAUSE_MS = 1_000
 
+/**
+ * A song that follows a pause this soon is taken for the next one after the paused song. Firefox reports
+ * a pause at the end of every video and the next title after it (measured with YouTube: 1.2 to 1.4 s).
+ */
+export const NEXT_AFTER_PAUSE_MS = 5_000
+
 /** Whether the position of a song that replaced another one is the time that has passed since then. */
 export function positionIsElapsed(positionMs: number | undefined): boolean {
   return (positionMs ?? 0) <= MAX_REPORT_DELAY_MS

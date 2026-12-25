@@ -5,10 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.7.5] - 2026-12-24
+## [2.7.6] - 2026-12-25
 
 ### Changed
 
+- **The list says when a WAV recording couldn't be cut to its song** Such a file can also have sound from before the song. You can trim it in the list.
+
+### Fixed
+
+- **A file that is blocked for a moment no longer spoils a song** A virus scanner can briefly hold a new file. A WAV could then be saved with the song before it still in the file, and other songs could lose their cover. Autotape now waits and tries again.
+- **A song that can't be saved is no longer thrown away** This happened when the disk was full or the output drive was gone. Autotape now keeps the whole recording in a folder named `unsaved`. The list says why the song wasn't saved, and its folder button takes you to the recording.
+- **Closing Autotape no longer cuts off a song that is still being saved** The window closes right away, and Autotape ends once the song is saved, or after two and a half minutes at the latest.
+
+## [2.7.5] - 2026-12-24
+
+### Added
+
+- **See where the song is** A timeline under the song shows the time and the length. It turns red while Autotape records the song.
+- **The song you are recording is in the list** It sits at the top with its time until it is saved.
+- **Your session as a strip** Each saved song is a block under the list, and the song being recorded fills up on the right. A dashed part means that piece of the song is missing. Turn the mouse wheel over the strip to go back to older songs.
+
+### Changed
+
+- **New colors** The dark and light themes use warmer browns that are easier to read. In the dark theme, cards, fields and open lists now stand out from the background. Red now stands for recording and errors only.
+- The cassette is dimmer in the dark theme, so the REC/STOP key stands out. Its red stripe is a clearer red.
+- **One clock while recording** The timeline shows the time, so the number counter under the record button is gone. It only appears for players that don't share their time.
+- **Search moved up next to the tabs** The list has more room. The number of recordings is on the tab, and no longer under the record button.
+- **A folder icon opens the folder of a recording** It used to be an arrow.
 - **Settings are easier to find and read** The page is shorter and has five groups: Sound, Songs, Files, Look and App. Some settings have new names: Media Source is now **Player to follow**, and Duplicate action is now **If the file already exists**.
 - **You see what a choice does before you pick it** In the lists for song starts, incomplete songs, formats and existing files, each choice has a line under it. You see that "Replace the old file" deletes the older recording, or that "Restart the song" can be heard. Settings also warns you when your audio device may be a microphone, which records the room, and tells you when it couldn't read your devices.
 - **Settings work better with a screen reader or keyboard** Every setting now has a name that screen readers read out, together with its help text and any error. Field outlines and the mark around the selected field are easier to see, and the arrows of the number field match the rest of the window. In a Windows contrast theme you can now see which field is selected and whether a switch is on.
@@ -16,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Saving…" stays until the song is saved** When Autotape saved two songs at once, the first to finish also removed the "Saving…" row of the other. Each song now has its own row.
+- **Songs are listed in the order they played, also after a pause** The next song could end up below the one you had paused and resumed, with a time that was too early. If you sort your recordings into date folders, a song right after midnight now goes into the folder of the new day.
+- **The list stays where you left it when you open Settings** It used to jump back to the top.
+- **The record button says "Paused" while the music is paused** It used to say "Recording" with turning reels, although Autotape records nothing during a pause.
+- **Calibrate cuts also shows songs from players that pause in between** Firefox does this with YouTube, so its song changes were missing. Look under "Changed by hand" too: a video that started by itself can be listed there.
+- **"Don't save them" no longer deletes a song you stopped yourself** It could happen when you started recording partway through a song and your player doesn't share its length. The song now goes to `_partial`.
+- **"Replace the old file" keeps the old song until the new one is saved** If saving failed, both were gone. A WAV recording that can't be cut to its song is now saved next to the old one.
+- **A new recording is no longer lost when the old song is open in another program** Autotape saves it as a numbered copy and marks it in the list.
+- **Trimming keeps the part you picked** When you trimmed an MP3, AAC or Opus song soon after recording it, the file could end up with the wrong part, even with sound from the song before.
+- **Two recordings of the same song no longer get mixed up** With "Replace the old file", this could happen when a song was saved while it was still being saved or trimmed. If a song is recorded again while its trim window is open, the trim is refused and you are told why.
+- **"Stop after this song" no longer loses the song** It could happen when you pressed it in the first seconds of a song and your player told Autotape the song's position late.
 - **You can clear "Skip recordings under" to type a new number** It used to jump to 0 as soon as it was empty.
 - **A setting changed while Autotape looks for ffmpeg is kept** It used to jump back when the search finished.
 - **No more 0-second files at a song change** Some players send the new title first and the right position a moment later. Autotape took that for two song changes and saved the instant between them as a file of its own. Pieces under a second that a song change or a pause leaves behind are no longer saved. If you press stop yourself, everything is still kept.

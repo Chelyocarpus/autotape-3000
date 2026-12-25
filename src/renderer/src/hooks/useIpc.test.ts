@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { prefetchSettings, resetSettingsCache, useRecording, useSettings } from './useIpc'
-import type { UserSettings } from '../types'
+import type { RecordingEntry, SavingTrack, UserSettings } from '../types'
 
 const baseSettings: UserSettings = {
   outputDir: 'C:\\Music',
@@ -472,5 +472,36 @@ describe('useRecording: recording started mid-song', () => {
     expect(onEntry).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', error: expect.stringContaining('ipc down') }))
     await act(async () => { await result.current.chooseMidSong('here') })
     expect(window.electronAPI.resolveMidSong).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('useRecording: songs being saved at the same time', () => {
+  const track = { artist: 'A', album: '', albumArtFile: '', isPlaying: true }
+  const saved = (id: string, status: RecordingEntry['status'] = 'ok'): RecordingEntry =>
+    ({ id, artist: 'A', title: 'Song', filePath: '', durationSec: 1, status, startedAt: 1 })
+
+  it.each([
+    ['the first', '1', '2'],
+    ['the second', '2', '1']
+  ])('keeps the other one when %s is finished, also for the same song twice', (_which, done, left) => {
+    let saving: (t: SavingTrack) => void = () => {}
+    let finished: (e: RecordingEntry) => void = () => {}
+    window.electronAPI.onRecordingFinalizing = (cb) => { saving = cb; return () => {} }
+    window.electronAPI.onRecordingFinished = (cb) => { finished = cb; return () => {} }
+    const onEntry = vi.fn()
+    const { result } = renderHook(() => useRecording(onEntry))
+    const ids = () => result.current.finalizingTracks.map((t) => t.entryId)
+
+    act(() => saving({ ...track, title: 'Song', entryId: '1' }))
+    act(() => saving({ ...track, title: 'Song', entryId: '2' }))
+    expect(ids()).toEqual(['1', '2'])
+    // A song that was skipped without being saved leaves both alone.
+    act(() => finished(saved('9', 'skipped')))
+    expect(ids()).toEqual(['1', '2'])
+    act(() => finished(saved(done)))
+    expect(ids()).toEqual([left])
+    act(() => finished(saved(left, 'error')))
+    expect(ids()).toEqual([])
+    expect(onEntry).toHaveBeenCalledTimes(3)
   })
 })

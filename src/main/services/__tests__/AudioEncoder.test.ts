@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../FfmpegResolver', () => ({
   getFfmpegPath: () => 'C:\\fake\\ffmpeg.exe',
@@ -17,10 +17,12 @@ vi.mock('fs', () => {
   const renameSync = vi.fn()
   const statSync = vi.fn()
   const unlinkSync = vi.fn()
-  return { renameSync, statSync, unlinkSync, default: { renameSync, statSync, unlinkSync } }
+  const chmodSync = vi.fn()
+  return { renameSync, statSync, unlinkSync, chmodSync, default: { renameSync, statSync, unlinkSync, chmodSync } }
 })
 
-import { renameSync, statSync, unlinkSync } from 'fs'
+import { chmodSync, renameSync, statSync, unlinkSync } from 'fs'
+import { logWarn } from '../log'
 import { buildEncodeArgs, encodeRecording, retrimFile, sanitizeTagValue, type EncodeRequest } from '../AudioEncoder'
 
 type ExecFileCallback = (err: Error | null, stdout?: string, stderr?: string) => void
@@ -303,6 +305,70 @@ describe('encodeRecording', () => {
     expect(unlinkSync).toHaveBeenLastCalledWith('C:\\Music\\song.mp3.part')
   })
 
+  describe('when Windows refuses to move the finished song (a virus scanner has it open)', () => {
+    const refused = (code = 'EBUSY'): Error => Object.assign(new Error(`${code}: resource busy or locked, rename`), { code })
+    const withCover = (): EncodeRequest => request({ tags: { title: 'T', coverPath: 'C:\\Temp\\art.jpg' } })
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.mocked(statSync).mockReturnValue({ size: 1000, mode: 0o666 } as ReturnType<typeof statSync>) // not write-protected
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.mocked(chmodSync).mockReset()
+    })
+
+    it.each(['EBUSY', 'EPERM', 'EACCES'])('tries the move again after %s and keeps the cover: one encode, not two', async (code) => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementationOnce(() => { throw refused(code) })
+      const saved = encodeRecording(withCover())
+      await vi.advanceTimersByTimeAsync(5_000)
+      await saved
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      expect(argsOf(0)).toContain('C:\\Temp\\art.jpg')
+      expect(renameSync).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives up after about two seconds with the reason, without encoding again', async () => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused() })
+      const failed = expect(encodeRecording(withCover())).rejects.toMatchObject({ message: expect.stringContaining('EBUSY'), code: 'EBUSY' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+      expect(renameSync).toHaveBeenCalledTimes(5)
+      expect(unlinkSync).toHaveBeenLastCalledWith('C:\\Music\\song.mp3.part')
+    })
+
+    it('logs it when the write protection of the old song cannot be put back, and still reports the move', async () => {
+      nextRun()
+      vi.mocked(statSync).mockReturnValue({ size: 1000, mode: 0o444 } as ReturnType<typeof statSync>)
+      vi.mocked(renameSync).mockImplementation(() => { throw refused('EPERM') })
+      vi.mocked(chmodSync).mockImplementation((_path, mode) => { if (mode === 0o444) throw refused('EACCES') })
+      const failed = expect(encodeRecording(request())).rejects.toMatchObject({ code: 'EPERM' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('write protection'), expect.objectContaining({ code: 'EACCES' }))
+    })
+
+    it.each(['ENOENT', 'ENOSPC', 'EXDEV'])('does not wait for something that will not pass (%s)', async (code) => {
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused(code) })
+      await expect(encodeRecording(withCover())).rejects.toMatchObject({ code })
+      expect(renameSync).toHaveBeenCalledTimes(1)
+      expect(execFileMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a trim does not compress the song a second time from the MP3 itself', async () => {
+      nextProbe(PROBE_192)
+      nextRun()
+      vi.mocked(renameSync).mockImplementation(() => { throw refused() })
+      const failed = expect(retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })).rejects.toMatchObject({ code: 'EBUSY' })
+      await vi.advanceTimersByTimeAsync(2_000)
+      await failed
+      expect(execFileMock).toHaveBeenCalledTimes(2) // the bitrate probe and one encode
+    })
+  })
+
   it('clears a temp file left by an earlier crash before it starts', async () => {
     nextRun()
     await encodeRecording(request())
@@ -444,7 +510,7 @@ describe('retrimFile', () => {
       nextProbe(PROBE_192)
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       // The probe and the one encode: no tag reading before it and no tag writing after it.
@@ -462,11 +528,22 @@ describe('retrimFile', () => {
     it('trims only the audio input, not the old file used for its tags', async () => {
       nextProbe(PROBE_192)
       nextRun()
-      await retrimFile('C:\\rec\\song.mp3', 2, 7, 'C:\\Temp\\autotape_source.wav')
+      await retrimFile('C:\\rec\\song.mp3', 2, 7, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
       const args = argsOf(1)
       expect(valueAfter(args, '-ss')).toBe('2.000')
       expect(valueAfter(args, '-t')).toBe('5.000')
       expect(args.filter((a) => a === '-ss')).toHaveLength(1)
+    })
+
+    it.each([
+      ['counts from where the song starts in the recording', 2, 7, '25.300', '5.000'],
+      ['stops where the song ends, not in the next one', 170, 185, '193.300', '10.000']
+    ])('%s (#73)', async (_name, from, to, ss, t) => {
+      nextProbe(PROBE_192)
+      nextRun()
+      await retrimFile('C:\\rec\\song.mp3', from, to, { path: 'C:\\Temp\\autotape_source.wav', startSec: 23.3, endSec: 203.3 })
+      expect(valueAfter(argsOf(1), '-ss')).toBe(ss)
+      expect(valueAfter(argsOf(1), '-t')).toBe(t)
     })
 
     it('falls back to the lossy re-encode when the source run fails (e.g. evicted mid-race)', async () => {
@@ -474,7 +551,7 @@ describe('retrimFile', () => {
       nextRun(new Error('ENOENT: no such file or directory'))
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_gone.wav')
+      const result = await retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_gone.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(execFileMock).toHaveBeenCalledTimes(3)
@@ -491,7 +568,7 @@ describe('retrimFile', () => {
     it('trims a FLAC by decoding and encoding it again: lossless, so no source and no bitrate probe', async () => {
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.flac', 1, 3, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.flac', 1, 3, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(execFileMock).toHaveBeenCalledTimes(1)
@@ -509,7 +586,7 @@ describe('retrimFile', () => {
       nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 128 kb/s\n  Stream #0:0: Audio: opus, 48000 Hz, stereo, fltp')
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.opus', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.opus', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       const args = argsOf(1)
@@ -528,7 +605,7 @@ describe('retrimFile', () => {
       nextProbe(PROBE_192)
       nextRun()
 
-      await retrimFile('C:\\rec\\song.opus', 1, 5, withSource ? 'C:\\Temp\\autotape_source.wav' : undefined)
+      await retrimFile('C:\\rec\\song.opus', 1, 5, withSource ? { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 } : undefined)
 
       const args = argsOf(1)
       expect(valueAfter(args, '-map_metadata')).toBe(input)
@@ -539,7 +616,7 @@ describe('retrimFile', () => {
       nextProbe('Duration: 00:03:00.00, start: 0.000000, bitrate: 256 kb/s\n  Stream #0:0: Audio: aac (LC), 44100 Hz, stereo, fltp, 256 kb/s')
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\autotape_source.wav')
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: true })
       const args = argsOf(1)
@@ -555,7 +632,7 @@ describe('retrimFile', () => {
       nextRun(new Error('source gone'))
       nextRun()
 
-      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, 'C:\\Temp\\gone.wav')
+      const result = await retrimFile('C:\\rec\\song.m4a', 1, 5, { path: 'C:\\Temp\\gone.wav', startSec: 0 })
 
       expect(result).toEqual({ usedLosslessSource: false })
       expect(valueAfter(argsOf(2), '-i')).toBe('C:\\rec\\song.m4a')
@@ -570,7 +647,7 @@ describe('retrimFile', () => {
     nextProbe(PROBE_192)
     nextRun(error)
 
-    await expect(retrimFile('C:\\rec\\song.mp3', 1, 5, 'C:\\Temp\\autotape_source.wav')).rejects.toBeDefined()
+    await expect(retrimFile('C:\\rec\\song.mp3', 1, 5, { path: 'C:\\Temp\\autotape_source.wav', startSec: 0 })).rejects.toBeDefined()
 
     expect(execFileMock).toHaveBeenCalledTimes(2)
     expect(renameSync).not.toHaveBeenCalled()

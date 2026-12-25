@@ -119,6 +119,12 @@ export interface AudioDevice {
   listing?: 'incomplete' | 'failed'
 }
 
+/** A song whose recording has ended and is being written to disk. */
+export interface SavingTrack extends GsmtcTrack {
+  /** The id its RecordingEntry will have, so the two can be matched while other songs are saved too. */
+  entryId: string
+}
+
 export interface RecordingEntry {
   id: string
   artist: string
@@ -146,6 +152,31 @@ export interface RecordingEntry {
   endedEarlySec?: number
   /** Why it ended early: the player moved to another song, or something else stopped recording. */
   endedBy?: EndedBy
+  /** The old file could not be replaced as the settings ask, so it is still there and this one has a number. */
+  oldFileKept?: boolean
+  /** The recording could not be cut to its song (WAV), so the file can also hold sound from before it. */
+  savedUncut?: boolean
+  /** For a song that could not be saved: where its whole recording is kept instead (see UnsavedRecordings). */
+  keptFile?: string
+}
+
+/** How much of the song playing now has been recorded. */
+export interface RecordingProgress {
+  /** The id its RecordingEntry will have. It tells one recording from the next, also of the same song. */
+  entryId: string
+  recordedMs: number
+  /** Set when recording began this far into the song, so the start is missing; otherwise 0. */
+  startedLateMs: number
+}
+
+/** Where the player is in its song, asked for by the window about once a second. */
+export interface Playback {
+  /** Null while no player has said where it is, for example when the link to it is restarting. */
+  positionMs: number | null
+  /** Song length in ms; 0 when the player doesn't say. */
+  durationMs: number
+  /** Null while no song is being recorded (idle, a prompt, a wait, a skipped song). */
+  recording: RecordingProgress | null
 }
 
 /** The song shown in the "ask" prompt. */

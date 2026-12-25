@@ -18,9 +18,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, '..')
 
 // ── Colours matching the app's warm theme ──────────────────────────────────
-// --z-500 in light mode (#6b4e3e) matches the window title color.
-// The app defaults to light mode, so this is the colour users see most.
-const ICON_COLOR = '#6b4e3e'      // --z-500 light-mode warm brown
+// A warm brown close to the window title in light mode (--z-500 in index.css).
+const ICON_COLOR = '#6b4e3e'
 const ICON_SIZE = 512
 const PADDING = 16                // tight padding — fills the canvas
 const INNER = ICON_SIZE - PADDING * 2

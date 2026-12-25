@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, dirname, resolve, relative, isAbsolute } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -48,14 +48,15 @@ describe('FileManager', () => {
     expect(path).toBeNull()
   })
 
-  it('overwrites (deletes then returns the same path) for "overwrite"', () => {
+  it('returns the path of the existing file for "overwrite" and leaves that file alone', () => {
     const existing = join(dir, 'A - B.mp3')
     writeFileSync(existing, 'stale data')
     const path = resolveOutputPath({
       outputDir: dir, artist: 'A', title: 'B', format: 'mp3', duplicateAction: 'overwrite'
     })
     expect(path).toBe(existing)
-    expect(existsSync(existing)).toBe(false)
+    // The new song replaces it once it is complete. Until then a failed save must not cost the old one.
+    expect(readFileSync(existing, 'utf8')).toBe('stale data')
   })
 
   it('increments to the next free "(n)" suffix for "increment"', () => {
@@ -200,27 +201,6 @@ describe('FileManager', () => {
       // Directly in _partial: no template folders, and not among the whole songs.
       expect(relative(resolve(deepDir), resolve(path)).split(/[\\/]/)).toHaveLength(2)
       expect(relative(resolve(deepDir), resolve(path)).startsWith('_partial')).toBe(true)
-    })
-  })
-
-  describe('probe: a look at the duplicate rule that changes nothing', () => {
-    const base = { artist: 'Daft Punk', title: 'One More Time', format: 'mp3' as const }
-
-    it('with "overwrite" leaves the existing file alone, where a normal call deletes it', () => {
-      const file = join(dir, 'Daft Punk - One More Time.mp3')
-      writeFileSync(file, 'whole song')
-      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'overwrite', probe: true })).toBe(file)
-      expect(existsSync(file)).toBe(true)
-      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'overwrite' })).toBe(file)
-      expect(existsSync(file)).toBe(false)
-    })
-
-    it('answers like a normal call for "skip" and "increment"', () => {
-      writeFileSync(join(dir, 'Daft Punk - One More Time.mp3'), 'x')
-      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'skip', probe: true })).toBeNull()
-      expect(resolveOutputPath({ ...base, outputDir: dir, duplicateAction: 'increment', probe: true })).toBe(
-        join(dir, 'Daft Punk - One More Time (2).mp3')
-      )
     })
   })
 

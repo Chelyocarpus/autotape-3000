@@ -353,10 +353,11 @@ describe('SongTrimModal', () => {
     render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled()
+      // The button is enabled a moment before the peaks are computed (an effect), so wait for both (#102).
+      expect(indexReads).toBeGreaterThan(0)
     })
 
     const readsAfterLoad = indexReads
-    expect(readsAfterLoad).toBeGreaterThan(0)
 
     fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
     for (let i = 0; i < 5; i++) {
@@ -426,10 +427,11 @@ describe('SongTrimModal', () => {
       render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /preview trim/i })).toBeEnabled()
+        // The static layer draws its peak bars a moment after the button is enabled (#102).
+        expect(fillRectSpy).toHaveBeenCalled()
       })
 
       const fillRectAfterLoad = fillRectSpy.mock.calls.length
-      expect(fillRectAfterLoad).toBeGreaterThan(0) // the static layer drew its peak bars
 
       fireEvent.click(screen.getByRole('button', { name: /preview trim/i }))
       const drawImageBeforeTicks = drawImageSpy.mock.calls.length
@@ -474,6 +476,26 @@ describe('SongTrimModal', () => {
 
     expect(await screen.findByText('disk full')).toBeInTheDocument()
     await waitFor(() => expect(saveButton).toBeEnabled())
+  })
+  it('no longer calls a recording uncut once the user has trimmed it', async () => {
+    window.electronAPI.trimApply = vi.fn(() => Promise.resolve({ durationSec: 100 }))
+    const onSaved = vi.fn()
+    render(<SongTrimModal entry={{ ...entry, savedUncut: true, oldFileKept: true }} onClose={vi.fn()} onSaved={onSaved} />)
+    const saveButton = await screen.findByRole('button', { name: /save trimmed file/i })
+    await waitFor(() => expect(saveButton).toBeEnabled())
+    fireEvent.click(saveButton)
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    const saved = onSaved.mock.calls[0][0]
+    expect(saved).toMatchObject({ durationSec: 100, oldFileKept: true })
+    expect(saved.savedUncut).toBeUndefined()
+  })
+  it('shows the message of the main process without the words Electron puts before it', async () => {
+    window.electronAPI.trimApply = vi.fn(() => Promise.reject(new Error("Error invoking remote method 'trim:apply': Error: This song was recorded again")))
+    render(<SongTrimModal entry={entry} onClose={vi.fn()} onSaved={vi.fn()} />)
+    const saveButton = await screen.findByRole('button', { name: /save trimmed file/i })
+    await waitFor(() => expect(saveButton).toBeEnabled())
+    fireEvent.click(saveButton)
+    expect(await screen.findByText('This song was recorded again')).toBeInTheDocument()
   })
   it('keeps the header Close button off while a save runs, so the result is never hidden', async () => {
     let finishSave: (r: { durationSec: number }) => void = () => {}

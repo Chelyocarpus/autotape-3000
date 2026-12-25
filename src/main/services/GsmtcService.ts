@@ -212,6 +212,12 @@ export class GsmtcService extends EventEmitter {
     return dur > 0 ? Math.min(pos, dur) : pos
   }
 
+  /** The song length in the newest reading, in ms; 0 when the player doesn't say. */
+  get latestDurationMs(): number {
+    const ms = this._latest?.track.durationMs ?? 0
+    return Number.isFinite(ms) && ms > 0 ? ms : 0
+  }
+
   /**
    * Remember the newest reading, and when it shows the position going back to the start, how much of
    * the old song was left. Must see every reading (lines and snapshots), or a jump is missed.
@@ -332,11 +338,25 @@ export class GsmtcService extends EventEmitter {
    * Whether a jump back to the start is the player correcting itself: the song has only just begun to
    * play, so it can't have been played from the position before. Players send a new title while they
    * still hold the old song's position, and a position that ran on while the song was paused.
+   *
+   * The right position can also come much later (measured: 2 s). It is a correction then too when it
+   * says that the song began with its title.
    */
-  private _isStartCorrection(): boolean {
+  private _isStartCorrection(positionMs: number): boolean {
     if (!this._playing) return false
-    const ageMs = Date.now() - this._playing.since
-    return ageMs >= 0 && ageMs <= MAX_JUMP_CORRECTION_MS
+    const now = Date.now()
+    const ageMs = now - this._playing.since
+    if (ageMs >= 0 && ageMs <= MAX_JUMP_CORRECTION_MS) return true
+    return this._playing.isNew && Math.abs(now - positionMs - this._playing.since) <= MAX_JUMP_CORRECTION_MS
+  }
+
+  /**
+   * Whether a start is the new song's own, heard of late, and not the song starting over: for that it
+   * must have played for a while first. Taken for a repeat, it would end "stop after this song" with
+   * nothing saved.
+   */
+  private _isOwnStart(start: NewStart): boolean {
+    return this._playing?.isNew === true && start.startedAt < this._playing.since + GsmtcService.REPEAT_MIN_FROM_MS
   }
 
   /**
@@ -745,7 +765,7 @@ export class GsmtcService extends EventEmitter {
     }
 
     if (!tracksEqual(prev, track) || isLikelyNextTrack(prev, track)) {
-      if (tracksEqual(prev, track) && this._isStartCorrection()) {
+      if (tracksEqual(prev, track) && this._isStartCorrection(pos)) {
         const isNew = this._playing?.isNew === true
         log(`[GSMTC] position ${prev.positionMs ?? 0}ms → ${pos}ms right after "${track.title}" ${isNew ? 'began' : 'was resumed'} — a correction, not a track change`)
         this._currentTrack = track
@@ -799,7 +819,10 @@ export class GsmtcService extends EventEmitter {
       this._playing = track.isPlaying ? { since: Date.now(), isNew: false } : null
       this._clearRepeat()
       this.emit('playStateChanged', track.isPlaying)
-    } else if (!this._isStartCorrection()) {
+    } else if (newStart && this._isOwnStart(newStart)) {
+      log(`[GSMTC] "${track.title}" is at ${pos}ms: the start it had with its title, not a repeat`)
+      this._wentBack = null // it was this song's, so it says nothing about the next change
+    } else if (!this._isStartCorrection(pos)) {
       this._awaitRepeat(track, newStart)
     }
   }

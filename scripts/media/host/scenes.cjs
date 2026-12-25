@@ -87,17 +87,25 @@ async function runScenes(ctx) {
   await ctx.waitFor(hasText('in silence in all 5'), 'the song changes to load')
   await ctx.shot('cut-calibration')
 
+  /** The next answer to "where is the song": this far in, all of it recorded. */
+  const playing = (ms, entry) =>
+    ctx.emit('demo:playback', { positionMs: ms, recording: { entryId: entry.id, recordedMs: ms, startedLateMs: 0 } })
+
   // The animation: record, a song ends and its row appears, stop after the next song.
   const [first, second] = fx.demoRecorded
   await ctx.load('light')
   await saveSongs([fx.library[0], fx.library[3]])
+  ctx.emit('demo:playback', { positionMs: 0 })
+  await ctx.waitFor(hasText('0:00'), 'the timeline to go to the start')
   await ctx.frame(1800)
 
   await ctx.click(ON_RECORD, 'the record button')
+  playing(0, first)
   ctx.emit('recorder:started', fx.nowPlaying)
   await ctx.waitFor(`${ON_STOP}`, 'recording to start')
   await ctx.frame(1200)
 
+  playing(120_000, first)
   await ctx.advance(120_000)
   await ctx.frame(1200)
 
@@ -105,10 +113,12 @@ async function runScenes(ctx) {
   await ctx.advance(125_000)
   ctx.emit('recorder:finished', first)
   ctx.emit('gsmtc:track-changed', fx.nextPlaying)
+  playing(0, second)
   ctx.emit('recorder:started', fx.nextPlaying)
   await ctx.waitFor(`document.querySelectorAll('[data-track-row]').length >= 3`, 'the new song to be listed')
   await ctx.frame(2200)
 
+  playing(20_000, second)
   await ctx.advance(20_000)
   await ctx.frame(1000)
 
@@ -116,6 +126,7 @@ async function runScenes(ctx) {
   await ctx.click(ON_STOP, 'the stop button')
   await ctx.frame(1600)
 
+  ctx.emit('demo:playback', { positionMs: 176_000, recording: null })
   await ctx.advance(156_000)
   ctx.emit('recorder:finished', second)
   ctx.emit('recorder:ended')

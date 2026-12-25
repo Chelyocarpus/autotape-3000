@@ -3,28 +3,31 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   XCircle,
   SkipForward,
-  ExternalLink,
+  Folder,
   Music2,
   Scissors,
   Loader2,
   Search,
-  X,
   Clock,
   Hourglass,
   FastForward,
   OctagonX,
   CircleCheck,
   CircleHelp,
+  Files,
+  TriangleAlert,
   type LucideIcon
 } from 'lucide-react'
 import { ScrollArea } from './ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
-import { Input } from './ui/input'
 import { cn } from '@/lib/utils'
 import { orderByStart } from '@/lib/entryOrder'
+import { searchEntries } from '@/lib/entrySearch'
+import { formatTime } from '@/lib/formatTime'
+import { usePlayback } from '../hooks/usePlayback'
 import { describeFile } from '@/lib/entryDetails'
 import { completenessOf, formatMissing, hasKnownLength } from '../../../shared/completeness'
-import type { GsmtcTrack, RecordingEntry } from '../types'
+import type { GsmtcTrack, RecordingEntry, SavingTrack } from '../types'
 
 export type ThumbSize = 'small' | 'medium' | 'big'
 export const THUMB_SIZE_KEY = 'autotape-thumb-size'
@@ -43,23 +46,18 @@ const THUMB_SIZES: Record<ThumbSize, { box: string; icon: string; rowHeight: num
   big: { box: 'w-10 h-10 rounded-md', icon: 'w-5 h-5', rowHeight: 53 }
 }
 
+const NOTHING_SAVING: SavingTrack[] = []
+
 interface RecordingLogProps {
   /** Album-art thumbnail size. Defaults to big. */
   thumbSize?: ThumbSize
   entries: RecordingEntry[]
   onTrimEntry: (entry: RecordingEntry) => void
-  /** A just-stopped recording currently being encoded/written — shown as a pending row. */
-  finalizingTrack?: GsmtcTrack | null
-}
-
-function formatDuration(sec: number): string {
-  const h = Math.floor(sec / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  const s = sec % 60
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  }
-  return `${m}:${String(s).padStart(2, '0')}`
+  /** Just-stopped recordings being encoded/written, oldest first — each shown as a pending row. */
+  finalizingTracks?: SavingTrack[]
+  /** What the user is searching for; the field itself is RecordingSearch, next to the tabs. */
+  query?: string
+  onClearSearch?: () => void
 }
 
 // Compact capture-provenance stamp: just a time for today's recordings, otherwise a short
@@ -91,7 +89,7 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
           tabIndex={0}
           className={cn(
             'text-[0.65625rem] font-semibold uppercase tracking-widest truncate max-w-full mr-[-0.1em] cursor-default rounded-sm',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500',
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400',
             tone === 'error' ? 'text-[var(--rec-500)]' : 'text-zinc-500'
           )}
         >
@@ -104,11 +102,25 @@ function StatusLabel({ tone, label, reason }: { tone: 'skipped' | 'error'; label
   )
 }
 
+/** What went differently when this song was saved, or null when nothing did. */
+function savingNote(entry: RecordingEntry): { icon: LucideIcon; testId: string; label: string; text: string } | null {
+  if (entry.savedUncut) {
+    const kept = entry.oldFileKept ? '. The old file is still there' : ''
+    return { icon: TriangleAlert, testId: 'saved-uncut', label: 'Not cut', text: `Saved without cutting: the file can also have sound from before this song${kept}` }
+  }
+  // A number although the settings say to replace the old file.
+  if (entry.oldFileKept) {
+    return { icon: Files, testId: 'old-file-kept', label: 'Copy', text: "Saved as a copy: the old file couldn't be replaced. Another program may have it open" }
+  }
+  return null
+}
+
 /** What a screen reader hears when a recording lands in the list. */
 function describeArrival(entry: RecordingEntry, trackNumber: number): string {
   const name = entry.artist ? `${entry.title || 'Unknown'} by ${entry.artist}` : entry.title || 'Unknown'
   if (entry.status === 'ok') {
     const c = completenessOf(entry)
+    const note = savingNote(entry)
     const notes = [
       c.startedLateSec ? `. Started late: the first ${formatMissing(c.startedLateSec)} is missing` : '',
       c.skippedEarlySec ? `. Skipped early: the last ${formatMissing(c.skippedEarlySec)} is missing` : '',
@@ -116,14 +128,14 @@ function describeArrival(entry: RecordingEntry, trackNumber: number): string {
       c.state === 'complete' ? '. Whole song recorded' : '',
       hasKnownLength(entry) ? '' : ". Not checked: the player didn't say how long the song is"
     ].join('')
-    return `Track ${trackNumber} saved: ${name}${notes}`
+    return `Track ${trackNumber} saved: ${name}${notes}${note ? `. ${note.text}` : ''}`
   }
   if (entry.status === 'skipped') return `Track ${trackNumber} skipped: ${name}${entry.error ? `. ${entry.error}` : ''}`
   return `Track ${trackNumber} failed: ${name}${entry.error ? `. ${entry.error}` : ''}`
 }
 
 /**
- * One small icon that says something about whether a recording holds the whole song. It has the same
+ * One small icon that says something about a recording, mostly whether it holds the whole song. It has the same
  * focus-and-tooltip behaviour as the Skipped/Error labels, plus the text for screen readers.
  */
 function CompletenessMark({
@@ -144,7 +156,7 @@ function CompletenessMark({
           tabIndex={0}
           data-testid={testId}
           className={cn(
-            'inline-flex shrink-0 cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500',
+            'inline-flex shrink-0 cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400',
             tone
           )}
         >
@@ -180,7 +192,7 @@ function CompletenessMarks({ entry }: { entry: RecordingEntry }) {
       {c.startedLateSec ? (
         <CompletenessMark
           icon={Hourglass}
-          tone="text-amber-500"
+          tone="text-[color:var(--warn-500)]"
           testId="started-late"
           text={`Started late: the first ${formatMissing(c.startedLateSec)} of this song is missing`}
         />
@@ -188,7 +200,7 @@ function CompletenessMarks({ entry }: { entry: RecordingEntry }) {
       {c.skippedEarlySec ? (
         <CompletenessMark
           icon={FastForward}
-          tone="text-amber-500"
+          tone="text-[color:var(--warn-500)]"
           testId="skipped-early"
           text={`Skipped early: the player moved on and the last ${formatMissing(c.skippedEarlySec)} of this song is missing`}
         />
@@ -196,7 +208,7 @@ function CompletenessMarks({ entry }: { entry: RecordingEntry }) {
       {c.cutOffSec ? (
         <CompletenessMark
           icon={OctagonX}
-          tone="text-amber-500"
+          tone="text-[color:var(--warn-500)]"
           testId="cut-off"
           text={`Cut off: recording stopped and the last ${formatMissing(c.cutOffSec)} of this song is missing`}
         />
@@ -296,7 +308,9 @@ function CompletenessRows({ entry }: { entry: RecordingEntry }) {
  */
 function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
   const file = describeFile(entry.filePath)
+  const kept = entry.keptFile ? describeFile(entry.keptFile) : null
   const album = entry.album?.trim()
+  const note = savingNote(entry)
   return (
     <TooltipContent
       side="top"
@@ -310,15 +324,18 @@ function TrackDetailsCard({ entry }: { entry: RecordingEntry }) {
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 border-t border-[var(--tooltip-border)] pt-2 text-[11px]">
         {entry.status === 'ok' && entry.durationSec > 0 && (
-          <DetailRow label="Length">{formatDuration(entry.durationSec)}</DetailRow>
+          <DetailRow label="Length">{formatTime(entry.durationSec)}</DetailRow>
         )}
         {file?.format && <DetailRow label="Format">{file.format}</DetailRow>}
         <CompletenessRows entry={entry} />
+        {note && <DetailRow label={note.label}>{note.text}</DetailRow>}
         {entry.startedAt > 0 && (
           <DetailRow label="Recorded">{new Date(entry.startedAt).toLocaleString()}</DetailRow>
         )}
         {file && <DetailRow label="File">{file.fileName}</DetailRow>}
         {file?.folder && <DetailRow label="Folder">{file.folder}</DetailRow>}
+        {kept && <DetailRow label="Kept file">{kept.fileName}</DetailRow>}
+        {kept?.folder && <DetailRow label="Kept in">{kept.folder}</DetailRow>}
         {entry.status !== 'ok' && (
           <DetailRow label={entry.status === 'error' ? 'Error' : 'Skipped'}>
             {entry.error || 'No reason given'}
@@ -352,7 +369,7 @@ function TrackIdentity({ entry, children }: { entry: RecordingEntry; children: R
             tabIndex={0}
             className={cn(
               'flex items-center gap-2 min-w-0 cursor-default rounded-sm',
-              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500'
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400'
             )}
           >
             {children}
@@ -376,7 +393,7 @@ function Leader() {
 
 // Big (40px) by default; small (24px) and medium (32px) are available in Settings for
 // a denser, more text-first tracklist.
-function RecordingThumb({ entry, iconClass }: { entry: RecordingEntry; iconClass: string }) {
+function RecordingThumb({ entry, iconClass }: { entry: { albumArtFile?: string }; iconClass: string }) {
   const [imageError, setImageError] = useState(false)
 
   useEffect(() => {
@@ -419,7 +436,36 @@ function FinalizingRow({ track, thumbSize }: { track: GsmtcTrack; thumbSize: Thu
   )
 }
 
+/**
+ * The song being recorded right now, above the saved ones. It shows only while the recorder really
+ * has this song: not during a prompt or a wait, nor for a duplicate that is being skipped.
+ */
+export function CurrentRow({ track, elapsed, thumbSize }: { track: GsmtcTrack; elapsed: number; thumbSize: ThumbSize }) {
+  const recording = usePlayback()?.recording
+  if (!recording) return null
+  const thumb = THUMB_SIZES[thumbSize]
+  return (
+    <div className="shrink-0 px-2 pb-1">
+      <div data-current-row className="flex items-center gap-2 rounded-md bg-zinc-800 px-3 py-1.5">
+        <TrackNumber>
+          <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-[var(--rec-500)]" />
+        </TrackNumber>
+        <div className={cn(thumb.box, 'overflow-hidden bg-zinc-900 shrink-0 flex items-center justify-center ring-1 ring-zinc-700/40')}>
+          <RecordingThumb entry={track} iconClass={thumb.icon} />
+        </div>
+        {/* The title follows the song change a moment later with some players. */}
+        <TrackTitle title={track.title || 'New song'} artist={track.artist} />
+        <span className="flex-1" />
+        <span className="shrink-0 text-[11px] font-semibold text-[var(--rec-500)]">Recording now</span>
+        <span className="w-14 shrink-0 text-right font-mono text-[11px] tabular-nums text-zinc-200">{formatTime(elapsed)}</span>
+      </div>
+    </div>
+  )
+}
+
 function EmptyState() {
+  // "Press the record button" is wrong while the first song is being recorded; its row is above.
+  if (usePlayback()?.recording) return null
   return (
     <div className="flex flex-col items-center justify-center h-full gap-3 pb-6">
       <div className="w-14 h-14 rounded-xl bg-zinc-800/60 flex items-center justify-center ring-1 ring-zinc-700/30">
@@ -461,6 +507,9 @@ function RecordingRow({
    *  meaningful signal. */
   filterMatchDelayMs?: number
 }) {
+  const note = savingNote(entry)
+  /** The song, or the recording that was kept because it could not be saved. */
+  const onDisk = entry.filePath || entry.keptFile
   return (
     <div
       data-track-row
@@ -517,9 +566,10 @@ function RecordingRow({
           <div className="w-24 flex items-center justify-end gap-1.5">
           <StatusIcon status={entry.status} />
           <CompletenessMarks entry={entry} />
+          {note && <CompletenessMark icon={note.icon} tone="text-[color:var(--warn-500)]" testId={note.testId} text={note.text} />}
           {entry.status === 'ok' && entry.durationSec > 0 && (
             <span className="text-[11px] text-zinc-400 font-mono tabular-nums">
-              {formatDuration(entry.durationSec)}
+              {formatTime(entry.durationSec)}
             </span>
           )}
           {entry.status === 'skipped' && (
@@ -533,32 +583,32 @@ function RecordingRow({
 
         <div className="w-14 flex items-center justify-end gap-2">
         {entry.filePath && (
-          <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-400 hover:text-amber-400 hover:bg-zinc-700/50"
-                  onClick={() => onTrimEntry(entry)}
-                  aria-label="Trim recording"
-                >
-                  <Scissors className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Trim recording</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 transition-[opacity,background-color,color] text-zinc-400 hover:text-zinc-300 hover:bg-zinc-700/50"
-                  onClick={() => window.electronAPI.openPath(entry.filePath)}
-                  aria-label="Open file location"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">Open file location</TooltipContent>
-            </Tooltip>
-          </>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-amber-400 hover:bg-zinc-700/50"
+                onClick={() => onTrimEntry(entry)}
+                aria-label="Trim recording"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Trim recording</TooltipContent>
+          </Tooltip>
+        )}
+        {onDisk && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                className="p-1 rounded opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400 transition-[opacity,background-color,color] text-zinc-400 hover:text-zinc-300 hover:bg-zinc-700/50"
+                onClick={() => window.electronAPI.openPath(onDisk)}
+                aria-label={entry.filePath ? 'Open file location' : 'Open location of the kept recording'}
+              >
+                <Folder className="w-3.5 h-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{entry.filePath ? 'Open file location' : 'Open location of the kept recording'}</TooltipContent>
+          </Tooltip>
         )}
         </div>
       </div>
@@ -591,8 +641,7 @@ function NoMatchesState({ query, onClear }: { query: string; onClear: () => void
 // memo: App re-renders every second while recording (the elapsed timer lives there). None of this
 // list's props change on those ticks, so skip re-rendering it — with 500 rows that was the bulk of
 // the per-second JavaScript (measured 6.5 ms/s vs 1.8 ms/s without a list).
-export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, finalizingTrack, thumbSize = 'big' }: RecordingLogProps) {
-  const [query, setQuery] = useState('')
+export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, finalizingTracks = NOTHING_SAVING, thumbSize = 'big', query = '', onClearSearch }: RecordingLogProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
 
   // `entries` is in the order the finished events arrived, which is not the order the songs
@@ -649,14 +698,7 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
     []
   )
 
-  const visibleEntries = useMemo(() => {
-    const newestFirst = [...byStart].reverse()
-    const q = query.trim().toLowerCase()
-    if (!q) return newestFirst
-    return newestFirst.filter(
-      (entry) => entry.title.toLowerCase().includes(q) || entry.artist.toLowerCase().includes(q)
-    )
-  }, [byStart, query])
+  const visibleEntries = useMemo(() => searchEntries([...byStart].reverse(), query), [byStart, query])
 
   // Robustness / pitfalls guarded against:
   // - Only animates on an actual query change (`queryChanged`), not on every
@@ -713,6 +755,8 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
   // viewport's own `scroll` event — the smooth scrollTo above (and the
   // browser's own scrollTop clamp when content shrinks) also fires `scroll`,
   // which would otherwise cancel the reflow it's part of.
+  // There is nothing to scroll until the first song, so it connects again once the list appears.
+  const isEmpty = entries.length === 0 && finalizingTracks.length === 0
   useEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
@@ -734,7 +778,7 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
       viewport.removeEventListener('wheel', cancelReposition)
       viewport.removeEventListener('touchmove', cancelReposition)
     }
-  }, [])
+  }, [isEmpty])
 
   // Rows are only mounted for the visible range (plus overscan) rather than
   // all at once — a full archive can reach thousands of entries, and
@@ -754,7 +798,7 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
     </div>
   )
 
-  if (entries.length === 0 && !finalizingTrack) {
+  if (isEmpty) {
     return (
       <>
         {liveRegion}
@@ -766,52 +810,18 @@ export const RecordingLog = memo(function RecordingLog({ entries, onTrimEntry, f
   return (
     <div className="flex flex-col h-full min-h-0">
       {liveRegion}
-      <div className="flex items-center gap-2 px-5 pb-2 shrink-0">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search recordings…"
-            aria-label="Search recordings"
-            className="pl-8 pr-8 text-xs"
-          />
-          {query && (
-            <button
-              onClick={() => setQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-        <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
-          {query ? (
-            <>
-              {visibleEntries.length}
-              <span className="text-zinc-500"> / {entries.length}</span>
-            </>
-          ) : (
-            <>
-              {entries.length}{' '}
-              <span className="uppercase tracking-widest text-[0.65625rem] font-semibold text-zinc-500">
-                {entries.length === 1 ? 'recording' : 'recordings'}
-              </span>
-            </>
-          )}
-        </span>
-      </div>
-
       <ScrollArea className="flex-1 min-h-0" viewportRef={viewportRef}>
         <div className="flex flex-col px-2 pt-1 pb-3">
-          {finalizingTrack && <FinalizingRow track={finalizingTrack} thumbSize={thumbSize} />}
+          {/* Newest first, like the rows below. */}
+          {finalizingTracks.toReversed().map((t) => (
+            <FinalizingRow key={t.entryId} track={t} thumbSize={thumbSize} />
+          ))}
           {visibleEntries.length === 0 ? (
             // With no completed entries yet but a search wasn't the reason —
             // e.g. the very first recording is still finalizing — "no
             // matches" is misleading. Only show it when a search is why the
             // list is empty.
-            query && <NoMatchesState query={query} onClear={() => setQuery('')} />
+            query && <NoMatchesState query={query} onClear={() => onClearSearch?.()} />
           ) : (
             // Only the mounted window of rows exists in the DOM, so each item states its place in the
             // full set — otherwise a screen reader would announce "list, 12 items" for a 500-row list.

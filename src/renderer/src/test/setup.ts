@@ -45,6 +45,7 @@ function makeElectronApiMock(): Window['electronAPI'] {
     getCurrentTrack: () => Promise.resolve({
       artist: '', title: '', album: '', albumArtFile: '', isPlaying: false
     }),
+    getPlayback: () => Promise.resolve(null),
     listSessions: () => Promise.resolve([]),
 
     startRecording: () => Promise.resolve(),

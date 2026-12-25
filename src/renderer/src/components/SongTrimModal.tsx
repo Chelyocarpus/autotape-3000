@@ -95,11 +95,11 @@ function drawStaticLayer(
   const viewRange = viewEnd - viewStart
 
   const style = getComputedStyle(document.documentElement)
-  const clr800 = style.getPropertyValue('--z-800').trim() || '#2a1b16'
-  const clrAmber = style.getPropertyValue('--color-amber-400').trim() || '#e2b59a'
+  const clr800 = style.getPropertyValue('--z-800').trim() || '#413329'
+  const clrAmber = style.getPropertyValue('--color-amber-400').trim() || '#f0dfbf'
 
   ctx.clearRect(0, 0, width, height)
-  ctx.fillStyle = isDark ? clr800 : '#ecdabc'
+  ctx.fillStyle = clr800
   ctx.fillRect(0, 0, width, height)
 
   // Audio fraction → canvas X pixel
@@ -108,7 +108,7 @@ function drawStaticLayer(
   // Selected region tint
   const sx = clamp(fracToX(startFrac), 0, width)
   const ex = clamp(fracToX(endFrac), 0, width)
-  ctx.fillStyle = isDark ? 'rgba(226,181,154,0.10)' : 'rgba(226,181,154,0.22)'
+  ctx.fillStyle = isDark ? 'rgba(240,223,191,0.10)' : 'rgba(90,66,44,0.10)'
   ctx.fillRect(sx, 0, ex - sx, height)
 
   // Waveform bars — reuses peaks computed (and cached) by the caller; see
@@ -122,7 +122,7 @@ function drawStaticLayer(
   }
 
   // Wash out the cut regions with a strong overlay so they visually recede
-  const cutOverlay = isDark ? 'rgba(42,27,22,0.60)' : 'rgba(236,218,188,0.72)'
+  const cutOverlay = isDark ? 'rgba(45,35,29,0.60)' : 'rgba(233,220,205,0.72)'
   ctx.fillStyle = cutOverlay
   ctx.fillRect(0, 0, sx, height)
   ctx.fillRect(ex, 0, width - ex, height)
@@ -177,7 +177,7 @@ function compositeFrame(
 
   if (playFrac >= viewStart && playFrac <= viewEnd && playFrac > 0) {
     const style = getComputedStyle(document.documentElement)
-    const clr500 = style.getPropertyValue('--z-500').trim() || '#b89080'
+    const clr500 = style.getPropertyValue('--z-500').trim() || '#b7a28f'
     const px = Math.round(((playFrac - viewStart) / viewRange) * width)
     ctx.strokeStyle = clr500
     ctx.lineWidth = 1
@@ -625,10 +625,13 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
     setSaveError(null)
     try {
       const result = await window.electronAPI.trimApply(entry.filePath, startSec, endSec)
-      onSaved({ ...entry, durationSec: result.durationSec })
+      // The file now holds the part that was picked here, so "not cut" no longer applies.
+      onSaved({ ...entry, durationSec: result.durationSec, savedUncut: undefined })
     } catch (err: unknown) {
       console.error('[SongTrimModal] save failed', err)
-      setSaveError((err instanceof Error ? err.message : String(err)) || 'Could not save the trimmed file.')
+      // Electron puts its own words before a message from the main process.
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+      setSaveError(message || 'Could not save the trimmed file.')
       setIsSaving(false)
     }
   }, [isSaving, entry, startSec, endSec, onSaved])
@@ -660,7 +663,7 @@ export function SongTrimModal({ entry, onClose, onSaved }: SongTrimModalProps) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
     >
-      <div className="w-170 max-w-[96vw] rounded-xl border border-zinc-800 bg-zinc-950 flex flex-col overflow-hidden song-trim-modal-card">
+      <div className="w-170 max-w-[96vw] rounded-xl border border-zinc-800 bg-[var(--dialog-bg)] flex flex-col overflow-hidden song-trim-modal-card">
 
         {/* ── Header ── */}
         <div className="flex items-center gap-3 px-5 pt-4 pb-3 border-b border-zinc-800">

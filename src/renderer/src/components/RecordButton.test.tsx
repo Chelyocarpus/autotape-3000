@@ -1,29 +1,41 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
-import { RecordButton, idleCaption, formatCounter, parseRecordStyle, tapeProgress, packRadii, stripShares, TAPE_SWEEP_SEC } from './RecordButton'
+import type { ReactElement } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PLAYBACK_POLL_MS, PlaybackProvider } from '../hooks/usePlayback'
+import type { Playback } from '../types'
+import { RecordButton, PAUSE_SHOWN_AFTER_MS, idleCaption, formatCounter, parseRecordStyle, tapeProgress, packRadii, stripShares, TAPE_SWEEP_SEC } from './RecordButton'
+
+// What Windows says about a player that never gives its time: position 0 (plus a guess), no length.
+const noSongTime: Playback = { positionMs: 2_000, durationMs: 0, recording: { entryId: '1', recordedMs: 5_000, startedLateMs: 0 } }
+
+/** Renders with the player's answer already in. */
+async function renderPlaying(ui: ReactElement, playback: Playback | null = noSongTime) {
+  window.electronAPI.getPlayback = () => Promise.resolve(playback)
+  const wrap = (el: ReactElement) => <PlaybackProvider refreshKey="k">{el}</PlaybackProvider>
+  const view = render(wrap(ui))
+  await act(async () => {})
+  return { ...view, rerender: (el: ReactElement) => view.rerender(wrap(el)) }
+}
 
 describe('RecordButton', () => {
-  it('renders the idle state with a track count', () => {
+  it('renders the idle state', () => {
     render(
       <RecordButton
         isRecording={false}
         elapsed={0}
-        trackCount={12}
         onStart={vi.fn()}
         onStop={vi.fn()}
       />
     )
     expect(screen.getByRole('button', { name: /start recording/i })).toBeInTheDocument()
-    expect(screen.getByText(/12 tracks saved/i)).toBeInTheDocument()
   })
 
-  it('renders the active-recording state with formatted elapsed time', () => {
-    render(
+  it('renders the active-recording state with formatted elapsed time', async () => {
+    await renderPlaying(
       <RecordButton
         recordStyle="vinyl"
         isRecording
         elapsed={125}
-        trackCount={3}
         onStart={vi.fn()}
         onStop={vi.fn()}
       />
@@ -32,17 +44,104 @@ describe('RecordButton', () => {
     expect(screen.getByText('02:05')).toBeInTheDocument() // formatElapsed(125)
   })
 
-  it('formats elapsed time past an hour as h:mm:ss', () => {
-    render(
+  it('formats elapsed time past an hour as h:mm:ss', async () => {
+    await renderPlaying(
       <RecordButton
         isRecording
         elapsed={3725} // 1:02:05
-        trackCount={0}
         onStart={vi.fn()}
         onStop={vi.fn()}
       />
     )
     expect(screen.getByText('1:02:05')).toBeInTheDocument()
+  })
+
+  it.each(['cassette', 'vinyl'] as const)('leaves the time to the timeline when the player gives one (%s)', async (recordStyle) => {
+    const ui = <RecordButton recordStyle={recordStyle} isRecording elapsed={65} onStart={vi.fn()} onStop={vi.fn()} />
+    await renderPlaying(ui, { ...noSongTime, durationMs: 200_000 })
+    expect(screen.getByRole('status')).toHaveTextContent('Recording')
+    expect(screen.queryByText(/1:05/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a player that gives no length', noSongTime, true],
+    ['a player whose position is unknown', { ...noSongTime, positionMs: null, durationMs: 200_000 }, true],
+    ['a pause, when no song is being recorded', { ...noSongTime, recording: null }, false],
+    ['no answer', null, false]
+  ])('shows how much is recorded only while a song is and nothing else shows a time: %s', async (_, playback, shown) => {
+    await renderPlaying(<RecordButton isRecording elapsed={65} onStart={vi.fn()} onStop={vi.fn()} />, playback)
+    expect(screen.queryAllByText('1:05')).toHaveLength(shown ? 1 : 0)
+  })
+
+  describe('while the music is paused', () => {
+    const song = { title: 'Solar', artist: 'Reble', isPlaying: true }
+    const pausedSong = { ...song, isPlaying: false }
+    const recordingSong: Playback = { ...noSongTime, durationMs: 200_000 }
+    const noSong: Playback = { ...recordingSong, recording: null }
+    const button = (props: Partial<Parameters<typeof RecordButton>[0]> = {}) => (
+      <RecordButton isRecording elapsed={300} track={pausedSong} onStart={vi.fn()} onStop={vi.fn()} {...props} />
+    )
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const reels = (container: HTMLElement) => [...container.querySelectorAll('g[class*="vinyl-spin"]')].map((g) => g.getAttribute('class'))
+    const tape = (container: HTMLElement) => [...container.querySelectorAll('g[clip-path="url(#cassette-strip-clip)"] circle')].map((c) => c.getAttribute('style'))
+
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    it('says so, stops the reels and the tape where they are, and turns the red light off', async () => {
+      const { container, rerender } = await renderPlaying(button({ track: song }), recordingSong)
+      const tapeBefore = tape(container)
+      window.electronAPI.getPlayback = () => Promise.resolve(noSong)
+      rerender(button({ elapsed: 300 }))
+      await wait(PLAYBACK_POLL_MS) // the recorder has let go of the song
+      await wait(PAUSE_SHOWN_AFTER_MS)
+      expect(screen.getByRole('status')).toHaveTextContent('Paused')
+      expect(screen.queryByText('Recording')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Stop recording now' })).toBeInTheDocument()
+      expect(container.querySelector('[data-led="glow"]')).toHaveAttribute('opacity', '0')
+      rerender(button({ elapsed: 420 }))
+      expect(tape(container)).toEqual(tapeBefore)
+      expect(reels(container)).toHaveLength(2)
+      reels(container).forEach((c) => expect(c).toContain('infinite_paused]'))
+
+      // Recording again the moment the music plays.
+      rerender(button({ track: song, elapsed: 0 }))
+      expect(screen.getByRole('status')).toHaveTextContent('Recording')
+      reels(container).forEach((c) => expect(c).not.toContain('paused'))
+    })
+
+    it('stays on "Recording" through the short pause of a player loading a song', async () => {
+      const { rerender } = await renderPlaying(button({ track: song }), noSong)
+      rerender(button())
+      await wait(PAUSE_SHOWN_AFTER_MS - 1)
+      expect(screen.getByRole('status')).toHaveTextContent('Recording')
+      rerender(button({ track: song }))
+      await wait(PAUSE_SHOWN_AFTER_MS)
+      rerender(button())
+      await wait(PAUSE_SHOWN_AFTER_MS - 1)
+      expect(screen.getByRole('status')).toHaveTextContent('Recording')
+    })
+
+    it('stays on "Recording" while the recorder is still on the song', async () => {
+      await renderPlaying(button(), recordingSong)
+      await wait(PAUSE_SHOWN_AFTER_MS * 3)
+      expect(screen.getByRole('status')).toHaveTextContent('Recording')
+    })
+
+    it('says it waits for music at once when recording is switched on with nothing playing', async () => {
+      const nothing = { title: '', artist: '', isPlaying: false }
+      const { rerender } = await renderPlaying(button({ isRecording: false, track: nothing, elapsed: 0 }), null)
+      await wait(PAUSE_SHOWN_AFTER_MS)
+      rerender(button({ track: nothing, elapsed: 0 }))
+      expect(screen.getByRole('status')).toHaveTextContent('Waiting for music')
+      expect(screen.getByText('Records when music plays')).toBeInTheDocument()
+    })
+
+    it('stops the vinyl record too', async () => {
+      const { container } = await renderPlaying(button({ recordStyle: 'vinyl' }), noSong)
+      await wait(PAUSE_SHOWN_AFTER_MS)
+      expect(container.querySelector('svg[class*="vinyl-spin"]')?.getAttribute('class')).toContain('infinite_paused]')
+    })
   })
 
   it('formats the tape counter without a padded minute, and clamps bad input', () => {
@@ -57,9 +156,9 @@ describe('RecordButton', () => {
     expect(formatCounter(9e9)).toBe('99:59:59')
   })
 
-  it('cassette counter shows one readable time for assistive tech and rolls drums visually', () => {
-    const props = { trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
-    const { container, rerender } = render(<RecordButton recordStyle="cassette" isRecording elapsed={22} {...props} />)
+  it('cassette counter shows one readable time for assistive tech and rolls drums visually', async () => {
+    const props = { onStart: vi.fn(), onStop: vi.fn() }
+    const { container, rerender } = await renderPlaying(<RecordButton recordStyle="cassette" isRecording elapsed={22} {...props} />)
     // Exactly one accessible time string; the individual drums are hidden from readers.
     expect(screen.getByText('0:22')).toBeInTheDocument()
     expect(container.querySelector('[aria-hidden="true"] .h-8')).not.toBeNull()
@@ -82,7 +181,7 @@ describe('RecordButton', () => {
 
   it('gives the vinyl spin and record-ring a motion-reduce alternative in both states', () => {
     const { container: idle } = render(
-      <RecordButton recordStyle="vinyl" isRecording={false} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton recordStyle="vinyl" isRecording={false} elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     // The spin communicates state, but Play/Stop icon + label color already
     // do too — so it's safe to freeze under reduced motion.
@@ -90,7 +189,7 @@ describe('RecordButton', () => {
     expect(idle.querySelector('svg')?.className.baseVal).toMatch(/motion-safe:animate-\[vinyl-spin/)
 
     const { container: recording } = render(
-      <RecordButton recordStyle="vinyl" isRecording elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton recordStyle="vinyl" isRecording elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     expect(recording.querySelector('svg')?.className.baseVal).toMatch(/motion-reduce:animate-none/)
     const button = screen.getAllByRole('button', { name: /stop recording/i })[0]
@@ -111,7 +210,7 @@ describe('RecordButton', () => {
   })
 
   it('cassette style turns the reels only while recording, and honors reduced motion', () => {
-    const props = { elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { elapsed: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { container: idle } = render(<RecordButton recordStyle="cassette" isRecording={false} {...props} />)
     expect(idle.querySelectorAll('g[class*="vinyl-spin"]')).toHaveLength(0)
     expect(idle.querySelector('button')?.className).toMatch(/record-button-cassette/)
@@ -177,7 +276,7 @@ describe('RecordButton', () => {
   })
 
   it('cassette key names the action in words and the button explains itself on hover', () => {
-    const props = { elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { elapsed: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { container: idle } = render(<RecordButton recordStyle="cassette" isRecording={false} {...props} />)
     // A deck's record key: "REC", not "Start" beside a play triangle, which under Now Playing
     // reads as "play the song". The accessible name still says what pressing does.
@@ -196,7 +295,7 @@ describe('RecordButton', () => {
   })
 
   it('shows the same state-aware idle caption for the cassette and the vinyl', () => {
-    const props = { isRecording: false, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { isRecording: false, elapsed: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { container: tape } = render(<RecordButton recordStyle="cassette" {...props} />)
     expect(tape.textContent).toMatch(/waiting for music/i)
     expect(tape.textContent).not.toMatch(/click to start/i)
@@ -213,7 +312,6 @@ describe('RecordButton', () => {
           recordStyle="cassette"
           isRecording
           elapsed={3}
-          trackCount={0}
           track={{ title: 'Solar', artist: 'Reble', isPlaying: true }}
           onStart={vi.fn()}
           onStop={vi.fn()}
@@ -231,7 +329,7 @@ describe('RecordButton', () => {
   })
 
   it('has no continuous transitions, and never uses an inline transition', () => {
-    const props = { elapsed: 75, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { elapsed: 75, onStart: vi.fn(), onStop: vi.fn() }
     const { container } = render(<RecordButton recordStyle="cassette" isRecording {...props} />)
     // Inline styles beat utility classes, so a transition in a style attribute could never be
     // switched off by motion-reduce.
@@ -249,7 +347,7 @@ describe('RecordButton', () => {
 })
 
 describe('stop after this song', () => {
-  const props = { elapsed: 5, trackCount: 0, onStart: vi.fn() }
+  const props = { elapsed: 5, onStart: vi.fn() }
 
   it('first says one click waits for the song, then says the next click stops now', () => {
     const onStop = vi.fn()
@@ -317,7 +415,7 @@ describe('idle caption', () => {
 
   function renderIdle(track?: { title: string; artist: string; isPlaying: boolean }) {
     return render(
-      <RecordButton isRecording={false} elapsed={0} trackCount={0} track={track} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton isRecording={false} elapsed={0} track={track} onStart={vi.fn()} onStop={vi.fn()} />
     )
   }
 
@@ -350,14 +448,14 @@ describe('idle caption', () => {
 
   it('lights the cassette LED with the recording rust while recording, not a separate red', () => {
     const { container } = render(
-      <RecordButton recordStyle="cassette" isRecording elapsed={3} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton recordStyle="cassette" isRecording elapsed={3} onStart={vi.fn()} onStop={vi.fn()} />
     )
     // The light itself, not the glow drawn under it (both sit at cx=100).
     expect(container.querySelector('circle[data-led="light"]')?.getAttribute('fill')).toBe('var(--cassette-led-rec)')
   })
 
   it('shows the LED glow only while recording, fading it rather than removing it', () => {
-    const props = { recordStyle: 'cassette' as const, elapsed: 3, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { recordStyle: 'cassette' as const, elapsed: 3, onStart: vi.fn(), onStop: vi.fn() }
     const { container, rerender } = render(<RecordButton isRecording {...props} />)
     const glow = () => container.querySelector('circle[data-led="glow"]')
     expect(glow()?.getAttribute('opacity')).toBe('0.3')
@@ -367,12 +465,19 @@ describe('idle caption', () => {
     expect(glow()?.getAttribute('class')).toMatch(/transition-\[opacity\]/)
   })
 
-  it('keeps the cassette free of raw hex colours so a palette change reaches it, idle and recording', () => {
+  it('prints both label stripes in the cassette\'s own colours, so no theme can fade them into the label', () => {
+    const { container } = render(<RecordButton recordStyle="cassette" isRecording={false} elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />)
+    const stripes = [...container.querySelectorAll('.record-button-cassette rect[width="98"][height="3"]')]
+    expect(stripes.map((r) => r.getAttribute('fill'))).toEqual(['var(--cassette-label-stripe-top)', 'var(--cassette-label-stripe)'])
+  })
+
+  it('keeps the cassette free of raw hex colours so a palette change reaches it, idle and recording', async () => {
     // Recording also renders the tape counter (its own colours), so check both branches.
     for (const isRecording of [false, true]) {
-      const { container, unmount } = render(
-        <RecordButton recordStyle="cassette" isRecording={isRecording} elapsed={65} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      const { container, unmount } = await renderPlaying(
+        <RecordButton recordStyle="cassette" isRecording={isRecording} elapsed={65} onStart={vi.fn()} onStop={vi.fn()} />
       )
+      expect(screen.queryAllByText('1:05')).toHaveLength(isRecording ? 1 : 0)
       const markup = container.innerHTML
       expect(markup, `isRecording=${isRecording}`).not.toMatch(/(fill|stroke)="#[0-9a-f]{3,8}"/i)
       expect(markup, `isRecording=${isRecording}`).not.toMatch(/\[#[0-9a-f]{3,8}\]/i)
@@ -402,7 +507,6 @@ describe('RecordButton: recording started mid-song', () => {
         isRecording
         phase={choosing}
         elapsed={0}
-        trackCount={0}
         onStart={vi.fn()}
         onStop={onStop}
         onChooseMidSong={onChooseMidSong}
@@ -440,7 +544,7 @@ describe('RecordButton: recording started mid-song', () => {
   })
 
   it('does not take focus from a field the user is typing in when the prompt arrives', () => {
-    const props = { isRecording: true, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { isRecording: true, elapsed: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { rerender } = render(
       <div>
         <input aria-label="search" />
@@ -459,7 +563,7 @@ describe('RecordButton: recording started mid-song', () => {
   })
 
   it('puts focus back on the record button when a choice removes the button that had it', () => {
-    const props = { isRecording: true, elapsed: 0, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { isRecording: true, elapsed: 0, onStart: vi.fn(), onStop: vi.fn() }
     const { rerender } = render(<RecordButton {...props} phase={choosing} />)
     expect(screen.getByRole('button', { name: 'Restart this song' })).toHaveFocus()
     rerender(<RecordButton {...props} phase={{ phase: 'restarting' }} />)
@@ -468,7 +572,7 @@ describe('RecordButton: recording started mid-song', () => {
 
   it('does not look like tape is rolling while nothing is being saved', () => {
     const { container } = render(
-      <RecordButton isRecording phase={choosing} elapsed={7} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton isRecording phase={choosing} elapsed={7} onStart={vi.fn()} onStop={vi.fn()} />
     )
     // No running counter, no "Recording" status, no halo, and the LED glow is off.
     expect(screen.queryByText('Recording')).not.toBeInTheDocument()
@@ -484,7 +588,7 @@ describe('RecordButton: recording started mid-song', () => {
 
   it('shows the restart in progress', () => {
     render(
-      <RecordButton isRecording phase={{ phase: 'restarting' }} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton isRecording phase={{ phase: 'restarting' }} elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     expect(screen.getByRole('status')).toHaveTextContent('Restarting song')
     expect(screen.queryByRole('button', { name: 'Record from here' })).not.toBeInTheDocument()
@@ -496,7 +600,6 @@ describe('RecordButton: recording started mid-song', () => {
         isRecording
         phase={{ phase: 'waiting', note: "The player didn't go back to the start, so Autotape is waiting for the next song." }}
         elapsed={0}
-        trackCount={0}
         onStart={vi.fn()}
         onStop={vi.fn()}
       />
@@ -511,7 +614,6 @@ describe('RecordButton: recording started mid-song', () => {
         isRecording
         phase={{ phase: 'waiting', note: 'The recorder stopped on its own, so this song was not saved. Autotape is waiting for the next song.' }}
         elapsed={754}
-        trackCount={0}
         onStart={vi.fn()}
         onStop={vi.fn()}
       />
@@ -528,7 +630,7 @@ describe('RecordButton: recording started mid-song', () => {
   })
 
   it('goes back to the normal recording view once the next song starts', () => {
-    const props = { isRecording: true, elapsed: 3, trackCount: 0, onStart: vi.fn(), onStop: vi.fn() }
+    const props = { isRecording: true, elapsed: 3, onStart: vi.fn(), onStop: vi.fn() }
     const { rerender } = render(<RecordButton {...props} phase={{ phase: 'waiting', note: 'The recorder stopped on its own.' }} />)
     expect(screen.queryByText('Recording')).not.toBeInTheDocument()
 
@@ -540,7 +642,7 @@ describe('RecordButton: recording started mid-song', () => {
 
   it('while no song is being saved, the button says it stops now, not "after this song"', () => {
     render(
-      <RecordButton isRecording phase={choosing} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton isRecording phase={choosing} elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     expect(screen.getByRole('button', { name: 'Stop recording now' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Stop recording after this song' })).not.toBeInTheDocument()
@@ -548,7 +650,7 @@ describe('RecordButton: recording started mid-song', () => {
 
   it('a phase left over from before cannot relabel an idle button', () => {
     render(
-      <RecordButton isRecording={false} phase={choosing} elapsed={0} trackCount={0} onStart={vi.fn()} onStop={vi.fn()} />
+      <RecordButton isRecording={false} phase={choosing} elapsed={0} onStart={vi.fn()} onStop={vi.fn()} />
     )
     expect(screen.queryByText(/into this song/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /start recording/i })).toBeInTheDocument()

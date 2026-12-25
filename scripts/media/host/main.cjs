@@ -51,8 +51,8 @@ protocol.registerSchemesAsPrivileged([
 const fixtures = JSON.parse(readFileSync(join(WORK, 'fixtures.json'), 'utf-8'))
 
 /** What the window draws as its title bar buttons: the app's own colour pairs (src/main/index.ts). */
-const CAPTION_SYMBOL = { light: '#6b4e3e', dark: '#b89080' }
-const CAPTION_BG = { light: '#fdf3ea', dark: '#1a100d' }
+const CAPTION_SYMBOL = { light: '#664f42', dark: '#b7a28f' }
+const CAPTION_BG = { light: '#f3ebe2', dark: '#120d0a' }
 
 /** The window or the page did not answer in time. Exits with code 2, which capture.mjs answers by trying once more. */
 class Stall extends Error {}

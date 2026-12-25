@@ -1,4 +1,4 @@
-import { ChildProcess, execFile, spawn } from 'child_process'
+import { ChildProcess, spawn } from 'child_process'
 import { EventEmitter } from 'events'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto'
 import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
 import { log, logWarn } from './log'
 import { listDshowDevices } from './ffmpegRun'
+import { replaceSong, runToTempThenReplace, type PlaceFile } from './AudioEncoder'
 import { AUTO_DEVICE_ID, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import { createLineSplitter } from './stderrLines'
 
@@ -467,21 +468,19 @@ export class AudioRecorder extends EventEmitter {
   }
 
   /**
-   * Copy a WAV file, skipping the first `trimSec` seconds of audio.
+   * Copy a WAV file, skipping the first `trimSec` seconds of audio. An existing file at `outputPath` is
+   * replaced only by a finished copy (see runToTempThenReplace), so a failed one leaves it as it was.
    */
-  static async trimWav(inputPath: string, outputPath: string, trimSec: number, maxDurationSec?: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const binary = getFfmpegPath()
-      const durationArgs = maxDurationSec !== undefined ? ['-t', maxDurationSec.toFixed(3)] : []
-      execFile(
-        binary,
-        ['-y', '-ss', trimSec.toFixed(3), ...durationArgs, '-i', inputPath, '-c', 'copy', outputPath],
-        { windowsHide: true, timeout: 60_000 },
-        (err) => {
-          if (err) reject(err)
-          else resolve()
-        }
-      )
-    })
+  static async trimWav(
+    inputPath: string,
+    outputPath: string,
+    trimSec: number,
+    maxDurationSec?: number,
+    place: PlaceFile = replaceSong
+  ): Promise<void> {
+    const durationArgs = maxDurationSec !== undefined ? ['-t', maxDurationSec.toFixed(3)] : []
+    const tmpPath = `${outputPath}.part`
+    const args = ['-y', '-ss', trimSec.toFixed(3), ...durationArgs, '-i', inputPath, '-c', 'copy', '-f', 'wav', tmpPath]
+    await runToTempThenReplace(getFfmpegPath(), args, tmpPath, outputPath, place)
   }
 }

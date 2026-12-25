@@ -1,6 +1,6 @@
 {
   "name": "autotape3000",
-  "version": "2.7.5",
+  "version": "2.7.6",
   "description": "Record system audio per-track using GSMTC",
   "main": "./out/main/index.js",
   "author": "autotape3000",
@@ -14,7 +14,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "postinstall": "electron-builder install-app-deps",
-    "build:gsmtc-helper": "dotnet publish native/gsmtc-helper -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o resources/gsmtc-helper",
+    "build:gsmtc-helper": "node scripts/gsmtc-helper.mjs build",
     "build:win": "pnpm run build:gsmtc-helper && pnpm run build && electron-builder --win && pnpm run pack:win",
     "pack:win": "node scripts/pack-win.mjs",
     "media": "pnpm run build && node scripts/media/capture.mjs",

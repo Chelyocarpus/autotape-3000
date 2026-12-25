@@ -2,7 +2,9 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { Sun, Moon, Library, SlidersHorizontal, AlertTriangle } from 'lucide-react'
 import { NowPlaying } from './components/NowPlaying'
 import { RecordButton, RECORD_STYLE_KEY, parseRecordStyle, type RecordStyle } from './components/RecordButton'
-import { RecordingLog, THUMB_SIZE_KEY, parseThumbSize, type ThumbSize } from './components/RecordingLog'
+import { CurrentRow, RecordingLog, THUMB_SIZE_KEY, parseThumbSize, type ThumbSize } from './components/RecordingLog'
+import { RecordingSearch } from './components/RecordingSearch'
+import { SessionStrip } from './components/SessionStrip'
 import { SettingsPanel } from './components/SettingsPanel'
 import { OnboardingWizard, ONBOARDING_KEY } from './components/OnboardingWizard'
 import { SongTrimModal } from './components/SongTrimModal'
@@ -14,6 +16,7 @@ import { Separator } from './components/ui/separator'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip'
 import { useFocusTrap } from './lib/focusTrap'
 import { useGsmtcTrack, useRecording } from './hooks/useIpc'
+import { PlaybackProvider } from './hooks/usePlayback'
 import { capEntries } from './lib/entryOrder'
 import type { RecordingEntry } from './types'
 
@@ -35,8 +38,8 @@ export function App() {
     // Keep the native title bar buttons in sync with the app theme
     window.electronAPI.setTitleBarOverlay(
       theme === 'dark'
-        ? { color: '#1a100d', symbolColor: '#b89080' }
-        : { color: '#fdf3ea', symbolColor: '#6b4e3e' }
+        ? { color: '#120d0a', symbolColor: '#c2ae9b' }
+        : { color: '#f3ebe2', symbolColor: '#664f42' }
     )
     // Persist so the next launch's initial window (created before any
     // renderer JS runs) can set the correct title bar overlay from the start
@@ -92,7 +95,9 @@ export function App() {
   const MAX_LOG_ENTRIES = 500
   const onEntry = useCallback((e: RecordingEntry) => {
     setEntries((prev) => {
-      const next = [...prev, e]
+      // One row per recording: a stop that fails can report the same one twice, and the later
+      // report is the one that explains it.
+      const next = [...prev.filter((other) => other.id !== e.id), e]
       return capEntries(next, MAX_LOG_ENTRIES)
     })
   }, [])
@@ -101,10 +106,14 @@ export function App() {
     setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
   }, [])
 
+  const [tab, setTab] = useState('recordings')
+  const [query, setQuery] = useState('')
+  const clearSearch = useCallback(() => setQuery(''), [])
+
   const [trimEntry, setTrimEntry] = useState<RecordingEntry | null>(null)
   const [showCalibration, setShowCalibration] = useState(false)
 
-  const { isRecording, stopPending, phase, elapsed, silenceWarning, finalizingTrack, start, stop, chooseMidSong } =
+  const { isRecording, stopPending, phase, currentTrack, elapsed, silenceWarning, finalizingTracks, start, stop, chooseMidSong } =
     useRecording(onEntry)
 
   // Allow the user to manually dismiss the silence dialog; it re-shows if silence returns
@@ -119,8 +128,16 @@ export function App() {
     prevSilenceWarning.current = silenceWarning
   }, [silenceWarning])
 
+  // Everything that can change what is playing or being recorded, so the timeline, the current row
+  // and the strip follow at once and not at the next second.
+  const playbackKey = [
+    track.title, track.artist, track.isPlaying, isRecording, phase.phase, currentTrack?.title,
+    finalizingTracks.map((t) => t.entryId).join(), entries.length
+  ].join('|')
+
   return (
     <TooltipProvider delayDuration={600}>
+    <PlaybackProvider refreshKey={playbackKey}>
     <div
       className="app-shell flex flex-col h-screen overflow-hidden"
     >
@@ -168,7 +185,6 @@ export function App() {
                 phase={phase}
                 onChooseMidSong={chooseMidSong}
                 elapsed={elapsed}
-                trackCount={entries.filter((e) => e.status === 'ok').length}
                 track={track}
                 onStart={start}
                 onStop={stop}
@@ -181,35 +197,63 @@ export function App() {
         <Card className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <CardContent className="p-0 pt-0 flex-1 flex flex-col min-h-0 overflow-hidden">
             <h2 className="sr-only">Recordings &amp; Settings</h2>
-            <Tabs defaultValue="recordings" className="flex flex-col flex-1 min-h-0">
-              <TabsList className="w-full shrink-0 px-4">
-                <TabsTrigger value="recordings">
-                  <Library className="w-3 h-3" />
-                  Recordings
-                </TabsTrigger>
-                <TabsTrigger value="settings">
-                  <SlidersHorizontal className="w-3 h-3" />
-                  Settings
-                </TabsTrigger>
-              </TabsList>
+            <Tabs value={tab} onValueChange={setTab} className="flex flex-col flex-1 min-h-0">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-700/30 px-4">
+                <TabsList className="shrink-0 self-end border-b-0">
+                  <TabsTrigger value="recordings">
+                    <Library className="w-3 h-3" />
+                    Recordings
+                    {entries.length > 0 && <span className="font-normal tracking-normal text-zinc-500">{entries.length}</span>}
+                  </TabsTrigger>
+                  <TabsTrigger value="settings">
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Settings
+                  </TabsTrigger>
+                </TabsList>
+                {tab === 'recordings' && entries.length > 0 && (
+                  <RecordingSearch entries={entries} query={query} onQueryChange={setQuery} />
+                )}
+              </div>
 
-              <TabsContent value="recordings" className="flex-1 min-h-0 pt-1.5">
-                <RecordingLog entries={entries} onTrimEntry={setTrimEntry} finalizingTrack={finalizingTrack} thumbSize={thumbSize} />
-              </TabsContent>
+              {/* The recordings stay in place, unseen, while Settings is open. Taken away, the list came
+                  back scrolled to the top and the strip forgot the songs waiting to be saved. Hidden
+                  by visibility and not by display: without a size the list drops its rows, and it
+                  would come back empty for a moment. */}
+              <div className="relative min-h-0 flex-1">
+                <TabsContent
+                  value="recordings"
+                  forceMount
+                  style={{ visibility: tab === 'recordings' ? undefined : 'hidden' }}
+                  className="absolute inset-0 flex flex-col pt-1.5"
+                >
+                  <CurrentRow track={track} elapsed={elapsed} thumbSize={thumbSize} />
+                  <div className="min-h-0 flex-1">
+                    <RecordingLog
+                      entries={entries}
+                      onTrimEntry={setTrimEntry}
+                      finalizingTracks={finalizingTracks}
+                      thumbSize={thumbSize}
+                      query={query}
+                      onClearSearch={clearSearch}
+                    />
+                  </div>
+                  <SessionStrip entries={entries} finalizingTracks={finalizingTracks} track={track} />
+                </TabsContent>
 
-              <TabsContent value="settings" className="flex-1 overflow-y-auto pt-1.5 px-4 pb-4">
-                <SettingsPanel
-                  recordStyle={recordStyle}
-                  onRecordStyleChange={changeRecordStyle}
-                  thumbSize={thumbSize}
-                  onThumbSizeChange={changeThumbSize}
-                  onOpenCalibration={() => setShowCalibration(true)}
-                  onOpenWizard={() => {
-                    setOnboardingCancelable(true)
-                    setShowOnboarding(true)
-                  }}
-                />
-              </TabsContent>
+                <TabsContent value="settings" className="absolute inset-0 overflow-y-auto pt-1.5 px-4 pb-4">
+                  <SettingsPanel
+                    recordStyle={recordStyle}
+                    onRecordStyleChange={changeRecordStyle}
+                    thumbSize={thumbSize}
+                    onThumbSizeChange={changeThumbSize}
+                    onOpenCalibration={() => setShowCalibration(true)}
+                    onOpenWizard={() => {
+                      setOnboardingCancelable(true)
+                      setShowOnboarding(true)
+                    }}
+                  />
+                </TabsContent>
+              </div>
             </Tabs>
           </CardContent>
         </Card>
@@ -249,6 +293,7 @@ export function App() {
       {/* Never over a recording or another dialog: it waits and shows when the window is free. */}
       <UpdatePrompt suppressed={isRecording || stopPending || showOnboarding || trimEntry !== null || showCalibration || showSilenceDialog} />
     </div>
+    </PlaybackProvider>
     </TooltipProvider>
   )
 }

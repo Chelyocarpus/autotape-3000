@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Square, Play, Circle } from 'lucide-react'
 import { cn } from '../lib/utils'
+import { hasSongTime, usePlayback, useSongRecorded } from '../hooks/usePlayback'
 import { Button } from './ui/button'
 import type { MidSongChoice, RecorderPhase } from '../types'
 
@@ -57,7 +58,6 @@ interface RecordButtonProps {
   /** The user's answer to the mid-song prompt. */
   onChooseMidSong?: (choice: MidSongChoice) => void
   elapsed: number
-  trackCount: number
   /** What's playing now; the idle caption and the cassette's ready light follow it. */
   track?: IdleTrack
   onStart: () => void
@@ -87,14 +87,17 @@ function formatElapsed(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-function VinylDisc({ isRecording }: { isRecording: boolean }) {
+function VinylDisc({ isRecording, paused }: { isRecording: boolean; paused: boolean }) {
   return (
     <svg
       className={cn(
         'absolute inset-0 w-full h-full pointer-events-none motion-reduce:animate-none',
-        isRecording
-          ? 'motion-safe:animate-[vinyl-spin_1.8s_linear_infinite]'
-          : 'motion-safe:animate-[vinyl-spin_8s_linear_infinite]'
+        // Paused keeps the animation and halts it, so the disc stays at its angle and doesn't snap back.
+        paused
+          ? 'motion-safe:animate-[vinyl-spin_1.8s_linear_infinite_paused]'
+          : isRecording
+            ? 'motion-safe:animate-[vinyl-spin_1.8s_linear_infinite]'
+            : 'motion-safe:animate-[vinyl-spin_8s_linear_infinite]'
       )}
       viewBox="0 0 112 112"
       fill="none"
@@ -132,19 +135,18 @@ function VinylDisc({ isRecording }: { isRecording: boolean }) {
   )
 }
 
-// The cassette's "on air" LED — the one red on the cassette. It is the app's recording
+// The cassette's "on air" LED — the one red light on the cassette. It is the app's recording
 // "rust", not a separate brighter red, so it matches the halo and the Recording dot. The
 // cassette body is dark in both themes, so it takes the dark-theme rust (a theme-following
 // --rec-500 would turn a muddy brown on the light theme and vanish into the dark deck).
-// Everything else stays neutral/amber so red never floods the button.
+// Apart from the thin printed stripe, everything else stays neutral/amber so red never floods the button.
 const LIVE_RED = 'var(--cassette-led-rec)'
 
 const REEL_SPOKES = [0, 60, 120, 180, 240, 300] as const
 
-// Palette: the cassette's own colours, defined once as --cassette-* in index.css. They are
-// the same on both themes (the shell is always a warm brown; the label and reel window are
-// cream so the tape reads on dark themes), plus brown magnetic tape. No red here on purpose —
-// the LED is the cassette's only red.
+// Palette: the cassette's own colours, defined once as --cassette-* in index.css. The
+// drawing is the same on both themes; the dark one dims the shell, label and reels, not the key.
+// The only red besides the LED is the printed stripe, which is darker and never lights up.
 const SHELL = 'var(--cassette-shell)'
 const SHELL_EDGE = 'var(--cassette-shell-edge)'
 const LABEL_CREAM = 'var(--cassette-label)'
@@ -266,12 +268,14 @@ function TapeCounter({ seconds }: { seconds: number }) {
   )
 }
 
-function CassetteReel({ cx, packR, isRecording }: { cx: number; packR: number; isRecording: boolean }) {
+function CassetteReel({ cx, packR, isRecording, paused }: { cx: number; packR: number; isRecording: boolean; paused: boolean }) {
   return (
     <g
       className={cn(
         'transform-fill origin-center motion-reduce:animate-none',
-        isRecording && 'motion-safe:animate-[vinyl-spin_1.4s_linear_infinite]'
+        isRecording && 'motion-safe:animate-[vinyl-spin_1.4s_linear_infinite]',
+        // Halted, not taken away: the reel stays at its angle.
+        paused && 'motion-safe:animate-[vinyl-spin_1.4s_linear_infinite_paused]'
       )}
     >
       {/* Magnetic tape pack — brown body, dark wound edge. Its radius is the
@@ -311,17 +315,22 @@ function CassetteReel({ cx, packR, isRecording }: { cx: number; packR: number; i
 
 function TapeCassette({
   isRecording,
+  paused,
   elapsed,
   ready
 }: {
   isRecording: boolean
+  /** The music is paused while recording is on: the reels and the tape stay where they are. */
+  paused: boolean
   elapsed: number
   /** Music is playing and the deck is idle: the light turns amber, like a deck that hears a signal. */
   ready: boolean
 }) {
   // At rest the tape sits fully on the left reel (start of the side); while recording
-  // it moves across as time passes.
-  const progress = isRecording ? tapeProgress(elapsed) : 0
+  // it moves across as time passes. The seconds run on during a pause, so the tape keeps its own.
+  const [tapeSec, setTapeSec] = useState(elapsed)
+  if (!paused && tapeSec !== elapsed) setTapeSec(elapsed)
+  const progress = isRecording || paused ? tapeProgress(tapeSec) : 0
   const shares = stripShares(progress)
   const { left, right } = packRadii(progress)
   const text = { fontFamily: "'Segoe UI Variable','Segoe UI',system-ui,sans-serif" }
@@ -348,11 +357,11 @@ function TapeCassette({
         <circle key={`${x}-${y}`} cx={x} cy={y} r="1.5" fill="var(--cassette-recess)" />
       ))}
 
-      {/* Cream label: writing lines and two warm stripes (amber / yellow) */}
+      {/* Cream label: writing lines and two warm stripes (red / yellow) */}
       <rect x="7" y="5" width="98" height="42" rx="3" fill={LABEL_CREAM} />
       <line x1="10" y1="9" x2="102" y2="9" stroke="var(--cassette-label-line)" strokeWidth="0.5" />
       <line x1="10" y1="12" x2="102" y2="12" stroke="var(--cassette-label-line)" strokeWidth="0.5" />
-      <rect x="7" y="17" width="98" height="3" fill="var(--color-amber-500)" />
+      <rect x="7" y="17" width="98" height="3" fill="var(--cassette-label-stripe-top)" />
       <rect x="7" y="20" width="98" height="3" fill="var(--cassette-label-stripe)" />
 
       {/* Reel "eye": dark rim around a cream window */}
@@ -395,8 +404,8 @@ function TapeCassette({
           stroke={TAPE_BROWN}
           strokeWidth="2"
         />
-        <CassetteReel cx={REEL_LEFT_CX} packR={left} isRecording={isRecording} />
-        <CassetteReel cx={REEL_RIGHT_CX} packR={right} isRecording={isRecording} />
+        <CassetteReel cx={REEL_LEFT_CX} packR={left} isRecording={isRecording} paused={paused} />
+        <CassetteReel cx={REEL_RIGHT_CX} packR={right} isRecording={isRecording} paused={paused} />
       </g>
 
       {/* Side / title / length — ink only, no red */}
@@ -413,7 +422,7 @@ function TapeCassette({
       <circle cx="33" cy="60" r="2.4" fill={SHELL} />
       <circle cx="79" cy="60" r="2.4" fill={SHELL} />
       {/* "Live" LED: dark at rest, steady amber when music is playing and the deck is ready,
-          softly pulsing red while recording — the only red. While recording it also gets a
+          softly pulsing red while recording — the only red light. While recording it also gets a
           faint glow of the same red, so the cassette itself shows it is recording even when the
           reels are still (reduced motion) — the key's word and this light are then the cues. */}
       {/* Always drawn and faded, not added/removed, so on stop it fades out together with the
@@ -536,6 +545,38 @@ function PhasePanel({
   )
 }
 
+/**
+ * How much of the song is recorded, for a player that doesn't say where it is. The timeline under the
+ * song shows the time otherwise. Its own component, so the position asked for every second re-renders
+ * this and not the button. Nothing while no song is being recorded, such as during a pause: the
+ * seconds would run on.
+ */
+function RecordedTime({ seconds, isCassette }: { seconds: number; isCassette: boolean }) {
+  const playback = usePlayback()
+  if (!playback?.recording || hasSongTime(playback)) return null
+  if (isCassette) return <TapeCounter seconds={seconds} />
+  return (
+    <p className="text-2xl font-mono font-light text-zinc-100 tabular-nums tracking-wider">{formatElapsed(seconds)}</p>
+  )
+}
+
+/** Players report a pause of up to a second while they load a song. That isn't shown as one. */
+export const PAUSE_SHOWN_AFTER_MS = 1000
+
+/** True once `on` has been true for `ms`, false again at once. */
+function useLasting(on: boolean, ms: number): boolean {
+  const [lasted, setLasted] = useState(false)
+  useEffect(() => {
+    if (!on) return
+    const timer = setTimeout(() => setLasted(true), ms)
+    return () => {
+      clearTimeout(timer)
+      setLasted(false)
+    }
+  }, [on, ms])
+  return on && lasted
+}
+
 export function RecordButton({
   recordStyle = 'cassette',
   isRecording,
@@ -543,7 +584,6 @@ export function RecordButton({
   phase = { phase: 'normal' },
   onChooseMidSong,
   elapsed,
-  trackCount,
   track,
   onStart,
   onStop,
@@ -564,7 +604,11 @@ export function RecordButton({
   // Armed: recording was started but this song is not being saved (a prompt, a restart or a wait is
   // up). The button then stops it like any recording, but must not look like tape is rolling.
   const armed = isRecording && phase.phase !== 'normal'
-  const live = isRecording && !armed
+  // The music is paused or gone. The player saying so isn't enough: the recorder can still be on the song.
+  const songRecorded = useSongRecorded()
+  const silent = useLasting(track !== undefined && !track.isPlaying && !songRecorded, PAUSE_SHOWN_AFTER_MS)
+  const paused = isRecording && !armed && silent
+  const live = isRecording && !armed && !paused
   // Only meaningful while recording; a stale flag can't relabel the idle button.
   const waiting = isRecording && stopPending
   // Pointer over the button, or keyboard focus on it: the caption then says what pressing does.
@@ -606,13 +650,13 @@ export function RecordButton({
           onFocus={(e) => setKeyboardFocus(e.currentTarget.matches(':focus-visible'))}
           onBlur={() => setKeyboardFocus(false)}
           aria-label={
-            waiting || armed ? 'Stop recording now' : isRecording ? 'Stop recording after this song' : 'Start recording'
+            waiting || armed || paused ? 'Stop recording now' : isRecording ? 'Stop recording after this song' : 'Start recording'
           }
           title={
             waiting
               ? 'Click again to stop right away'
-              : armed
-                ? 'Click to stop. No song is being recorded yet'
+              : armed || paused
+                ? 'Click to stop. No song is being recorded right now'
                 : isRecording
                 ? 'Click to stop after this song. Click twice to stop right away'
                 : 'Click to start recording'
@@ -632,13 +676,13 @@ export function RecordButton({
               )}
             />
           )}
-          {isCassette ? <TapeCassette isRecording={live} elapsed={elapsed} ready={musicReady || armed} /> : <VinylDisc isRecording={live} />}
+          {isCassette ? <TapeCassette isRecording={live} paused={paused} elapsed={elapsed} ready={musicReady || armed || paused} /> : <VinylDisc isRecording={live} paused={paused} />}
           {/* Icon floats over the center — stop when recording, start when idle.
               On the cassette it becomes a deck key set into the bottom trapezoid,
               clear of the reels; on the vinyl it sits on the center label (a play
               triangle there). The cassette key says ● REC, not ▶: right under Now
               Playing a triangle reads as "play the song", and REC is what a deck's
-              record key says. The dot stays deck ink, not red — the LED is the only red. */}
+              record key says. The dot stays deck ink, not red — the LED is the only red light. */}
           <div
             className={cn(
               'absolute inset-0 flex items-center justify-center pointer-events-none',
@@ -677,20 +721,23 @@ export function RecordButton({
         </button>
       </div>
 
-      {/* Elapsed / status. One height for both states (the cassette's counter block is the
-          tallest, 58.5px), so starting or stopping a recording doesn't nudge what's below. */}
+      {/* Status, with the recorded time when there is no timeline. One height for all states (the
+          cassette's counter block is the tallest, 58.5px), so starting or stopping a recording doesn't nudge what's below. */}
       <div className="min-h-[3.75rem] text-center">
         {armed ? (
           <PhasePanel phase={phase} onChoose={onChooseMidSong} />
+        ) : paused ? (
+          <>
+            <p role="status" className="text-xs font-semibold uppercase tracking-widest text-[var(--color-amber-400)]">
+              {caption.status}
+            </p>
+            <p className="mt-0.5 min-h-[3em] text-[11px] text-zinc-500 tracking-wide">
+              Records when music plays
+            </p>
+          </>
         ) : isRecording ? (
           <>
-            {isCassette ? (
-              <TapeCounter seconds={elapsed} />
-            ) : (
-              <p className="text-2xl font-mono font-light text-zinc-100 tabular-nums tracking-wider">
-                {formatElapsed(elapsed)}
-              </p>
-            )}
+            <RecordedTime seconds={elapsed} isCassette={isCassette} />
             {/* A live region, so the change to "Stops after song" is read out. Same one line and
                 height as "Recording", so the layout below doesn't move. */}
             <p
@@ -729,13 +776,6 @@ export function RecordButton({
           </>
         )}
       </div>
-
-      {/* Track count */}
-      {trackCount > 0 && (
-        <p className="text-xs text-zinc-500 -mt-2">
-          {trackCount} track{trackCount !== 1 ? 's' : ''} saved
-        </p>
-      )}
 
     </div>
   )

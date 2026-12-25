@@ -1,44 +1,58 @@
 @import "tailwindcss";
 
-/* Dark theme (default) */
+/* Dark theme (default). Shadows don't show on dark brown, so the page, the cards and the fields are
+   told apart by lightness alone: 1.23:1 from page to card, 1.30:1 from card to field. */
 :root {
-  --app-bg: #1a100d;
-  --z-950:  #120b09;
-  --z-900:  #1d1210;
-  --z-800:  #2a1b16;
-  --z-700:  #957c62;  /* 4.7:1 on z-900 card bg — WCAG AA */
-  --z-600:  #a88070;  /* 5.2:1 on z-900 card bg — WCAG AA */
-  --z-500:  #b89080;  /* 6.4:1 on z-900 card bg — WCAG AA */
-  --z-400:  #caa888;  /* 8.3:1 on z-900 card bg — WCAG AAA */
-  --z-300:  #b77466;
-  --z-200:  #e2b59a;
-  --z-100:  #f5d9b8;
-  --z-50:   #ffe1af;
+  --app-bg: #120d0a;
+  --z-950:  #0d0907;
+  --z-900:  #2b211b;
+  --z-800:  #413329;
+  --z-700:  #a08b76;  /* 4.8:1 on z-900 card bg — WCAG AA */
+  --z-600:  #b19d89;  /* 6.0:1 on z-900 card bg — WCAG AA */
+  --z-500:  #c2ae9b;  /* 7.4:1 on z-900 card bg — WCAG AAA */
+  --z-400:  #d3c0ac;  /* 8.9:1 on z-900 card bg — WCAG AAA */
+  --z-300:  #e6d6c4;
+  --z-200:  #efe0ce;
+  --z-100:  #f8ecdc;
+  --z-50:   #fff6ea;
 
-  --tooltip-bg:     #f5d9b8;
-  --tooltip-text:   #1e1109;
-  --tooltip-border: #e2b59a;
+  --dialog-bg: #2b211b;  /* like a card */
+  --menu-bg:   #413329;  /* an open list, like the field it opens from; 1.30:1 on a card */
+  --menu-hover: #524136;  /* help text on it: 4.5:1 — WCAG AA */
+
+  --tooltip-bg:     #f8ecdc;
+  --tooltip-text:   #20140d;
+  --tooltip-border: #d3c0ac;
 
   /* Brand accent scale — dark theme */
-  --amber-300: #ffe1af;
-  --amber-400: #e2b59a;  /* 10.9:1 on z-950 bg — WCAG AAA */
-  --amber-500: #b77466;
-  --amber-600: #a06358;
-  --amber-700: #957c62;  /*  4.6:1 on z-800 canvas bg — WCAG AA */
+  --amber-200: #fff4de;
+  --amber-300: #fae9c9;
+  --amber-400: #f0dfbf;  /* 12.0:1 on z-900 card bg — WCAG AAA */
+  --amber-500: #dfc79c;
+  --amber-600: #c2a878;
+  --amber-700: #a08b76;  /* 3.7:1 on z-800 canvas bg — WCAG AA UI component */
+  --amber-950: #6b5434;  /* tint behind a notice */
 
-  /* Recording / error accent — dark theme (6.4:1 on z-900 card bg — WCAG AA) */
-  --rec-500: #d9826f;
+  /* Recording / error accent — dark theme (6.0:1 on z-900 card bg — WCAG AA). Only for those two:
+     a button in this color reads as a warning. */
+  --rec-500: #ff7560;
 
-  /* Outline of a field or an off switch — dark theme (4.7:1 on z-900 card bg — WCAG AA UI component) */
-  --field-edge: #957c62;
+  /* Part of a song is missing — dark theme (8.5:1 on z-900 card bg) */
+  --warn-500: #f0b44c;
 
-  /* "Saved in full" check in the recordings list — dark theme (4.1:1 on app bg — WCAG AA UI component) */
-  --ok-500: #13865e;
+  /* A recorded stretch on the session strip — dark theme (3.8:1 on z-900 card bg — WCAG AA graphics) */
+  --tape-500: #a87048;
+
+  /* Outline of a field or an off switch — dark theme (4.8:1 on z-900 card bg — WCAG AA UI component) */
+  --field-edge: #a08b76;
+
+  /* "Saved in full" check in the recordings list — dark theme (9.0:1 on z-900 card bg) */
+  --ok-500: #7fd6a8;
 }
 
-/* The record-button cassette's own palette. Deliberately NOT overridden in the light theme:
-   the cassette is a physical object with a dark warm shell and cream label, so it looks the
-   same on both. Kept as tokens so a palette change reaches it. */
+/* The record-button cassette's own palette: a physical object with a warm shell and a cream label.
+   These are its colors in the light theme; the dark theme dims it below. Kept as tokens so a palette
+   change reaches it. */
 :root {
   --cassette-shell:        #5a4636;
   --cassette-shell-edge:   #a88a70;
@@ -46,6 +60,7 @@
   --cassette-deck:         #241611;  /* bottom trapezoid, and the text on the deck key */
   --cassette-label:        #efe6d2;
   --cassette-label-line:   #b9ad94;
+  --cassette-label-stripe-top: #c4523a;  /* printed, so not a theme accent: those can match the label */
   --cassette-label-stripe: #f0c15a;
   --cassette-ink:          #3a2f22;
   --cassette-eye:          #120b09;
@@ -60,43 +75,70 @@
   --cassette-drum:         #17110d;  /* tape-counter drums */
   --cassette-counter-text: #f3e9d2;
   /* Same value as the dark theme's --rec-500, so the LED matches the Recording dot and halo. */
-  --cassette-led-rec:      #d9826f;
+  --cassette-led-rec:      #ff7560;
 }
 
-/* Light theme — warm parchment */
+/* The same cassette in a dim room. At full brightness its label was the brightest area of the dark
+   window; now the record key is, so that one is not dimmed. */
+:root:not([data-theme="light"]) {
+  --cassette-shell:        #4a392d;
+  --cassette-shell-edge:   #8d7460;
+  --cassette-label:        #b9a587;
+  --cassette-label-line:   #927f65;
+  --cassette-label-stripe-top: #9e3d2a;
+  --cassette-label-stripe: #c08f3a;
+  --cassette-ink:          #2a1f16;  /* 6.7:1 on the label */
+  --cassette-window:       #827c71;
+  --cassette-hub-orange:   #d98a2b;
+  --cassette-hub-white:    #d9ccb4;
+}
+
+/* Light theme — warm paper */
 [data-theme="light"] {
-  --app-bg: #fdf3ea;
-  --z-950:  #fdf3ea;
-  --z-900:  #f5e8d8;
-  --z-800:  #ecdabc;
-  --z-700:  #d9c4a8;
-  --z-600:  #836050;  /* 5.1:1 on z-950 bg — WCAG AA (inc. 10px text) */
-  --z-500:  #6b4e3e;
-  --z-400:  #4e3228;
-  --z-300:  #b77466;
-  --z-200:  #2d1e16;
-  --z-100:  #1e1109;
+  --app-bg: #f3ebe2;
+  --z-950:  #f3ebe2;
+  --z-900:  #fcf8f3;
+  --z-800:  #e9dccd;
+  --z-700:  #cdbba7;
+  --z-600:  #755e4f;  /* 5.7:1 on z-900 card bg — WCAG AA */
+  --z-500:  #664f42;  /* 7.2:1 on z-900 card bg — WCAG AAA */
+  --z-400:  #4b372c;
+  --z-300:  #3a281e;
+  --z-200:  #2d1d14;
+  --z-100:  #20140d;
   --z-50:   #120b09;
 
-  --tooltip-bg:     #3e2820;
-  --tooltip-text:   #f5d9b8;
-  --tooltip-border: #5c3e35;
+  --dialog-bg: #f3ebe2;
+  --menu-bg:   #fcf8f3;
+  --menu-hover: #e9dccd;
 
-  /* Brand accent scale — light theme (dark values for legibility on parchment) */
-  --amber-300: #9c7060;  /* hover feedback — lighter than amber-400 */
-  --amber-400: #7c5c4a;  /* 5.5:1 on z-950 bg, 4.5:1 on z-800 canvas bg — WCAG AA */
-  --amber-500: #6b4840;
-  --amber-600: #5e3c34;
-  --amber-700: #946450;  /* 3.4:1 on z-800 canvas bg — WCAG AA UI component */
+  --tooltip-bg:     #3a281e;
+  --tooltip-text:   #f8ecdc;
+  --tooltip-border: #5a422c;
 
-  /* Recording / error accent — light theme (6.0:1 on z-950 bg — WCAG AA) */
-  --rec-500: #844f44;
+  /* Brand accent scale — light theme (dark values for legibility on paper) */
+  --amber-200: #38281a;
+  --amber-300: #6b5238;  /* hover feedback — lighter than amber-400 */
+  --amber-400: #5a422c;  /* 8.8:1 on z-900 card bg, 6.9:1 on z-800 canvas bg — WCAG AA */
+  --amber-500: #43301f;
+  --amber-600: #35261a;
+  --amber-700: #80695a;  /* 3.8:1 on z-800 canvas bg — WCAG AA UI component */
+  --amber-950: #dcc39a;
 
-  /* Outline of a field or an off switch — light theme (4.1:1 on z-900 card bg, 3.6:1 on z-800 — WCAG AA UI component) */
-  --field-edge: #8a6a55;
+  /* Recording / error accent — light theme (7.0:1 on z-900 card bg — WCAG AA) */
+  --rec-500: #a81c14;
 
-  /* "Saved in full" check — light theme (5.0:1 on app bg, 4.5:1 on a hovered row — WCAG AA) */
-  --ok-500: #047857;
+  /* Part of a song is missing — light theme (4.1:1 on z-900 card bg, 3.2:1 on a hovered row — WCAG AA graphics) */
+  --warn-500: #a86c00;
+
+  /* A recorded stretch on the session strip — light theme (3.6:1 on z-900 card bg — WCAG AA graphics) */
+  --tape-500: #a87850;
+
+  /* Outline of a field or an off switch — light theme (4.9:1 on z-900 card bg, 3.8:1 on z-800 — WCAG AA UI component) */
+  --field-edge: #80695a;
+
+  /* "Saved in full" check — light theme (6.2:1 on z-900 card bg, 4.9:1 on a hovered row — WCAG AA) */
+  --ok-500: #0a6b46;
 }
 
 @theme inline {
@@ -114,11 +156,13 @@
   --color-zinc-50:  var(--z-50);
 
   /* Brand accent scale — theme-aware */
+  --color-amber-200: var(--amber-200);
   --color-amber-300: var(--amber-300);
   --color-amber-400: var(--amber-400);
   --color-amber-500: var(--amber-500);
   --color-amber-600: var(--amber-600);
   --color-amber-700: var(--amber-700);
+  --color-amber-950: var(--amber-950);
 
   /* Field outline — theme-aware */
   --color-field-edge: var(--field-edge);
@@ -279,7 +323,7 @@ html, body, #root {
   width: env(titlebar-area-width, 100%);
 }
 
-::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--z-700); border-radius: 2px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--z-600); }
@@ -302,7 +346,7 @@ html, body, #root {
 .wizard-card {
   background: var(--z-900);
   border: 1px solid var(--z-800);
-  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(183, 116, 102, 0.08);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--amber-500) 8%, transparent);
 }
 
 .tooltip-content {
@@ -316,15 +360,9 @@ html, body, #root {
 }
 
 .playing-pill {
-  background-color: #b7746620;
-  color: #7a3c2e;
-  border-color: #b7746650;
-}
-
-[data-theme="dark"] .playing-pill {
-  background-color: #b7746626;
-  color: #e2b59a;
-  border-color: #b7746655;
+  background-color: color-mix(in srgb, var(--amber-500) 12%, transparent);
+  color: var(--amber-400);
+  border-color: color-mix(in srgb, var(--amber-500) 35%, transparent);
 }
 
 .soundwave-bar {

@@ -3,6 +3,7 @@ import type {
   GsmtcTrack,
   UserSettings,
   RecordingEntry,
+  SavingTrack,
   AudioDevice,
   SourceSessionOption,
   MidSongChoice,
@@ -77,7 +78,8 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
   // Best-effort "a stopped recording is being written to disk" indicator — not
   // matched to a specific entry by id, just cleared on the next finish/error so
   // it can't get stuck showing if a finalize fails.
-  const [finalizingTrack, setFinalizingTrack] = useState<GsmtcTrack | null>(null)
+  // Songs being written to disk, oldest first. Saves overlap when a short song follows a long one.
+  const [finalizingTracks, setFinalizingTracks] = useState<SavingTrack[]>([])
   const startTimeRef = useRef<number>(0)
   // Set synchronously (state would lag a render behind a fast second click) while a start or stop
   // request is in flight.
@@ -208,11 +210,12 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
       setElapsed(0)
     })
     const unsubFinished = window.electronAPI.onRecordingFinished((entry) => {
-      setFinalizingTrack(null)
+      // Only this song: another one may still be saving.
+      setFinalizingTracks((prev) => prev.filter((t) => t.entryId !== entry.id))
       onEntry(entry)
     })
     const unsubFinalizing = window.electronAPI.onRecordingFinalizing((track) => {
-      setFinalizingTrack(track)
+      setFinalizingTracks((prev) => [...prev.filter((t) => t.entryId !== track.entryId), track])
     })
     // The song finished while a stop was waiting for it: recording is off, back to idle.
     const unsubEnded = window.electronAPI.onRecordingEnded(() => {
@@ -251,7 +254,7 @@ export function useRecording(onEntry: (e: RecordingEntry) => void) {
     currentTrack,
     elapsed,
     silenceWarning,
-    finalizingTrack,
+    finalizingTracks,
     start,
     stop,
     chooseMidSong
