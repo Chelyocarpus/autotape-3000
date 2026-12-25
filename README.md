@@ -2,7 +2,7 @@
 
 **Press record. Press play. Get a tidy folder of tracks.**
 
-Build a music archive that's tagged from the start. Autotape saves each song as its own file, named after the artist and title, and fills in the title, artist, album and cover from your player. You don't have to type in tags, rename files or look for cover art afterwards.
+Build a music archive with less typing. Autotape saves each song as its own file. If your player shares the title, artist, album and cover with Windows, Autotape writes them into the file and names it after the artist and title. It can't fill in what your player leaves out, so some songs may still need tags from you.
 
 **[Download for Windows](https://github.com/Chelyocarpus/autotape-3000/releases)** · [Set it up](#getting-started) · [Read the guide](docs/guide.md)
 
@@ -12,9 +12,9 @@ Build a music archive that's tagged from the start. Autotape saves each song as 
 
 ## Why you'll like it
 
-- **You do nothing between songs.** Press play and walk away. Autotape notices each new song and starts a new file.
-- **It works with the player you have.** A desktop player, a browser tab, or anything else that shows up in the Windows media controls.
-- **You know what you got.** The list marks each song as complete, started late or cut off, so you don't find out months later.
+- **You do nothing between songs.** Press play and walk away. When your player reports a new song, Autotape starts a new file.
+- **It works with the player you have.** A desktop player, a browser tab, or anything else that shows its songs in the Windows media controls. If you see the title and cover there, Autotape can save them.
+- **You know what you got.** If your player shares the song's length, the list marks each song as complete, started late or cut off.
 - **Your files, your way.** Save as MP3, FLAC, Opus, AAC or WAV (WAV has no tags). Sort by artist, album or date. Skip songs you already recorded.
 - **It's free and minds its own business.** Open source, no account, no tracking. It goes online only to ask GitHub for updates, and you can turn that off.
 
@@ -30,7 +30,7 @@ Hear a bit of the last song at the start of the next? Drag the line into the sil
 
 ### Pressed record too late?
 
-Autotape can restart the song, wait for the next one, or record from where you are. Too much at the end of a saved song? Trim it right in the app.
+Autotape can wait for the next song, record from where you are or, if your player allows it, restart the song. Too much at the end of a saved song? Trim it right in the app.
 
 <!-- media:songs -->
 | Trim a saved song | Start in the middle of a song |
