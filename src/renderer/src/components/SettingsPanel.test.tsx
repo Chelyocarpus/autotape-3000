@@ -151,7 +151,7 @@ describe('SettingsPanel', () => {
       withSource('Chromium.SQMKDU6YP47IOPXUYE7XS6SN3I')
       window.electronAPI.listSessions = vi.fn().mockResolvedValue([])
       renderPanel()
-      expect(await screen.findByText('Chromium (Spotify or similar)')).toBeInTheDocument()
+      expect(await screen.findByText('Chromium-based app')).toBeInTheDocument()
     })
   })
 

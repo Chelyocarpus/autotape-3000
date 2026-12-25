@@ -559,11 +559,7 @@ export function SettingsPanel({
                   </SelectTrigger>
                   <SelectContent>
                     {formatSpec.bitrates.map((kbps) => (
-                      <SelectItem
-                        key={kbps}
-                        value={String(kbps)}
-                        description={kbps === 160 && formatSpec.id === 'mp3' ? 'Spotify High' : undefined}
-                      >
+                      <SelectItem key={kbps} value={String(kbps)}>
                         {kbps} kbps
                       </SelectItem>
                     ))}
