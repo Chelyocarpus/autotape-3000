@@ -4,7 +4,7 @@ When the sound really changes at a song change, compared with when the player re
 
 Autotape does not read this file. Changing a number here changes only these notes. The values Autotape starts with are in `src/shared/cutCalibration.ts`, and **Settings → Calibrate cuts** sets your own.
 
-- **Measured:** 2026-12-23
+- **Measured:** 2026-12-23, and again on 2026-12-26 straight from the player (see [Recording the player itself](#recording-the-player-itself))
 - **Setup:** one Chromium-based player, recorded through VB-Audio Virtual Cable at 44.1 kHz
 - **Unit:** seconds after the moment the player says the new song began (time the change was reported, minus the position the player gave)
 
@@ -12,7 +12,7 @@ Autotape does not read this file. Changing a number here changes only these note
 
 | Situation | Cut at | Clean range in this test |
 |---|---|---|
-| Song runs out | 1.2 | 0.92 to 1.52 |
+| Song runs out | 1.3 | 0.92 to 1.52 |
 | Song changed by hand | 0.25 | 0.17 to 0.48 |
 
 The by-hand cut is 0.25 and not in the middle of its range, because songs recorded on 2026-12-21 were already heard at about 0.30.
@@ -58,7 +58,7 @@ Changes 1 and 2 were read off the calibration window, so they are good to about 
 
 A fourth change came 2 s after recording was switched on, 7 s into a song. Its silence was at -0.03 to 0.09 s from the first jump, so the 0.25 s cut falls 0.16 s into the new song. The reason is not known.
 
-Songs that ran out are counted from the position that comes with the title. The correction there is 0.4 to 0.5 s and came after the title in nearly all changes.
+Songs that ran out were counted from the position that comes with the title until 2.7.6, because the correction came after the title in nearly all changes. On 2026-12-26 it came before the title in 1 of 9 changes, by 0.45 s, and the cut fell 0.07 s into the next song. From 2.8.0 on they are counted from the first jump too.
 
 ## Recorder start delay
 
@@ -70,6 +70,26 @@ Time from launching ffmpeg to the first captured audio.
 | Very first launch | 0.52 |
 
 Autotape works this delay out for each recording from the creation time of its temp file, which came 0.04 to 0.06 s after the first audio in 11 launches. When that time makes no sense it uses 0.34.
+
+## Recording the player itself
+
+"Music player only" takes the sound before it reaches the cable, so it is in the recording earlier. Measured on 2026-12-25 with a test tone into VB-Audio Virtual Cable, recorded both ways at the same time, by the moment the tone ended:
+
+| Runs | Cable later by |
+|---|---|
+| 9 of 10 | 0.05 to 0.07 s |
+| 1 of 10 (the recorders took longer to start) | 0.12 s |
+
+Autotape counts 0.06 s for it, so the same cut times fit both ways to record. The recorder reports when its first sound was heard, so its start delay is not worked out from the temp file.
+On 2026-12-26 Autotape recorded 17 song changes this way with the same kind of player as above, next to an unbroken recording of the same player. The table shows the silence on each side of the cut, in seconds. Quieter than -55 dB counts as silence.
+
+| Situation | Changes | Counted from | Cut at | Before the cut | After the cut |
+|---|---|---|---|---|---|
+| Runs out | 9 | title's position | 1.2 | 0.15 to 2.76 | -0.07 to 1.04 |
+| Runs out | 9 | first jump | 1.3 | 0.09 to 2.86 | 0.22 to 1.10 |
+| By hand | 8 | first jump | 0.25 | 0.06 to 0.10 | 0.02 to 0.94 |
+
+The second row is worked out from the times of the same nine changes, not recorded again. For those, the cuts that fall in the full silence between all songs are 1.09 to 1.13 counted from the title's position, and 1.21 to 1.51 counted from the first jump. With 1.2 kept from an older version, 8 of the 9 cuts fall in silence and one 0.01 s before it. The new way has not been checked with a virtual cable.
 
 ## Check of the saved files
 

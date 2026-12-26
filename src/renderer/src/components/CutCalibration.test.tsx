@@ -103,7 +103,7 @@ describe('CutCalibration', () => {
     fireEvent.keyDown(line(), { key: 'Home' })
     expect(line()).toHaveAttribute('aria-valuenow', '0')
     fireEvent.click(button('Reset'))
-    expect(line()).toHaveAttribute('aria-valuenow', '1.2')
+    expect(line()).toHaveAttribute('aria-valuenow', '1.3')
   })
 
   it('follows the pointer across the waveforms, and only while it is held down', async () => {

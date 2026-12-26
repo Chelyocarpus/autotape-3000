@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { AUTO_DEVICE_ID, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../audioDevice'
+import { AUTO_DEVICE_ID, captureSource, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../audioDevice'
+
+describe('captureSource', () => {
+  it('names the player for the player device, whatever the case, and leaves other devices as they are', () => {
+    expect(captureSource('player', ' Some.App ')).toBe('player:some.app')
+    expect(captureSource('default', 'Some.App')).toBe('default')
+    expect(captureSource('dshow:audio=Mic', undefined)).toBe('dshow:audio=Mic')
+  })
+
+  it('is null while the player is not known', () => {
+    expect(captureSource('player', undefined)).toBeNull()
+    expect(captureSource('player', ' ')).toBeNull()
+  })
+})
 
 describe('isLoopbackDevice', () => {
   it('recognises virtual cables and Stereo Mix, not microphones', () => {

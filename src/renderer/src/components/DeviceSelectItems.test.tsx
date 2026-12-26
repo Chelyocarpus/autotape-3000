@@ -22,22 +22,28 @@ const mic: AudioDevice = { id: '2', name: 'Microphone (Realtek)' }
 const speakers: AudioDevice = { id: '3', name: 'Speakers (Realtek)' }
 
 describe('DeviceSelectItems', () => {
-  it('groups loopback devices under "Recommended" and the rest under "Other devices"', () => {
+  it('groups loopback devices under "Virtual cables and Stereo Mix" and the rest under "Other devices"', () => {
     renderItems([mic, cable, speakers])
 
-    expect(screen.getByText('Recommended')).toBeInTheDocument()
+    expect(screen.getByText('Virtual cables and Stereo Mix')).toBeInTheDocument()
     expect(screen.getByText('Other devices')).toBeInTheDocument()
     expect(screen.getByText('VB-Audio Virtual Cable')).toBeInTheDocument()
     expect(screen.getByText('Microphone (Realtek)')).toBeInTheDocument()
     expect(screen.getByText('Speakers (Realtek)')).toBeInTheDocument()
   })
 
-  it('still labels the group "Recommended" but omits "Other devices" when every device is a loopback device', () => {
+  it('still labels the group "Virtual cables and Stereo Mix" but omits "Other devices" when every device is a loopback device', () => {
     renderItems([cable])
 
-    expect(screen.getByText('Recommended')).toBeInTheDocument()
+    expect(screen.getByText('Virtual cables and Stereo Mix')).toBeInTheDocument()
     expect(screen.queryByText('Other devices')).not.toBeInTheDocument()
     expect(screen.getByText('VB-Audio Virtual Cable')).toBeInTheDocument()
+  })
+
+  it('lists the player itself before everything else, under no header', () => {
+    renderItems([mic, { id: 'default', name: 'Automatic' }, { id: 'player', name: 'Music player only' }])
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Music player only', 'Automatic', 'Microphone (Realtek)'])
+    expect(screen.queryByText('Virtual cables and Stereo Mix')).not.toBeInTheDocument()
   })
 
   it('lists "Automatic" first and never counts it as a recommended loopback device', () => {
@@ -47,14 +53,14 @@ describe('DeviceSelectItems', () => {
 
     const options = screen.getAllByRole('option').map((o) => o.textContent)
     expect(options[0]).toBe('Automatic: Stereo Mix (Realtek)')
-    expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
+    expect(screen.queryByText('Virtual cables and Stereo Mix')).not.toBeInTheDocument()
     expect(screen.getByText('Microphone (Realtek)')).toBeInTheDocument()
   })
 
-  it('omits the "Recommended" header entirely when no loopback device is present', () => {
+  it('omits the "Virtual cables and Stereo Mix" header entirely when no loopback device is present', () => {
     renderItems([mic, speakers])
 
-    expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
+    expect(screen.queryByText('Virtual cables and Stereo Mix')).not.toBeInTheDocument()
     expect(screen.queryByText('Other devices')).not.toBeInTheDocument()
     expect(screen.getByText('Microphone (Realtek)')).toBeInTheDocument()
     expect(screen.getByText('Speakers (Realtek)')).toBeInTheDocument()

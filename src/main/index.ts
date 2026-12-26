@@ -34,7 +34,8 @@ import {
   type TrustedFrames
 } from './services/security'
 import { isAbsoluteWindowsPath } from '../shared/paths'
-import { AUTO_DEVICE_ID } from '../shared/audioDevice'
+import { canCapturePlayer } from './services/PlayerHelper'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID } from '../shared/audioDevice'
 import { fitWindowSize, MIN_WINDOW_HEIGHT } from './windowSize'
 import { resolvePortableDataDir } from './portableData'
 
@@ -633,6 +634,9 @@ function registerIpcHandlers(): void {
     // An update may have started to install while the probe was pending.
     if (updateService.isInstalling) throw new Error('Autotape 3000 is restarting to finish an update')
     const settings = loadSettings()
+    if (settings.deviceId === PLAYER_DEVICE_ID && !canCapturePlayer()) {
+      throw new Error('Recording only the music player needs Windows 11. Choose another audio device in Settings.')
+    }
     // "Automatic" with no device to record from is reported now, to the person who clicked, rather
     // than as a failed song at every song change. A named device needs no probe.
     if (settings.deviceId === AUTO_DEVICE_ID) {

@@ -1,4 +1,4 @@
-// Tests for SourceSelector, SessionMatch, FailedReadHold and the cover pictures. Times are milliseconds on a made-up clock.
+// Tests for SourceSelector, SessionMatch, FailedReadHold, the cover pictures and the parts of a player recording. Times are milliseconds on a made-up clock.
 
 const string Spotify = "Spotify.exe";
 const string Browser = "Chrome";
@@ -339,6 +339,197 @@ Test("what is no usable picture is not saved, and a failed save leaves nothing b
     Equal(true, threw, "says so");
     Equal(0, Directory.GetFiles(dir).Length, "files");
 }));
+
+// Recording a player: 480 frames are 10 ms at 48 kHz, and times are in 100 ns.
+const int Packet = 480;
+const long PacketTime = 100_000;
+
+Test("lost sound is found by the time stamps, to the frame", () =>
+{
+    var gaps = new GapFinder(48_000);
+    Equal(0L, gaps.MissingBefore(5_000_000), "nothing before the first packet");
+    gaps.Kept(5_000_000, Packet);
+    Equal(0L, gaps.MissingBefore(5_000_000 + PacketTime), "the next packet");
+    Equal(0L, gaps.MissingBefore(5_000_000 + PacketTime + 9_000), "a time stamp 0.9 ms late");
+    Equal(0L, gaps.MissingBefore(5_000_000 + PacketTime - 9_000), "a time stamp 0.9 ms early");
+    Equal(960L, gaps.MissingBefore(5_000_000 + 3 * PacketTime), "two packets lost");
+});
+
+Test("a packet that was not stored is missing before the next one", () =>
+{
+    var gaps = new GapFinder(48_000);
+    gaps.Kept(0, Packet);
+    gaps.MissingBefore(PacketTime);
+    Equal((long)Packet, gaps.MissingBefore(2 * PacketTime), "one dropped");
+});
+
+Test("the ring gives back what was stored, in order, across its end", () =>
+{
+    var ring = new SampleRing(8);
+    var into = new float[8];
+    for (var round = 0; round < 5; round++)
+    {
+        Equal(true, ring.TryWrite(2, [1, 2, 3]), "stored");
+        Equal(5, ring.Read(into), "count");
+        Equal("0 0 1 2 3", string.Join(' ', into.Take(5)), $"round {round}");
+    }
+    Equal(0, ring.Read(into), "empty");
+});
+
+Test("a full ring stores all of a packet or nothing", () =>
+{
+    var ring = new SampleRing(4);
+    Equal(true, ring.TryWrite(0, [1, 2, 3]), "fits");
+    Equal(false, ring.TryWrite(0, [4, 5]), "one too many");
+    Equal(false, ring.TryWrite(int.MaxValue, [4]), "far too much silence");
+    Equal(true, ring.TryWrite(0, [4]), "exactly full");
+    var into = new float[2];
+    Equal(2, ring.Read(into), "a small reader gets a part");
+    Equal(2, ring.Free, "and makes room");
+    Equal(2, ring.Read(into), "the rest");
+    Equal("3 4", string.Join(' ', into), "in order");
+});
+
+Test("a writer and a reader at the same time lose and mix up nothing", () =>
+{
+    const int total = 2_000_000;
+    var ring = new SampleRing(1_000);
+    var writer = new Thread(() =>
+    {
+        var packet = new float[96];
+        for (var next = 0; next < total;)
+        {
+            var count = Math.Min(packet.Length, total - next);
+            for (var i = 0; i < count; i++) packet[i] = next + i;
+            if (ring.TryWrite(0, packet.AsSpan(0, count))) next += count;
+            else Thread.Yield();
+        }
+    }) { IsBackground = true };
+    writer.Start();
+    var into = new float[130];
+    var deadline = Environment.TickCount64 + 20_000;
+    for (var expected = 0; expected < total;)
+    {
+        var count = ring.Read(into);
+        for (var i = 0; i < count; i++) if (into[i] != expected++) throw new Exception($"got {into[i]}, expected {expected - 1}");
+        if (Environment.TickCount64 > deadline) throw new Exception($"stuck at {expected}");
+    }
+});
+
+Test("silence is reported once after 5 s, and its end once", () =>
+{
+    var watch = new SilenceWatch(100, 2);
+    var second = new float[200];
+    for (var i = 1; i < 5; i++) Equal(null, watch.Add(second), $"second {i}");
+    Equal(true, watch.Add(second), "after 5 s");
+    Equal(null, watch.Add(second), "still silent");
+    Equal(false, watch.Add([0, 0.5f]), "sound");
+    Equal(null, watch.Add([0.5f, 0]), "still sound");
+});
+
+Test("samples become 16-bit without wrapping around", () =>
+{
+    foreach (var v in new short[] { short.MinValue, -1, 0, 1, 12_345, short.MaxValue }) Equal(v, WavWriter.ToInt16(v / 32768f), "16-bit sound");
+    Equal(short.MaxValue, WavWriter.ToInt16(1f), "full scale");
+    Equal(short.MaxValue, WavWriter.ToInt16(float.PositiveInfinity), "too loud");
+    Equal(short.MinValue, WavWriter.ToInt16(-3f), "too loud, negative");
+    Equal((short)0, WavWriter.ToInt16(float.NaN), "not a number");
+});
+
+Test("a WAV file has its sizes once finished, and 'unknown' before", () => InFolder(dir =>
+{
+    var path = Path.Combine(dir, "a.wav");
+    using (var wav = new WavWriter(path, 48_000, 2))
+    {
+        wav.Write([0.5f, -0.5f, 0, 1]);
+        using (var open = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            var early = new byte[52];
+            open.ReadExactly(early);
+            Equal(uint.MaxValue, BitConverter.ToUInt32(early, 40), "size while recording");
+            Equal((short)16_384, BitConverter.ToInt16(early, 44), "sound is on disk at once");
+        }
+        wav.Finish();
+    }
+    var bytes = File.ReadAllBytes(path);
+    Equal(52, bytes.Length, "length");
+    Equal(44u, BitConverter.ToUInt32(bytes, 4), "RIFF size");
+    Equal(8u, BitConverter.ToUInt32(bytes, 40), "data size");
+    Equal(192_000, BitConverter.ToInt32(bytes, 28), "bytes per second");
+}));
+
+Test("an existing file is never replaced by a recording", () => InFolder(dir =>
+{
+    var path = Path.Combine(dir, "a.wav");
+    File.WriteAllText(path, "mine");
+    var threw = false;
+    try { using var wav = new WavWriter(path, 48_000, 2); } catch (IOException) { threw = true; }
+    Equal(true, threw, "says so");
+    Equal("mine", File.ReadAllText(path), "content");
+}));
+
+// Finding the program of a player. Spotify's id is the one every Chromium program without its own id has.
+const string ChromiumId = "Chromium.SQMKDU6YP47IOPXUYE7XS6SN3I";
+ProgramInfo[] running =
+[
+    new(4, 0, "System"), new(10, 4, "explorer.exe"),
+    new(100, 10, "Spotify.exe"), new(101, 100, "Spotify.exe"), new(102, 100, "Spotify.exe"),
+    new(200, 10, "firefox.exe"), new(201, 200, "firefox.exe"),
+    new(300, 10, "steam.exe"), new(301, 300, "steamwebhelper.exe"), new(302, 301, "steamwebhelper.exe"),
+    new(400, 10, "SyncTrayzor.exe"),
+    new(500, 10, "Player.exe", "Some.Player_abc!App"), new(501, 500, "msedgewebview2.exe"),
+    new(600, 10, "TIDAL.exe"), new(601, 600, "TIDAL.exe"), new(700, 10, "YouTube Music.exe"),
+    new(800, 10, "vlc.exe"), new(801, 10, "vlc.exe")
+];
+WindowInfo[] openWindows = [new(200, "308046B0AF4A39CB"), new(302, "Valve.Steam.Client")];
+bool Embeds(int id) => id is 100 or 301 or 400;
+FoundPlayer Find(string id, params SoundInfo[] sounds) => PlayerFinder.Find(id, running, openWindows, sounds, Embeds);
+
+Test("a player is found by its window, Store id, program name, path or a part of its id", () =>
+{
+    Equal(200, Find("308046b0af4a39cb").ProcessId, "window");
+    Equal(500, Find("Some.Player_abc!App").ProcessId, "Store app");
+    Equal(100, Find("spotify.EXE").ProcessId, "program name, first process");
+    Equal(200, Find("Firefox").ProcessId, "name without .exe");
+    Equal(200, Find(@"{6D809377-6AF0-444B-8957-A3773F02200E}\Mozilla\firefox.exe").ProcessId, "path");
+    Equal(600, Find("com.squirrel.TIDAL.TIDAL", new SoundInfo(601, false, 48_000)).ProcessId, "part of the id");
+    Equal(700, Find("com.github.th-ch.youtube-music", new SoundInfo(700, true, 48_000)).ProcessId, "part with other spelling");
+});
+
+Test("among Chromium programs with the shared id, the one with sound is the player", () =>
+{
+    Equal(new FoundPlayer(100, 48_000), Find(ChromiumId, new SoundInfo(102, true, 48_000)), "it plays");
+    Equal(100, Find(ChromiumId, new SoundInfo(102, false, 48_000)).ProcessId, "it is paused");
+    Equal(400, Find(ChromiumId, new SoundInfo(102, false, 48_000), new SoundInfo(400, true, 48_000)).ProcessId, "playing beats paused");
+    Equal(100, Find(ChromiumId, new SoundInfo(102, true, 48_000), new SoundInfo(302, true, 48_000)).ProcessId, "a program with its own id is no candidate");
+});
+
+Test("what can't be told apart is not guessed", () =>
+{
+    Equal(new FoundPlayer(null, null, PlayerFinder.SeveralFound), Find(ChromiumId), "no sound yet");
+    Equal(null, Find(ChromiumId, new SoundInfo(102, true, 48_000), new SoundInfo(400, true, 48_000)).ProcessId, "both play");
+    Equal(null, Find("vlc.exe").ProcessId, "two of the same program");
+    Equal(801, Find("vlc.exe", new SoundInfo(801, true, 48_000)).ProcessId, "one of them plays");
+    Equal(new FoundPlayer(null, null, PlayerFinder.NotFound), Find("Closed.exe", new SoundInfo(200, true, 48_000)), "not running, another plays");
+    Equal(null, Find("").ProcessId, "no id");
+    Equal(null, Find("com.foo.Player", new SoundInfo(500, true, 48_000)).ProcessId, "a part that any program could be called");
+    Equal(null, Find("com.squirrel.TIDAL.TIDAL").ProcessId, "a part of the id, but the program has no sound");
+    Equal(null, Find("a.b").ProcessId, "parts too short to mean anything");
+});
+
+Test("the sample rate is that of the device the player uses, also for a process it started", () =>
+{
+    Equal(96_000, Find("Some.Player_abc!App", new SoundInfo(200, true, 48_000), new SoundInfo(501, true, 96_000)).Rate, "its own");
+    Equal(44_100, Find("firefox.exe", new SoundInfo(201, false, 48_000), new SoundInfo(201, true, 44_100)).Rate, "the one in use");
+    Equal(null, Find("firefox.exe").Rate, "no sound");
+});
+
+Test("process numbers that Windows gave out again don't make it run in circles", () =>
+{
+    ProgramInfo[] circle = [new(1, 2, "a.exe"), new(2, 1, "a.exe"), new(3, 3, "b.exe")];
+    PlayerFinder.Find("a.exe", circle, [], [new SoundInfo(3, true, 48_000)], _ => false);
+    Equal(3, PlayerFinder.Find("b.exe", circle, [], [new SoundInfo(1, true, 48_000)], _ => false).ProcessId, "its own parent");
+});
 
 var failed = 0;
 foreach (var (name, body) in tests)

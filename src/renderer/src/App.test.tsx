@@ -87,17 +87,17 @@ describe('App onboarding reopen', () => {
     // Simulate a user who already completed first-run setup.
     localStorage.setItem(ONBOARDING_KEY, '1')
     render(<App />)
-    expect(screen.queryByRole('dialog', { name: /first-time setup/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: /autotape setup/i })).not.toBeInTheDocument()
 
     // Radix's Tabs.Trigger activates on mousedown (event.button === 0), not
     // on click — a plain fireEvent.click never fires its handler.
     fireEvent.mouseDown(screen.getByRole('tab', { name: /settings/i }), { button: 0 })
     fireEvent.click(await screen.findByRole('button', { name: /open setup wizard/i }))
 
-    const dialog = await screen.findByRole('dialog', { name: /first-time setup/i })
+    const dialog = await screen.findByRole('dialog', { name: /autotape setup/i })
     fireEvent.click(within(dialog).getByRole('button', { name: /^close$/i }))
     await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: /first-time setup/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: /autotape setup/i })).not.toBeInTheDocument()
     })
 
     // The reopened wizard's Cancel/Close must not clear the flag — otherwise

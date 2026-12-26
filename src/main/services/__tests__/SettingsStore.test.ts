@@ -25,6 +25,9 @@ vi.mock('electron', () => ({
   }
 }))
 
+const canCapturePlayer = vi.hoisted(() => vi.fn(() => true))
+vi.mock('../PlayerHelper', () => ({ canCapturePlayer }))
+
 describe('SettingsStore', () => {
   beforeEach(() => {
     userDataDir = mkdtempSync(join(tmpdir(), 'autotape-settings-'))
@@ -41,6 +44,19 @@ describe('SettingsStore', () => {
     const settings = loadSettings()
     expect(settings.format).toBe('mp3')
     expect(settings.bitrate).toBe(320)
+  })
+
+  it('records the player itself by default where Windows can do that, and keeps a saved choice', async () => {
+    const { loadSettings, saveSettings } = await import('../SettingsStore')
+    expect(loadSettings().deviceId).toBe('player')
+    saveSettings({ ...loadSettings(), deviceId: 'default' })
+    expect(loadSettings().deviceId).toBe('default')
+  })
+
+  it('keeps "Automatic" as the default on an older Windows', async () => {
+    canCapturePlayer.mockReturnValueOnce(false)
+    const { loadSettings } = await import('../SettingsStore')
+    expect(loadSettings().deviceId).toBe('default')
   })
 
   it('round-trips a save/load', async () => {

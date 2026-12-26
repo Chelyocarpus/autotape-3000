@@ -132,17 +132,17 @@ describe('where songs are cut', () => {
     vi.restoreAllMocks()
   })
 
-  it('cuts 1.2 s after the switch when the song ran out, 0.25 s when it was changed by hand', async () => {
+  it('cuts 1.3 s after the switch when the song ran out, 0.25 s when it was changed by hand', async () => {
     const { change, saved } = setup()
     await change(10, 'A', true)
     await change(60, 'B', false)
     await change(100, 'C', true)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(saved(0).from).toBeCloseTo(11.2, 3)
+    expect(saved(0).from).toBeCloseTo(11.3, 3)
     expect(saved(0).to).toBeCloseTo(60.25, 3)
     // The next song starts exactly where the one before ended.
     expect(saved(1).from).toBeCloseTo(60.25, 3)
-    expect(saved(1).to).toBeCloseTo(101.2, 3)
+    expect(saved(1).to).toBeCloseTo(101.3, 3)
   })
 
   it('uses the cut times from the settings, also when they change while recording', async () => {
@@ -229,19 +229,19 @@ describe('where songs are cut', () => {
     await change(10, 'A', false)
     await change(60, 'B', true) // promotes the recorder that has been running since song A
     await vi.advanceTimersByTimeAsync(T0 + 90_000 - Date.now())
-    expect(splitter.recordingProgress).toEqual({ entryId: expect.any(String), recordedMs: 28_800, startedLateMs: 0 }) // 90 s minus the cut at 61.2 s
+    expect(splitter.recordingProgress).toEqual({ entryId: expect.any(String), recordedMs: 28_700, startedLateMs: 0 }) // 90 s minus the cut at 61.3 s
     gsmtc.currentTrack = track({ title: 'B', positionMs: 30_000, isPlaying: false })
     gsmtc.emit('playStateChanged', false)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(splitter.recordingProgress).toBeNull()
   })
 
-  it('leaves a song that ran out, and one that loads paused, where they were', async () => {
+  it('counts a song that ran out from the first jump too, but not one that loads paused', async () => {
     const { change, saved } = setup()
     await change(10, 'A', false)
-    await change(60.2, 'B', true, {}, 60)
+    await change(60.45, 'B', true, {}, 60) // measured: corrected by 0.45 s before the title came
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(saved(0).to).toBeCloseTo(61.4, 3)
+    expect(saved(0).to).toBeCloseTo(61.3, 3)
     await change(120, 'C', false, { isPlaying: false, positionMs: 0 }, 119)
     await vi.advanceTimersByTimeAsync(3_000)
     expect(saved(1).to).toBeGreaterThanOrEqual(120)
@@ -419,8 +419,8 @@ describe('where songs are cut', () => {
     expect(recorderOfA.isRunning).toBe(true)
     expect(finished).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(recorderOfA.stoppedAt! - T0).toBeGreaterThanOrEqual(61_200)
-    expect(recorderOfA.stoppedAt! - T0).toBeLessThanOrEqual(61_700)
+    expect(recorderOfA.stoppedAt! - T0).toBeGreaterThanOrEqual(61_300)
+    expect(recorderOfA.stoppedAt! - T0).toBeLessThanOrEqual(61_800)
     expect(finished).toMatchObject([{ title: 'A', status: 'ok', durationSec: 51 }])
     expect(splitter.isBusy).toBe(true) // B is being recorded
   })
@@ -450,7 +450,7 @@ describe('where songs are cut', () => {
   it('skips a song that was changed again before its own cut, instead of failing', async () => {
     const { change, finished } = setup()
     await change(10, 'A', false)
-    await change(60, 'B', true) // B is cut in at 61.2
+    await change(60, 'B', true) // B is cut in at 61.3
     await change(60.6, 'C', false) // and out at 60.85
     await vi.advanceTimersByTimeAsync(3_000)
     expect(finished.find((e) => e.title === 'B')).toMatchObject({ status: 'skipped' })
@@ -460,7 +460,7 @@ describe('where songs are cut', () => {
 
   it('skips a song stopped before its own cut, instead of failing', async () => {
     const { splitter, change, finished } = setup()
-    await change(10, 'A', true) // cut in at 11.2
+    await change(10, 'A', true) // cut in at 11.3
     await vi.advanceTimersByTimeAsync(300)
     await splitter.stopListening()
     expect(finished).toMatchObject([{ title: 'A', status: 'skipped' }])
@@ -483,7 +483,7 @@ describe('where songs are cut', () => {
     await change(0.5, 'A', true)
     await change(60, 'B', false)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(saved(0).from).toBeCloseTo(1.7, 3)
+    expect(saved(0).from).toBeCloseTo(1.8, 3)
     expect(saved(0).to).toBeCloseTo(60.25, 3)
   })
 
@@ -493,7 +493,7 @@ describe('where songs are cut', () => {
     gsmtc.emit('trackMetadataUpdated', track({ title: 'A' }))
     await change(60, '', false)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(saved(0).from).toBeCloseTo(11.2, 3)
+    expect(saved(0).from).toBeCloseTo(11.3, 3)
     expect(saved(0).to).toBeCloseTo(60.25, 3)
   })
 
@@ -513,8 +513,8 @@ describe('where songs are cut', () => {
     await change(60, 'B', false)
     await vi.advanceTimersByTimeAsync(3_000)
     const [, , start, length] = vi.mocked(AudioRecorder.trimWav).mock.calls.at(-1)!
-    expect(start).toBeCloseTo(11.2 - LAG, 3)
-    expect(length).toBeCloseTo(60.25 - 11.2, 3)
+    expect(start).toBeCloseTo(11.3 - LAG, 3)
+    expect(length).toBeCloseTo(60.25 - 11.3, 3)
   })
 
   describe('when a new title comes with the old position', () => {
@@ -563,8 +563,8 @@ describe('where songs are cut', () => {
 
     it.each([
       ['changed by hand', 10, 6, false, 60.254],
-      ['ran out', 10, 10, true, 61.2],
-      ['a slower player', 480, 80, true, 61.6],
+      ['ran out', 10, 10, true, 61.3],
+      ['a slower player', 480, 80, true, 61.7],
       ['a song a bit further in', 100, 400, false, 59.95]
     ])('cuts both songs at the corrected moment and saves no piece between them: %s', async (_what, ms, pos, ranOut, cutAt) => {
       const { gsmtc, change, saved, finished } = setup()
@@ -582,7 +582,7 @@ describe('where songs are cut', () => {
     })
 
     it.each([
-      ['moves the start of the new song past the end of one that ran out', 1_670, 1_685, 61.185],
+      ['moves the start of the new song past the end of one that ran out', 1_670, 1_685, 61.285],
       ['leaves the cut alone when that is too long ago to count back from', 5_900, 5_900, 60.25],
       ['leaves the cut alone when the song began at another time', 2_000, 700, 60.25]
     ])('when the right position comes late: %s', async (_what, ms, pos, from) => {
@@ -917,7 +917,7 @@ describe('where songs are cut', () => {
     }
 
     it.each([
-      ['ran out', true, 61.2],
+      ['ran out', true, 61.3],
       ['was restarted by hand', false, 60.25]
     ])('saves both plays, cut where the first one %s', async (_what, ranOut, cutAt) => {
       const { gsmtc, change, saved, finished } = setup()
@@ -950,7 +950,7 @@ describe('where songs are cut', () => {
       await vi.advanceTimersByTimeAsync(3_000)
       expect(finished.map((e) => `${e.title} ${e.status}`)).toEqual(['A ok'])
       expect(saved(0).from).toBeCloseTo(10.25, 3)
-      expect(saved(0).to).toBeCloseTo(61.2, 3)
+      expect(saved(0).to).toBeCloseTo(61.3, 3)
       expect(recorders.all.some((r) => r.isRunning)).toBe(false)
     })
 
@@ -976,7 +976,7 @@ describe('where songs are cut', () => {
       await repeat(gsmtc, 60, true)
       await change(120, 'B', false)
       await vi.advanceTimersByTimeAsync(3_000)
-      expect(saved(0).from).toBeCloseTo(61.2, 3)
+      expect(saved(0).from).toBeCloseTo(61.3, 3)
     })
   })
 })

@@ -333,7 +333,7 @@ export function SilenceDialog({ onDismiss }: { onDismiss: () => void }) {
           <div>
             <p id="silence-dialog-title" className="text-sm font-semibold text-zinc-100">Recording, but no sound is coming in</p>
             <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
-              Autotape is recording but picking up silence. Check that your audio device in Settings matches where your music is playing.
+              Autotape is recording but picking up silence. Check that your player isn&rsquo;t muted, there or in the Windows volume mixer, and that the audio device in Settings is the right one.
             </p>
           </div>
         </div>

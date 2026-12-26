@@ -47,7 +47,7 @@ const MAX_CAPTURE_LAG_MS = 5_000
 export const MAX_REPORT_DELAY_MS = 5_000
 /**
  * A player corrects its position this soon after the first jump to 0:00, at most. Measured: 180 to
- * 280 ms. An earlier jump was something else, like the first of two presses on "previous".
+ * 450 ms. An earlier jump was something else, like the first of two presses on "previous".
  */
 export const MAX_JUMP_CORRECTION_MS = 500
 
@@ -80,9 +80,9 @@ export function positionIsElapsed(positionMs: number | undefined): boolean {
  * - A position of 200 ms means 200 ms ago. Not for a paused song, whose position is where it was
  *   left, and not when the position is no time passed (`elapsed`, see positionIsElapsed): counting
  *   back would cut the end off the song being saved.
- * - Changed by hand, the old song stops right after the position first went back (`wentBackAt`). The
- *   player corrects the position a moment later, sometimes before the title arrives and sometimes
- *   after, which would move the cut by as much. So those are counted from that first jump.
+ * - The sound changes a fixed time after the position first went back (`wentBackAt`), also when the old
+ *   song ran out. The player corrects the position a moment later, sometimes before the title arrives
+ *   and sometimes after, which would move the cut by as much. So it is counted from that first jump.
  */
 export function songBeganAt(
   reportedAt: number,
@@ -93,7 +93,7 @@ export function songBeganAt(
   if (!track.isPlaying) return reportedAt
   const beganAt = elapsed ? reportedAt - (track.positionMs ?? 0) : reportedAt
   const jumpedAt = info?.wentBackAt ?? null
-  if (!info || info.ranOut || jumpedAt === null) return beganAt
+  if (jumpedAt === null) return beganAt
   const correctionMs = beganAt - jumpedAt
   return correctionMs > 0 && correctionMs <= MAX_JUMP_CORRECTION_MS ? jumpedAt : beganAt
 }
@@ -104,15 +104,38 @@ export function cutAfterSwitchSec(ranOut: boolean, times?: CutTimes | null): num
     : (parseCutSec(times?.cutAfterByHandSec) ?? DEFAULT_CUT_AFTER_BY_HAND_SEC)
 }
 
+/** The recordings whose first moment was reported by the recorder itself, by file. Oldest first. */
+const firstAudioTimes = new Map<string, number>()
+/** More recordings than are ever open or being saved at once. */
+const MAX_FIRST_AUDIO_TIMES = 100
+/** The player's recorder may look for the player for 3 s before it starts. */
+const MAX_REPORTED_LAG_MS = 10_000
+
+/**
+ * Sound taken straight from the player is heard this much earlier than through a virtual cable, for which
+ * the cut times were measured. Counted here, so that one cut time is right for both ways to record.
+ */
+export const EARLIER_THAN_CABLE_MS = 60
+
+/** The recorder says when the first sound in its file was heard (epoch ms). */
+export function noteFirstAudio(wavPath: string, at: number): void {
+  if (!Number.isFinite(at)) return
+  firstAudioTimes.set(wavPath, at)
+  if (firstAudioTimes.size > MAX_FIRST_AUDIO_TIMES) firstAudioTimes.delete(firstAudioTimes.keys().next().value!)
+}
+
 /**
  * Seconds between launching the recorder and the first audio in its file. A moment on the clock is
  * found in the file at `moment - launchedAt - lag`; without the lag every cut lands that much late.
  *
- * It reads the file's creation time, so call it before the file is deleted or moved. A file that
+ * What the recorder reported (noteFirstAudio) counts, plus EARLIER_THAN_CABLE_MS. ffmpeg reports nothing, so for its files this
+ * reads the file's creation time, so call it before the file is deleted or moved. A file that
  * can't be read, or a time that can't be right (before the launch, or seconds after it: a changed
  * system clock, a file system without creation times), gives the usual delay instead.
  */
 export function captureLagSec(wavPath: string, launchedAt: number): number {
+  const reportedMs = (firstAudioTimes.get(wavPath) ?? NaN) - launchedAt
+  if (reportedMs >= 0 && reportedMs <= MAX_REPORTED_LAG_MS) return (reportedMs + EARLIER_THAN_CABLE_MS) / 1000
   try {
     const lagMs = statSync(wavPath).birthtimeMs - FILE_CREATED_AFTER_AUDIO_MS - launchedAt
     if (Number.isFinite(lagMs) && lagMs >= 0 && lagMs <= MAX_CAPTURE_LAG_MS) return lagMs / 1000

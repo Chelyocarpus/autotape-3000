@@ -13,7 +13,7 @@ import type {
 } from '../types'
 import type { ElectronAPI } from '../../../preload'
 import type { CutClip } from '../../../shared/cutCalibration'
-import { AUTO_DEVICE_ID } from '../../../shared/audioDevice'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID, PLAYER_DEVICE_NAME } from '../../../shared/audioDevice'
 import { describeError } from '../../../shared/errors'
 
 // The electronAPI is injected by the preload script via contextBridge — its
@@ -432,16 +432,23 @@ export function useCutClips(): { clips: CutClip[]; loading: boolean; failed: boo
   return state
 }
 
-/** Stands in for the list when asking for it failed: Automatic still works, and the status says why. */
-const UNREAD_DEVICES: AudioDevice[] = [
-  { id: AUTO_DEVICE_ID, name: 'Automatic (your devices couldn’t be read)', listing: 'failed' }
-]
+/**
+ * Stands in for the list when asking for it failed: these need no list, and the status says why. Whether
+ * this PC can record the player alone isn't known here, so that is only offered when it is the setting.
+ */
+async function unreadDevices(): Promise<AudioDevice[]> {
+  const deviceId = await window.electronAPI.getSettings().then((s) => s.deviceId).catch(() => null)
+  return [
+    ...(deviceId === PLAYER_DEVICE_ID ? [{ id: PLAYER_DEVICE_ID, name: PLAYER_DEVICE_NAME }] : []),
+    { id: AUTO_DEVICE_ID, name: 'Automatic (your devices couldn’t be read)', listing: 'failed' }
+  ]
+}
 
 /** Load audio devices list. It is empty only while it is loading. */
 export function useAudioDevices(): AudioDevice[] {
   const [devices, setDevices] = useState<AudioDevice[]>([])
   useEffect(() => {
-    window.electronAPI.getAudioDevices().then(setDevices).catch(() => setDevices(UNREAD_DEVICES))
+    window.electronAPI.getAudioDevices().catch(unreadDevices).then(setDevices)
   }, [])
   return devices
 }

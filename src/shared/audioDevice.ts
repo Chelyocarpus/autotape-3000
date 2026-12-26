@@ -2,10 +2,28 @@
  * Audio capture device helpers shared by the main process (which lists devices and picks the one
  * "Automatic" stands for) and the renderer (which groups them in pickers).
  *
- * Capture is DirectShow via ffmpeg. DirectShow can only record from *input* devices, so there is
- * no such thing as "the default output": to record what the PC is playing you need a loopback
- * device (a virtual cable, or "Stereo Mix" where the sound driver offers one).
+ * There are two ways to record. "The player" (PLAYER_DEVICE_ID) takes the sound of the app that is
+ * playing, straight from Windows. Everything else is DirectShow via ffmpeg, which can only record from
+ * *input* devices, so there is no such thing as "the default output": to record what the PC is playing
+ * you need a loopback device (a virtual cable, or "Stereo Mix" where the sound driver offers one).
  */
+
+/** Stored in settings as the device id for recording the player itself, whichever one is playing. */
+export const PLAYER_DEVICE_ID = 'player'
+/** What the pickers call it. */
+export const PLAYER_DEVICE_NAME = 'Music player only'
+/** What the recorder is given to record a player, followed by the player's app id. */
+export const PLAYER_PREFIX = `${PLAYER_DEVICE_ID}:`
+
+/**
+ * What to give the recorder for this device setting, or null when the player isn't known yet. Two songs can
+ * use the same recorder only when this is the same for both.
+ */
+export function captureSource(deviceId: string, playerAppId: string | undefined): string | null {
+  if (deviceId !== PLAYER_DEVICE_ID) return deviceId
+  const player = (playerAppId ?? '').trim().toLowerCase()
+  return player ? PLAYER_PREFIX + player : null
+}
 
 /** Stored in settings as the device id when the user hasn't picked a specific device. */
 export const AUTO_DEVICE_ID = 'default'

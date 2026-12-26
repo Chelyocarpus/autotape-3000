@@ -1,4 +1,5 @@
 import { parseCutSec } from '../../shared/cutCalibration'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID } from '../../shared/audioDevice'
 import { MAX_TEMPLATE_LENGTH } from '../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../shared/paths'
 import { MEDIA_FORMAT_IDS, getAudioFormat, nearestBitrate, usesBitrate } from '../../shared/audioFormats'
@@ -80,7 +81,7 @@ export function sanitizeSettings(
   )
   field('deviceId', (v) => {
     const s = shortString(v)
-    return s !== undefined && (s === 'default' || s.startsWith('dshow:audio=')) ? s : undefined
+    return s !== undefined && (s === AUTO_DEVICE_ID || s === PLAYER_DEVICE_ID || s.startsWith('dshow:audio=')) ? s : undefined
   })
   field('duplicateAction', (v) => DUPLICATE_ACTIONS.find((a) => a === v))
   field('sessionFilter', shortString)

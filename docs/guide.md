@@ -6,9 +6,19 @@ Autotape listens to the Windows media controls (**GSMTC**, the Global System Med
 
 ## Audio Device Setup
 
-Autotape 3000 records from a DirectShow audio *input* device, so the device you pick has to carry your music. A microphone records the room, not your PC. There is no "default output" to record from. Use a virtual audio cable (or "Stereo Mix", if your sound driver offers it). A cable also isolates music from the rest of your system audio (notifications, calls, browser tabs, etc.) when you route only your music app through it.
+On Windows 11, leave the audio device on **Music player only**. Autotape then records the app that plays your music and nothing else, and you need no extra software. When you pause that app and play music in another one, Autotape moves along after about 5 seconds. Only the first moment of the new song is missing.
 
-The **Automatic** choice (the default) uses a virtual cable or Stereo Mix if it finds one, otherwise the first device Windows lists, which may be a microphone. Its label in Settings shows which device it picked.
+Keep in mind:
+
+- Leave your player's volume up in the Windows **Volume mixer**. Turning it down there makes your recordings quieter, and muting it makes them silent. Use your speakers' volume instead.
+- In a browser, Autotape records all tabs, not only the one with your music.
+- If Autotape can't tell which program is playing, it doesn't record the song. The list says so, and you can use a virtual cable instead.
+
+### Recording from a device
+
+On Windows 10, or if you'd rather record from a device, use a virtual audio cable. It carries the sound of the app you send through it. Autotape can only record from audio *inputs*, so your speakers are not in the list, and a microphone records the room. "Stereo Mix" works too if your sound driver has it, but it records everything your PC plays.
+
+The **Automatic** choice (the default on Windows 10) uses a virtual cable or Stereo Mix if it finds one, otherwise the first device Windows lists, which may be a microphone. Its label in Settings shows which device it picked.
 
 **Recommended: [VB-Cable Virtual Audio Device](https://vb-audio.com/Cable/)** (free)
 
@@ -23,7 +33,7 @@ The **Automatic** choice (the default) uses a virtual cable or Stereo Mix if it 
 
 1. Download the latest release from the [Releases](https://github.com/Chelyocarpus/autotape-3000/releases) page: `Autotape3000-win-Setup.exe` for the installer or `Autotape3000-win-Portable.zip` for the portable version (unzip it anywhere, no install needed).
 2. Run the installer, or open `Autotape 3000.exe` in the unzipped portable folder. Neither needs admin rights. [Installer or portable?](#installer-or-portable) compares the two.
-3. On first launch, a setup wizard prompts you to choose an audio device and output folder.
+3. On first launch, setup asks what to record and where to save it. On Windows 11, play a song while the first step is open: it shows up there when Autotape finds your player. You can open setup again from **Settings**.
 4. Hit the record button, then play music in any GSMTC-enabled app. Recordings split with each track change.
 5. To stop, click the button once to finish the current song and then stop, or click it twice to stop right away.
 
@@ -110,13 +120,13 @@ All settings are in the **Settings** tab:
 | Setting | Default | Description |
 |---|---|---|
 | **Sound** | | |
-| Audio device | Automatic | DirectShow capture device. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed. Settings warns you when the device may be a microphone, which records the room |
+| Audio device | Music player only (Windows 11), Automatic (Windows 10) | What Autotape records. `Music player only` takes the sound of the app that plays your music. Automatic picks a virtual cable or Stereo Mix if found, otherwise the first device listed. Settings warns you when the device may be a microphone, which records the room |
 | Player to follow | Automatic | Lock to one app, or stay with the player whose song is playing. On Automatic, another player takes over about 5 seconds after that one stops. Some desktop apps don't share their own name and are listed as `Chromium-based app` |
 | **Songs** | | |
 | Starting mid-song | Ask me | `Ask me`, `Restart the song`, `Wait for the next song`, or `Record from here`. Restarting jumps your player back to 0:00, so you hear it |
 | Incomplete songs | Keep with the rest | `Keep with the rest`, `Move to a _partial folder`, or `Don't save them`. Applies to songs missing their start or end |
 | Skip recordings under | `0` seconds | Discard clips shorter than this, up to 3600. Pieces under 1 s that a song change or a pause leaves behind are never saved |
-| Where songs are cut | 1.2 s, by hand 0.25 s | How long after your player reports a new song the cut falls, from 0 to 2.5 s. See [Calibrating Cuts](#calibrating-cuts) |
+| Where songs are cut | 1.3 s, by hand 0.25 s | How long after your player reports a new song the cut falls, from 0 to 2.5 s. See [Calibrating Cuts](#calibrating-cuts) |
 | **Files** | | |
 | Save to | `~/Music/Autotape 3000` | Where recordings are saved (a full path, like `C:\Music`) |
 | Sort into folders | One folder | Sort recordings into subfolders: by artist, artist then album, date, year then month, date then artist, or a custom pattern. Patterns use `{artist}`, `{album}`, `{date}`, `{year}`, `{month}` and `{day}`, for example `{artist}/{album}` |
@@ -160,8 +170,9 @@ The log includes song titles and artist names, plus the folder paths Autotape sa
 
 - **Per-track recording**: starts and stops on every track change; no manual splitting needed
 - **Any GSMTC source**: desktop players, browser players, or anything else that exposes media controls
-- **System audio capture**: captures from a DirectShow audio device via ffmpeg
-- **Warm pre-roll recorder**: ffmpeg stays running in the background to eliminate spawn latency on track changes. It stops 30 seconds after the music stops and deletes its temp file, and when no song is being recorded it is replaced by a fresh one once it is five minutes old
+- **Music player only**: records the sound of one app through Windows process loopback, and follows you to another player (Windows 11)
+- **Device capture**: records from a DirectShow audio device via ffmpeg, such as a virtual cable
+- **Warm pre-roll recorder**: a second recorder stays running in the background to eliminate spawn latency on track changes. It stops 30 seconds after the music stops and deletes its temp file, and when no song is being recorded it is replaced by a fresh one once it is five minutes old
 - **ID3 metadata & album art**: tags each file with artist, title, album, and cover art; files stay untagged if the source doesn't expose that metadata
 - **MP3, FLAC, Opus, AAC (M4A) and WAV output**: pick the format and, for MP3, Opus and AAC, the bitrate. Title, artist, album and cover are saved inside the file in one step (Opus keeps no cover)
 - **Song timeline**: see where the song is and how long it lasts. The bar turns red while Autotape records the song. For a player that doesn't share its time, a counter under the record button shows how much of the song is recorded

@@ -37,7 +37,7 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
       outputDir: fixtures.outputDir,
       format: 'mp3',
       bitrate: 320,
-      deviceId: 'CABLE Output (VB-Audio Virtual Cable)',
+      deviceId: 'player',
       duplicateAction: 'increment',
       sessionFilter: 'auto',
       minSaveSeconds: 0,
@@ -45,7 +45,7 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
       ffmpegPath: '',
       midSongStart: 'ask',
       partialSongs: 'keep',
-      cutAfterRanOutSec: 1.2,
+      cutAfterRanOutSec: 1.3,
       cutAfterByHandSec: 0.25,
       autoCheckUpdates: true
     }
@@ -114,6 +114,7 @@ function createDemoApi({ fixtures, readAudio, theme = 'light' }) {
 
     getAudioDevices: () =>
       ok([
+        { id: 'player', name: 'Music player only' },
         { id: 'CABLE Output (VB-Audio Virtual Cable)', name: 'CABLE Output (VB-Audio Virtual Cable)' },
         { id: 'Stereo Mix (Realtek Audio)', name: 'Stereo Mix (Realtek Audio)' },
         { id: 'Microphone (USB Audio Device)', name: 'Microphone (USB Audio Device)' }

@@ -1,9 +1,8 @@
 import { EventEmitter } from 'events'
 import { spawn, ChildProcess } from 'child_process'
 import { createInterface } from 'readline'
-import { join } from 'path'
-import { app } from 'electron'
 import { log, logDebug } from './log'
+import { helperPath } from './PlayerHelper'
 import { MAX_JUMP_CORRECTION_MS, RAN_OUT_MAX_LEFT_MS } from './cutTiming'
 import type { GsmtcTrack, SourceSessionOption } from '../../shared/types'
 
@@ -536,9 +535,7 @@ export class GsmtcService extends EventEmitter {
 
   constructor() {
     super()
-    this._helperPath = app.isPackaged
-      ? join(process.resourcesPath, 'gsmtc-helper', 'GsmtcHelper.exe')
-      : join(__dirname, '..', '..', 'resources', 'gsmtc-helper', 'GsmtcHelper.exe')
+    this._helperPath = helperPath()
   }
 
   start(): void {

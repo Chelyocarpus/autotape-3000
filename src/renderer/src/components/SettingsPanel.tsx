@@ -23,7 +23,7 @@ import {
 } from '../../../shared/folderTemplate'
 import { isAbsoluteWindowsPath, isValidFfmpegPath } from '../../../shared/paths'
 import { AUDIO_FORMATS, getAudioFormat, nearestBitrate, usesBitrate } from '../../../shared/audioFormats'
-import { AUTO_DEVICE_ID, isLoopbackDevice, pickAutoDevice } from '../../../shared/audioDevice'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID, PLAYER_DEVICE_NAME, isLoopbackDevice, pickAutoDevice } from '../../../shared/audioDevice'
 import { MAX_MIN_SAVE_SECONDS } from '../../../shared/settingsLimits'
 import type { AudioDevice, UserSettings } from '../types'
 
@@ -150,8 +150,14 @@ function ChoiceSelect<T extends string>({
  * it stands for, never by its label: that label can read "… (no virtual cable found)".
  */
 function deviceHelp(deviceId: string, devices: readonly AudioDevice[]): { text: string; warn: boolean } {
+  if (deviceId === PLAYER_DEVICE_ID) {
+    // An empty list is still loading.
+    return devices.length === 0 || devices.some((d) => d.id === PLAYER_DEVICE_ID)
+      ? { text: 'Records only the app that plays your music, and moves along when you switch to another one. Calls and other sounds stay out.', warn: false }
+      : { text: 'Recording only the music player needs Windows 11. Pick another device.', warn: true }
+  }
   const auto = deviceId === AUTO_DEVICE_ID
-  const real = devices.filter((d) => d.id !== AUTO_DEVICE_ID)
+  const real = devices.filter((d) => d.id !== AUTO_DEVICE_ID && d.id !== PLAYER_DEVICE_ID)
   const device = auto ? pickAutoDevice(real) : real.find((d) => d.id === deviceId)
   const listing = devices.find((d) => d.id === AUTO_DEVICE_ID)?.listing
   const rule = auto ? 'Automatic uses a virtual audio cable or Stereo Mix if there is one, otherwise the first device listed. ' : ''
@@ -332,7 +338,12 @@ export function SettingsPanel({
                 <SelectValue placeholder="Select device…" />
               </SelectTrigger>
               <SelectContent>
-                {devices.length === 0 && <SelectItem value="default">Automatic</SelectItem>}
+                {devices.length === 0 && (
+                  <>
+                    <SelectItem value={PLAYER_DEVICE_ID}>{PLAYER_DEVICE_NAME}</SelectItem>
+                    <SelectItem value={AUTO_DEVICE_ID}>Automatic</SelectItem>
+                  </>
+                )}
                 <DeviceSelectItems devices={devices} />
               </SelectContent>
             </Select>

@@ -42,4 +42,28 @@ describe('useFocusTrap', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+
+  // A group of radio buttons is one stop for Tab: the chosen one.
+  it.each([
+    ['the second is chosen', 'b', 'b'],
+    ['none is chosen', '', 'a']
+  ])('keeps Shift+Tab inside a dialog that begins with radio buttons when %s', (_what, chosen, first) => {
+    function Radios() {
+      const ref = useRef<HTMLDivElement>(null)
+      useFocusTrap(ref)
+      return (
+        <div ref={ref} role="dialog" tabIndex={-1}>
+          <input type="radio" name="g" aria-label="a" defaultChecked={chosen === 'a'} />
+          <input type="radio" name="g" aria-label="b" defaultChecked={chosen === 'b'} />
+          <button>last</button>
+        </div>
+      )
+    }
+    render(<Radios />)
+    expect(document.activeElement).toBe(screen.getByLabelText(first))
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(screen.getByText('last'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
+    expect(document.activeElement).toBe(screen.getByLabelText(first))
+  })
 })
