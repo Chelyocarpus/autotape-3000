@@ -12,6 +12,7 @@ import { saveProblem } from './UnsavedRecordings'
 import { removeTempWav } from './TempFileRemoval'
 import type { SongSwitch } from './CutClips'
 import { CUT_TAIL_MARGIN_MS, CUT_TAIL_MAX_MS, LOADING_PAUSE_MS, MAX_JUMP_CORRECTION_MS, MIN_PIECE_SEC, NEXT_AFTER_PAUSE_MS, captureLagSec, cutAfterSwitchSec, positionIsElapsed, songBeganAt } from './cutTiming'
+import { PLAYER_DEVICE_ID, captureSource } from '../../shared/audioDevice'
 import { getAudioFormat } from '../../shared/audioFormats'
 import { log, logError } from './log'
 import { describeError } from '../../shared/errors'
@@ -145,6 +146,14 @@ export class TrackSplitter extends EventEmitter {
   static readonly WARM_OVERLAP_MS = 2_000
   /** When a rotation was not possible (a song is being recorded, or the new one did not start), ask again after this. */
   static readonly WARM_ROTATE_RECHECK_MS = 60_000
+  /** How long to wait before looking again for a player whose program was not found. */
+  static readonly PLAYER_RETRY_MS = 10_000
+  /**
+   * How long after a pause to look for another player that plays, and how often. Autotape moves on to it
+   * about 5 s after the first one stopped (see native/gsmtc-helper).
+   */
+  static readonly NEXT_PLAYER_LOOK_MS = 7_000
+  static readonly NEXT_PLAYER_EVERY_MS = 500
   /** Recording pressed further than this into a song counts as "mid-song"; under it nothing is asked. */
   static readonly MID_SONG_THRESHOLD_MS = 5_000
   /** How long a restart gets to show the player back near the start before it is given up on. */
@@ -195,6 +204,11 @@ export class TrackSplitter extends EventEmitter {
   // The temp file each warm recorder writes, so a discarded one can be deleted. Weak: a recorder that
   // was promoted to record a song (and so is never discarded) takes its entry with it.
   private _warmFiles = new WeakMap<AudioRecorder, string>()
+  // What each recorder records from (see captureSource): with player capture, one player's program.
+  private _sources = new WeakMap<AudioRecorder, string>()
+  // The player that plays while the current one is paused, so the next to be followed (its app id).
+  private _nextPlayer: string | null = null
+  private _nextPlayerLook = 0
   // The replacement being started while the old warm recorder is still the one a song change promotes.
   private _warmNext: { rec: AudioRecorder; startedAt: number } | null = null
   private _warmSwapTimer: ReturnType<typeof setTimeout> | null = null
@@ -631,6 +645,7 @@ export class TrackSplitter extends EventEmitter {
     this._lastCut = null
     this._pausedSong = null
     this._clearPauseHold()
+    this._forgetNextPlayer()
     this._killWarmRecorder()
   }
 
@@ -756,6 +771,11 @@ export class TrackSplitter extends EventEmitter {
   updateSettings(settings: Partial<TrackSplitterSettings>): void {
     if (this._settings) {
       this._settings = { ...this._settings, ...settings }
+      // Another device or player was chosen: the next song must not come from the old one.
+      if (this._active && this._warmRecorder && !this._hears(this._warmRecorder, this._warmTrack())) {
+        this._startWarmRecorder()
+        if (!this._isPlayingSelectedSource()) this._armWarmIdleTimer()
+      }
     }
   }
 
@@ -766,12 +786,37 @@ export class TrackSplitter extends EventEmitter {
     return source.length > 0 && source === filter
   }
 
+  /** What a song of this track's player is recorded from, or null when the player isn't known. */
+  private _sourceFor(track: GsmtcTrack | null): string | null {
+    if (!this._settings) return null
+    const filter = this._settings.sessionFilter?.trim()
+    return captureSource(this._settings.deviceId, filter && filter.toLowerCase() !== 'auto' ? filter : track?.sourceAppId)
+  }
+
+  /** Whether this recorder hears the player of this track. One that isn't running hears nothing. */
+  private _hears(recorder: AudioRecorder | null, track: GsmtcTrack | null): recorder is AudioRecorder {
+    return recorder?.isRunning === true && this._sources.get(recorder) === this._sourceFor(track)
+  }
+
+  /**
+   * Start `recorder` on what `track` is recorded from. Throws when the player isn't known or the process
+   * can't be started.
+   */
+  private _startRecorder(recorder: AudioRecorder, track: GsmtcTrack | null): string {
+    const source = this._sourceFor(track)
+    if (source === null) throw new Error('the player that is playing is not known')
+    const path = recorder.start(source)
+    this._sources.set(recorder, source)
+    return path
+  }
+
   private _onTrackChanged = (
     _old: GsmtcTrack,
     newTrack: GsmtcTrack,
     info?: TrackChangeInfo
   ): void => {
     if (!this._active) return
+    this._forgetNextPlayer()
     const trackChangedAt = Date.now()
     const ranOut = info?.ranOut === true
     // The old song's position under the new title says nothing about the new song: it began just now.
@@ -784,11 +829,15 @@ export class TrackSplitter extends EventEmitter {
     // nothing of it is kept, so the first play ends here either way.
     const repeated =
       info?.repeatedAt !== undefined &&
-      (this._stopAfterTrack || (this._warmRecorder?.isRunning === true && this._warmStartedAt <= info.repeatedAt))
+      (this._stopAfterTrack || (this._hears(this._warmRecorder, newTrack) && this._warmStartedAt <= info.repeatedAt))
     const switchedAt = info?.repeatedAt ?? songBeganAt(trackChangedAt, newTrack, elapsed, info)
     // The sound changes later than that, and later still when the old song ran out (see cutTiming.ts).
     // Both songs are cut at this one moment, so nothing is lost or doubled between them.
-    const cutAt = switchedAt + cutAfterSwitchSec(ranOut, this._settings) * 1000
+    // A song joined midway after a pause began before that pause, but what was heard until then is the paused song.
+    // Not for one that has just begun: its pause can be reported late, and its start would be lost.
+    const joinedMidway = this._currentTrack === null && !positionIsElapsed(startPositionMs)
+    const pausedAt = joinedMidway ? (this._pausedSong?.at ?? 0) : 0
+    const cutAt = Math.max(switchedAt + cutAfterSwitchSec(ranOut, this._settings) * 1000, pausedAt)
 
     // A prompt, a restart or a wait is open. The same song with late metadata (album, artwork) is
     // not a change; the helper's reading of our own jump to the start is not one either. Anything
@@ -817,7 +866,7 @@ export class TrackSplitter extends EventEmitter {
     // Sentinel recording is already capturing and the real title just arrived via
     // a second trackChanged (instead of trackMetadataUpdated). Apply in-place to
     // avoid stopping and restarting the recorder — preserving audio from position 0.
-    if (this._pendingMetadataUpdate && this._recorder.isRunning && newTrack.title) {
+    if (this._pendingMetadataUpdate && this._hears(this._recorder, newTrack) && newTrack.title) {
       log(`[Splitter] trackChanged: sentinel in flight — applying metadata in-place for "${newTrack.title}"`)
       if (newTrack.isPlaying) this._clearPauseHold()
       this._onTrackMetadataUpdated(newTrack)
@@ -915,9 +964,16 @@ export class TrackSplitter extends EventEmitter {
 
     // Promote the warm recorder (already capturing audio) if available,
     // then start a fresh warm recorder for the next transition.
-    const warm = this._warmRecorder
+    // One that listens to another player has nothing of this song.
+    let warm = this._warmRecorder
     const warmStartedAt = this._warmStartedAt
     this._warmRecorder = null
+    const otherPlayer = warm?.isRunning === true && !this._hears(warm, newTrack)
+    if (warm && otherPlayer) {
+      log('[Splitter] trackChanged: the warm recorder is for another player — not used')
+      this._stopWarmRecorder(warm)
+      warm = null
+    }
 
     // Start the new recording NOW — before the old ffmpeg process has exited.
     // Each instance writes to a unique temp file so they can overlap safely.
@@ -931,7 +987,7 @@ export class TrackSplitter extends EventEmitter {
         this._wireRecorderToSplitter(this._recorder)
         this._beginRecordingAt(warmStartedAt)
         this._trimSec = Math.max(0, (cutAt - warmStartedAt) / 1000)
-        this._noteMissingStart(startPositionMs, Date.now() - warmStartedAt)
+        this._noteMissingStart(startPositionMs, Date.now() - Math.max(warmStartedAt, pausedAt))
         this._pendingMetadataUpdate = true
         this._currentTrack = newTrack
         log(`[Splitter] warm recorder promoted as sentinel (pre-roll=${(this._trimSec * 1000).toFixed(0)}ms, position=${newTrack.positionMs ?? 0}ms, ranOut=${ranOut})`)
@@ -948,7 +1004,7 @@ export class TrackSplitter extends EventEmitter {
         this._wireRecorderToSplitter(this._recorder)
         this._beginRecordingAt(warmStartedAt)
         this._trimSec = trimSec
-        this._noteMissingStart(startPositionMs, Date.now() - warmStartedAt)
+        this._noteMissingStart(startPositionMs, Date.now() - Math.max(warmStartedAt, pausedAt))
         this._currentTrack = newTrack
         this.emit('recordingStarted', newTrack)
         this._scheduleSongLengthRead()
@@ -968,6 +1024,10 @@ export class TrackSplitter extends EventEmitter {
         this._armWarmIdleTimer()
       } else if (warm) {
         this._stopWarmRecorder(warm)
+      } else if (otherPlayer) {
+        // The song is loaded in another player than the last one. Be ready for it to start.
+        this._startWarmRecorder()
+        this._armWarmIdleTimer()
       }
     }
 
@@ -1126,9 +1186,9 @@ export class TrackSplitter extends EventEmitter {
     }
     try {
       if (this._stopAfterTrack) this._endSession()
-      else this._waitForNextSong(track, RECORDER_STOPPED_NOTE)
+      else this._waitForNextSong(track, r.problem ? `This song was not saved. ${r.problem}` : RECORDER_STOPPED_NOTE)
     } finally {
-      this._emitCrashRow(track, entryId, recordedAt, RECORDER_STOPPED_ROW)
+      this._emitCrashRow(track, entryId, recordedAt, r.problem ?? RECORDER_STOPPED_ROW)
     }
   }
 
@@ -1228,6 +1288,7 @@ export class TrackSplitter extends EventEmitter {
    */
   private _onPlayStateChanged = async (isPlaying: boolean): Promise<void> => {
     if (!this._active) return
+    this._forgetNextPlayer()
     log(`[Splitter] playStateChanged → ${isPlaying} recorderRunning=${this._recorder.isRunning}`)
 
     // A prompt or restart is open and nothing is being recorded. A restart checks the player itself
@@ -1277,7 +1338,7 @@ export class TrackSplitter extends EventEmitter {
       const startPositionMs = this._gsmtc.estimatePositionMs() ?? live.positionMs ?? 0
       // A song that is only now beginning: the warm recorder has its first moments, a new one hasn't.
       const songStartedAt = startPositionMs <= LOADING_PAUSE_MS ? Date.now() - startPositionMs : undefined
-      this._startRecording(live, { startPositionMs, ...(this._warmRecorder?.isRunning ? { songStartedAt } : {}) })
+      this._startRecording(live, { startPositionMs, ...(this._hears(this._warmRecorder, live) ? { songStartedAt } : {}) })
     } else {
       log(`[Splitter] playStateChanged: not starting — title="${live.title}" isPlaying=${live.isPlaying} recorderRunning=${this._recorder.isRunning}`)
     }
@@ -1290,6 +1351,7 @@ export class TrackSplitter extends EventEmitter {
     // Nothing to record from: the warm recorder goes after the grace period, not at once.
     this._armWarmIdleTimer()
     if (this._currentTrack) this._pausedSong = { track: this._currentTrack, at: stopAt ?? Date.now() }
+    void this._lookForNextPlayer()
     await this._stopRecording({ dropTinyPiece: true, stopAt })
     // The music stopped (for example the last song of a queue ended) while "stop after this
     // song" was waiting: the song is saved by the stop above, so there is nothing left to wait for.
@@ -1527,7 +1589,7 @@ export class TrackSplitter extends EventEmitter {
     log(`[Splitter] _startRecording: START "${track.title}" by "${track.artist}"`)
     this._currentTrack = track
     this._acquirePowerSaveBlocker()
-    const warm = opts?.songStartedAt !== undefined && this._warmRecorder?.isRunning ? this._warmRecorder : null
+    const warm = opts?.songStartedAt !== undefined && this._hears(this._warmRecorder, track) ? this._warmRecorder : null
     let capturedFromAt: number
     if (warm) {
       // Promote the recorder that has been capturing since before this song was decided on: keep
@@ -1553,7 +1615,7 @@ export class TrackSplitter extends EventEmitter {
       this._beginRecordingAt(Date.now())
       capturedFromAt = this._recordingStartedAt
       try {
-        this._recorder.start(this._settings.deviceId)
+        this._startRecorder(this._recorder, track)
       } catch (err) {
         this._abandonFailedStart(track, err)
         return
@@ -1675,7 +1737,7 @@ export class TrackSplitter extends EventEmitter {
     this._noteMissingStart(placeholder.positionMs)
     this._acquirePowerSaveBlocker()
     try {
-      this._recorder.start(this._settings.deviceId)
+      this._startRecorder(this._recorder, placeholder)
     } catch (err) {
       this._abandonFailedStart(placeholder, err)
       return
@@ -1709,6 +1771,12 @@ export class TrackSplitter extends EventEmitter {
   private _onTrackMetadataUpdated = (track: GsmtcTrack): void => {
     if (!this._active) return
     log(`[Splitter] trackMetadataUpdated → "${track.title}" by "${track.artist}" recorderRunning=${this._recorder.isRunning} pendingMetadata=${this._pendingMetadataUpdate}`)
+
+    // The title is that of a song in another player, which this recording doesn't hear.
+    if (this._recorder.isRunning && this._pendingMetadataUpdate && !this._hears(this._recorder, track)) {
+      this._onTrackChanged(this._currentTrack ?? track, track)
+      return
+    }
 
     if (this._recorder.isRunning && this._pendingMetadataUpdate) {
       // Recorder is already capturing — update track info without restarting.
@@ -1813,9 +1881,26 @@ export class TrackSplitter extends EventEmitter {
    * Start a pre-warmed ffmpeg instance that captures audio right now, ready to promote. When a
    * replacement was already started by a rotation (_warmNext), that one becomes the warm recorder
    * instead of a third process being started.
+   *
+   * With player capture it listens to one player, so one that listens to another (or to a device that is
+   * no longer the chosen one) is replaced. While no player is known, nothing is started or replaced.
    */
   private _startWarmRecorder(): void {
-    if (!this._settings || this._warmRecorder) return
+    const source = this._sourceFor(this._warmTrack())
+    if (source === null) return
+    if (this._warmNext && this._sources.get(this._warmNext.rec) !== source) {
+      const next = this._warmNext
+      this._warmNext = null
+      this._clearWarmSwapTimer()
+      this._stopWarmRecorder(next.rec)
+    }
+    if (this._warmRecorder && this._sources.get(this._warmRecorder) !== source) {
+      const other = this._warmRecorder
+      this._warmRecorder = null
+      this._clearWarmAgeTimer()
+      this._stopWarmRecorder(other)
+    }
+    if (this._warmRecorder) return
     this._clearWarmIdleTimer()
     this._warmIdle = false
     const next = this._warmNext
@@ -1858,7 +1943,8 @@ export class TrackSplitter extends EventEmitter {
         this._warmRecorder = null
         this._clearWarmAgeTimer()
         this._stopWarmRecorder(rec)
-        this._scheduleWarmRestart()
+        // A player that wasn't found takes seconds to look for, so that is not repeated at once.
+        this._scheduleWarmRestart(rec.problem ? TrackSplitter.PLAYER_RETRY_MS : undefined)
       } else if (this._warmNext?.rec === rec) {
         this._warmNext = null
         this._clearWarmSwapTimer()
@@ -1868,12 +1954,60 @@ export class TrackSplitter extends EventEmitter {
     }
     rec.on('error', onDied)
     rec.on('stopped', onDied)
+    // It hears nothing any more, not even the same player when that is opened again.
+    rec.on('player-closed', onDied)
     try {
-      const path = rec.start(this._settings.deviceId)
+      const path = this._startRecorder(rec, this._warmTrack())
       if (typeof path === 'string') this._warmFiles.set(rec, path)
       return { rec, startedAt: Date.now() }
     } catch {
       return null
+    }
+  }
+
+  /** The song whose player the warm recorder should listen to. */
+  private _warmTrack(): GsmtcTrack | null {
+    if (this._currentTrack) return this._currentTrack
+    const live = this._gsmtc.currentTrack
+    return this._nextPlayer !== null ? { ...live, sourceAppId: this._nextPlayer } : live
+  }
+
+  private _forgetNextPlayer(): void {
+    this._nextPlayer = null
+    this._nextPlayerLook++
+  }
+
+  /**
+   * After a pause: when another player already plays, let the warm recorder listen to that one. Autotape
+   * moves on to it a few seconds later, and the song's start is then in the file. Only needed when
+   * recording the player itself: a device carries every player.
+   *
+   * Robustness / pitfalls guarded against:
+   * - The first player going on, another song, a stop: each ends the look (_forgetNextPlayer), and an
+   *   answer that comes after that is dropped.
+   * - Looking for ever: it ends after NEXT_PLAYER_LOOK_MS.
+   * - No answer from the helper: listSessions() is bounded and gives the last known list, which can name a
+   *   player that has stopped. So the look goes on after a find, and a later list corrects it.
+   */
+  private async _lookForNextPlayer(): Promise<void> {
+    this._forgetNextPlayer()
+    const filter = this._settings?.sessionFilter?.trim().toLowerCase()
+    if (this._settings?.deviceId !== PLAYER_DEVICE_ID || (filter && filter !== 'auto')) return
+    const look = this._nextPlayerLook
+    const until = Date.now() + TrackSplitter.NEXT_PLAYER_LOOK_MS
+    while (Date.now() < until) {
+      const sessions = await this._gsmtc.listSessions().catch(() => [])
+      if (look !== this._nextPlayerLook || !this._active) return
+      const paused = this._gsmtc.currentTrack.sourceAppId
+      const next = sessions.find((s) => s.isPlaying && s.sourceAppId !== paused)
+      if (next && next.sourceAppId !== this._nextPlayer) {
+        log(`[Splitter] "${next.sourceAppId}" plays while the current player is paused: listening to it`)
+        this._nextPlayer = next.sourceAppId
+        this._startWarmRecorder()
+        this._armWarmIdleTimer()
+      }
+      await new Promise((resolve) => setTimeout(resolve, TrackSplitter.NEXT_PLAYER_EVERY_MS))
+      if (look !== this._nextPlayerLook || !this._active) return
     }
   }
 
@@ -2124,12 +2258,12 @@ export class TrackSplitter extends EventEmitter {
    * warm recorder is not restarted if it was stopped for lack of music in the meantime (`_warmIdle`):
    * it comes back when music plays.
    */
-  private _scheduleWarmRestart(): void {
+  private _scheduleWarmRestart(delayMs = 1_000): void {
     if (this._warmRestartTimer !== null || !this._active) return
     this._warmRestartTimer = setTimeout(() => {
       this._warmRestartTimer = null
       if (this._active && !this._warmIdle) this._startWarmRecorder()
-    }, 1_000)
+    }, delayMs)
   }
 
   /**

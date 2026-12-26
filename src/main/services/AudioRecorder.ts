@@ -7,7 +7,9 @@ import { getFfmpegPath, resolveFfmpegPath } from './FfmpegResolver'
 import { log, logWarn } from './log'
 import { listDshowDevices } from './ffmpegRun'
 import { replaceSong, runToTempThenReplace, type PlaceFile } from './AudioEncoder'
-import { AUTO_DEVICE_ID, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
+import { helperPath } from './PlayerHelper'
+import { noteFirstAudio } from './cutTiming'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID, PLAYER_PREFIX, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import { createLineSplitter } from './stderrLines'
 
 /** How the capture process ended. */
@@ -32,6 +34,17 @@ const GRACEFUL_STOP_WAIT_MS = 500
  */
 const PROBE_RETRY_AFTER_MS = 30_000
 
+/** A line the helper prints while it records (see native/gsmtc-helper/PlayerCapture.cs). */
+interface CaptureLine {
+  capture?: string
+  reason?: string
+  message?: string
+  firstAudioAt?: number
+  lostFrames?: number
+  processId?: number
+  rate?: number
+}
+
 /** Why "Automatic" has no device to record from. */
 type AutoDeviceProblem = { kind: 'none' | 'unknown'; at: number }
 
@@ -41,6 +54,8 @@ export declare interface AudioRecorder {
   on(event: 'error', listener: (err: Error) => void): this
   on(event: 'silence-warning', listener: () => void): this
   on(event: 'audio-detected', listener: () => void): this
+  /** The program being recorded was closed. The recording runs on, but nothing more will be heard in it. */
+  on(event: 'player-closed', listener: () => void): this
 }
 
 export class AudioRecorder extends EventEmitter {
@@ -223,6 +238,7 @@ export class AudioRecorder extends EventEmitter {
   private _tmpPath: string | null = null
   private _running = false
   private _lastExit: RecorderExit | null = null
+  private _problem: string | null = null
 
   get isRunning(): boolean {
     return this._running
@@ -242,8 +258,13 @@ export class AudioRecorder extends EventEmitter {
     return this._lastExit
   }
 
+  /** Why the most recent recording could not be made, in words for the user, or null when that isn't known. */
+  get problem(): string | null {
+    return this._problem
+  }
+
   /**
-   * Start recording from the given DirectShow device.
+   * Start recording from the given DirectShow device, or from a player (see captureSource in shared/audioDevice.ts).
    * Returns the temp WAV file path where audio is being written.
    *
    * Robustness / pitfalls guarded against:
@@ -269,6 +290,11 @@ export class AudioRecorder extends EventEmitter {
    *   warning appears for a recording that has ended.
    * - A write to ffmpeg's stdin after it has exited (EPIPE) would be an unhandled 'error' event on the
    *   stream and crash the app: the stream's errors are swallowed, since the exit is reported by 'close'.
+   * - Recording something else than the player: the helper looks the player up by its app id and ends with
+   *   a reason (`problem`) when it can't tell which program that is. It never falls back to a device.
+   * - Cuts in the wrong place: the helper reports when the first sound in the file was heard, which is
+   *   kept for the cuts (noteFirstAudio). It is taken from any process, since it is about its own file.
+   * - A line from the helper that is not JSON: logged and skipped.
    * - The stderr buffer growing for the whole song: lines are split on `\r` and `\n` and only one
    *   bounded partial line is kept (see createLineSplitter). `-nostats` also stops the progress lines.
    */
@@ -278,14 +304,16 @@ export class AudioRecorder extends EventEmitter {
     }
 
     const tmp = join(tmpdir(), `autotape_${randomUUID()}.wav`)
-    const binary = getFfmpegPath()
-    const args = this._buildCaptureArgs(deviceId, tmp)
+    const player = deviceId.startsWith(PLAYER_PREFIX) ? deviceId.slice(PLAYER_PREFIX.length) : null
+    const binary = player !== null ? helperPath() : getFfmpegPath()
+    const args = player !== null ? ['--capture', player, tmp] : this._buildCaptureArgs(deviceId, tmp)
 
     // Throws before any state is touched when the process can't be created.
     const proc = spawn(binary, args, { windowsHide: true })
     this._proc = proc
     this._tmpPath = tmp
     this._lastExit = null
+    this._problem = null
     this._running = true
     AudioRecorder._liveProcesses.add(proc)
 
@@ -303,7 +331,14 @@ export class AudioRecorder extends EventEmitter {
         this.emit('audio-detected')
       }
     })
-    proc.stderr?.on('data', (chunk: Buffer) => onLine(chunk.toString()))
+    if (player === null) {
+      proc.stderr?.on('data', (chunk: Buffer) => onLine(chunk.toString()))
+    } else {
+      proc.stdout?.setEncoding('utf8')
+      proc.stdout?.on('data', createLineSplitter((line) => this._onCaptureLine(proc, tmp, line)))
+      proc.stderr?.setEncoding('utf8')
+      proc.stderr?.on('data', createLineSplitter((line) => logWarn(`[AudioRecorder] ${line}`)))
+    }
 
     proc.on('error', (err) => {
       // 'error' also reports a kill() or a stdin write that failed on a process that is still
@@ -335,12 +370,40 @@ export class AudioRecorder extends EventEmitter {
     return tmp
   }
 
+  private _onCaptureLine(proc: ChildProcess, wavPath: string, line: string): void {
+    let event: CaptureLine
+    try {
+      event = JSON.parse(line) as CaptureLine
+    } catch {
+      logWarn(`[AudioRecorder] unexpected line from the helper: ${line}`)
+      return
+    }
+    if (event.capture === 'started') {
+      log(`[AudioRecorder] recording process ${event.processId} at ${event.rate} Hz`)
+      if (typeof event.firstAudioAt === 'number') noteFirstAudio(wavPath, event.firstAudioAt)
+      return
+    }
+    if (event.capture === 'stopped') {
+      // Also when the player closes one stream and opens the next, so by itself it is no fault.
+      if (event.lostFrames) log(`[AudioRecorder] Windows sent no sound for ${event.lostFrames} frames: filled with silence`)
+      if (event.reason !== 'asked') logWarn(`[AudioRecorder] the player's recorder ended: ${event.reason}: ${event.message}`)
+      if (event.reason === 'notFound' && event.message && this._proc === proc) this._problem = event.message
+      return
+    }
+    // As for ffmpeg above: only while this process is the one recording.
+    if (this._proc !== proc || !this._running) return
+    if (event.capture === 'silence') this.emit('silence-warning')
+    else if (event.capture === 'sound') this.emit('audio-detected')
+    else if (event.capture === 'playerClosed') this.emit('player-closed')
+  }
+
   private _buildCaptureArgs(deviceId: string, outputPath: string): string[] {
     // dshow device IDs are stored as: dshow:audio=Device Name
     // 'default' (Automatic) records from the probed device. It is never passed to ffmpeg as a
     // device name: there is no device called "default", so without a probed device the start fails
     // with a message (start() throws before anything is spawned) instead of recording nothing.
     // Any other id that is not a dshow id is a legacy raw device name and is used as one.
+    if (deviceId === PLAYER_DEVICE_ID) throw new Error('No player is known to record from.')
     let input: string
     if (deviceId.startsWith('dshow:')) {
       input = deviceId.slice('dshow:'.length)

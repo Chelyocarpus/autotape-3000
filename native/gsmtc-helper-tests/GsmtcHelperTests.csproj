@@ -12,6 +12,8 @@
   <ItemGroup>
     <Compile Include="..\gsmtc-helper\SourceSelector.cs" />
     <Compile Include="..\gsmtc-helper\CoverArt.cs" />
+    <Compile Include="..\gsmtc-helper\CaptureParts.cs" />
+    <Compile Include="..\gsmtc-helper\PlayerFinder.cs" />
   </ItemGroup>
 
 </Project>

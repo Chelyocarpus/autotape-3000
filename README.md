@@ -12,6 +12,7 @@ Build a music archive with less typing. Autotape saves each song as its own file
 
 ## Why you'll like it
 
+- **It records your music player and nothing else.** On Windows 11, Autotape takes the sound straight from the app that plays your music. Calls, notification sounds and other apps stay out, and you don't need a virtual audio cable.
 - **You do nothing between songs.** Press play and walk away. When your player reports a new song, Autotape starts a new file.
 - **It works with the player you have.** A desktop player, a browser tab, or anything else that shows its songs in the Windows media controls. If you see the title and cover there, Autotape can save them.
 - **You know what you got.** If your player shares the song's length, the list marks each song as complete, started late or cut off.
@@ -60,16 +61,19 @@ Each setting says what it does before you pick it. Updates wait until you say ye
 
 ## Getting started
 
-You need Windows 10 or 11.
+You need Windows 11. Windows 10 works too, with [one more step](#on-windows-10).
 
 1. **Download** the installer, or the portable version if you'd rather not install anything, from [Releases](https://github.com/Chelyocarpus/autotape-3000/releases).
-2. **Install [VB-Cable](https://vb-audio.com/Cable/)** (free) and [set your music player's output](docs/guide.md#audio-device-setup) to **CABLE Input**. This keeps calls and notification sounds out of your recordings.
-3. **Open Autotape.** The setup asks what to record and where to save. Pick **CABLE Output** and a folder.
-4. **Press record and play music.** Your first song shows up in the list when it ends.
-5. **Done?** Click the button once to finish the current song, or twice to stop right away.
+2. **Open Autotape.** The setup asks what to record and where to save. Keep **Music player only** and play a song: it shows up in the setup once Autotape finds your player.
+3. **Press record and play music.** Your first song shows up in the list when it ends.
+4. **Done?** Click the button once to finish the current song, or twice to stop right away.
 
 > [!TIP]
-> Can't hear the music? In Windows Sound settings, open **CABLE Output** and turn on **Listen to this device**.
+> Leave your player's own volume up and use your speakers to turn the music down. A quiet player makes a quiet recording. In a browser, Autotape records every tab, so keep other tabs silent.
+
+### On Windows 10
+
+Autotape can't record a single app there. Install the free [VB-Cable](https://vb-audio.com/Cable/) first and [send your player's sound through it](docs/guide.md#recording-from-a-device). The setup then asks for a sound device instead.
 
 ## More
 

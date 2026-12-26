@@ -8,6 +8,9 @@ vi.mock('child_process', () => {
   return { execFile, default: { execFile } }
 })
 
+const canCapturePlayer = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../PlayerHelper', () => ({ canCapturePlayer }))
+
 import { execFile } from 'child_process'
 import { buildDeviceList, listAudioDevices } from '../AudioDevices'
 
@@ -15,6 +18,14 @@ type ExecFileCallback = (err: Error | null, stdout?: string, stderr?: string) =>
 const execFileMock = vi.mocked(execFile) as unknown as ReturnType<typeof vi.fn>
 
 describe('listAudioDevices', () => {
+  it('offers the player itself first where Windows can record it, even when ffmpeg cannot run', async () => {
+    canCapturePlayer.mockReturnValueOnce(true)
+    execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {
+      cb(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), '', '')
+    })
+    expect((await listAudioDevices()).map((d) => d.id)).toEqual(['player', 'default'])
+  })
+
   it('lists devices from the output even though ffmpeg exits non-zero (it always does here)', async () => {
     const out = ['[dshow @ 0000] DirectShow audio devices', '[dshow @ 0000]  "CABLE Output (VB-Audio Virtual Cable)"'].join('\n')
     execFileMock.mockImplementation((_b: string, _a: string[], _o: unknown, cb: ExecFileCallback) => {

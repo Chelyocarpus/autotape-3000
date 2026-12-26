@@ -27,6 +27,14 @@ using Windows.Storage.Streams;
 // app is gone, and this process exits instead of lingering.
 
 Console.OutputEncoding = Encoding.UTF8;
+// Another job for the same program: recording a player. See PlayerCapture.cs. Before SetOut, which
+// starts the output with a byte-order mark.
+if (args is ["--capture", .. var captureArgs])
+{
+    Environment.ExitCode = PlayerCapture.Run(captureArgs);
+    return;
+}
+
 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), Encoding.UTF8) { AutoFlush = true });
 
 var requestedSourceArg = args.Length > 0 ? args[0].Trim() : "auto";

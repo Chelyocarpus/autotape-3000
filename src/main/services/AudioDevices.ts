@@ -1,14 +1,16 @@
 import { resolveFfmpegPath } from './FfmpegResolver'
 import { listDshowDevices, type ListingStatus } from './ffmpegRun'
 import { log, logDebug, logWarn } from './log'
-import { AUTO_DEVICE_ID, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
+import { canCapturePlayer } from './PlayerHelper'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID, PLAYER_DEVICE_NAME, isLoopbackDevice, parseDshowAudioNames, pickAutoDevice } from '../../shared/audioDevice'
 import type { AudioDevice } from '../../shared/types'
 
 export type { AudioDevice } from '../../shared/types'
 
 /**
- * Lists available DirectShow audio capture devices by asking ffmpeg, preceded by an "Automatic"
- * entry (id AUTO_DEVICE_ID) that names the device it currently stands for.
+ * What can be recorded from: the player itself where Windows can do that, an "Automatic" entry (id
+ * AUTO_DEVICE_ID) that names the device it currently stands for, and the DirectShow audio capture
+ * devices ffmpeg lists.
  */
 export async function listAudioDevices(): Promise<AudioDevice[]> {
   const binary = await resolveFfmpegPath()
@@ -16,7 +18,8 @@ export async function listAudioDevices(): Promise<AudioDevice[]> {
   const { output, status } = await listDshowDevices(binary)
   if (status !== 'complete') logWarn(`[AudioDevices] device listing is ${status}`)
   logDebug(`[AudioDevices] dshow raw output: ${output.slice(0, 500)}`)
-  return buildDeviceList(parseDshowAudioNames(output), status)
+  const devices = buildDeviceList(parseDshowAudioNames(output), status)
+  return canCapturePlayer() ? [{ id: PLAYER_DEVICE_ID, name: PLAYER_DEVICE_NAME }, ...devices] : devices
 }
 
 /**

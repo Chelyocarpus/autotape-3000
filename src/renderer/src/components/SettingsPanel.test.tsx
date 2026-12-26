@@ -472,6 +472,8 @@ describe('SettingsPanel: a choice says what it costs before it is picked', () =>
       // The label itself contains the words "virtual cable", which must not count as having one.
       ['Automatic, which stands for a microphone', 'default', [{ id: 'default', name: `Automatic: ${mic.name} (no virtual cable found)` }, mic], /may be a microphone, which records the room/i],
       ['Automatic with no devices', 'default', [{ id: 'default', name: 'Automatic (no capture device found)' }], /pick a device that carries your music/i],
+      ['the player itself', 'player', [{ id: 'player', name: 'Music player only' }, { id: 'default', name: `Automatic: ${mic.name}` }, mic], /^records only the app that plays your music, and moves along/i],
+      ['the player itself on a PC that cannot record it', 'player', [{ id: 'default', name: `Automatic: ${mic.name}` }, mic], /needs Windows 11/i],
       ['a device that is unplugged', 'dshow:audio=Gone', [{ id: 'default', name: `Automatic: ${cable.name}` }, cable], /isn’t in the list right now/i],
       ['an unplugged device when no other is left', 'dshow:audio=Gone', [{ id: 'default', name: 'Automatic (no capture device found)' }], /isn’t in the list right now/i],
       ['a device missing from a list that was cut short', 'dshow:audio=Gone', [{ id: 'default', name: 'Automatic', listing: 'incomplete' as const }, mic], /^the device search was cut short, so your device may be missing/i],

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('../PlayerHelper', () => ({ helperPath: () => 'C:\\fake\\GsmtcHelper.exe' }))
 vi.mock('../FfmpegResolver', () => ({
   getFfmpegPath: () => 'C:\\fake\\ffmpeg.exe',
   resolveFfmpegPath: async () => 'C:\\fake\\ffmpeg.exe'
@@ -16,6 +17,7 @@ vi.mock('child_process', () => {
 })
 
 import { AudioRecorder, type RecorderExit } from '../AudioRecorder'
+import { captureLagSec } from '../cutTiming'
 import { createLineSplitter, STDERR_LINE_CAP, type LineSplitter } from '../stderrLines'
 
 type ExecFileCallback = (err: Error | null, stdout?: string, stderr?: string) => void
@@ -922,5 +924,107 @@ describe('createLineSplitter', () => {
     const { lines, feed } = collect(16)
     feed('y'.repeat(100) + '\nsilence_end\n')
     expect(lines).toEqual(['y'.repeat(16), 'silence_end'])
+  })
+})
+
+describe('recording a player', () => {
+  class FakeHelper extends FakeChildProcess {
+    stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn() })
+    stderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn() })
+    pid = 7
+    say(line: object): void {
+      this.stdout.emit('data', JSON.stringify(line) + '\n')
+    }
+  }
+  let helpers: FakeHelper[]
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    helpers = []
+    spawnMock.mockReset()
+    spawnMock.mockImplementation(() => {
+      const helper = new FakeHelper()
+      helpers.push(helper)
+      return helper
+    })
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('starts the helper for that player, not ffmpeg', () => {
+    const path = new AudioRecorder().start('player:some.player')
+    expect(spawnMock.mock.calls[0].slice(0, 2)).toEqual(['C:\\fake\\GsmtcHelper.exe', ['--capture', 'some.player', path]])
+  })
+
+  it('starts nothing when the player is not known, and can be used again', () => {
+    const recorder = new AudioRecorder()
+    expect(() => recorder.start('player')).toThrow(/no player is known/i)
+    expect(spawnMock).not.toHaveBeenCalled()
+    expect(recorder.isRunning).toBe(false)
+    recorder.start('player:a')
+    expect(recorder.isRunning).toBe(true)
+  })
+
+  it('passes on when the first sound was, also when the line comes in two parts', () => {
+    const launchedAt = Date.now()
+    const path = new AudioRecorder().start('player:a')
+    const line = JSON.stringify({ capture: 'started', rate: 48000, processId: 1, firstAudioAt: launchedAt + 700 }) + '\n'
+    helpers[0].stdout.emit('data', line.slice(0, 20))
+    helpers[0].stdout.emit('data', line.slice(20))
+    expect(captureLagSec(path, launchedAt)).toBeCloseTo(0.76, 3)
+  })
+
+  it('reports silence, sound and a closed player, and records on', () => {
+    const recorder = new AudioRecorder()
+    const seen: string[] = []
+    for (const event of ['silence-warning', 'audio-detected', 'player-closed'] as const) recorder.on(event as 'silence-warning', () => seen.push(event))
+    recorder.start('player:a')
+    helpers[0].say({ capture: 'silence' })
+    helpers[0].stdout.emit('data', 'not json\n')
+    helpers[0].say({ capture: 'sound' })
+    helpers[0].say({ capture: 'playerClosed' })
+    expect(seen).toEqual(['silence-warning', 'audio-detected', 'player-closed'])
+    expect(recorder.isRunning).toBe(true)
+  })
+
+  it('says why when the player was not found, until the next start', () => {
+    const recorder = new AudioRecorder()
+    recorder.start('player:a')
+    helpers[0].say({ capture: 'stopped', reason: 'notFound', message: 'Which one?' })
+    helpers[0].emit('close', 1, null)
+    expect(recorder.problem).toBe('Which one?')
+    expect(recorder.lastExit?.abnormal).toBe(true)
+    recorder.start('player:a')
+    expect(recorder.problem).toBeNull()
+  })
+
+  it('keeps a technical failure out of what the user reads', () => {
+    const recorder = new AudioRecorder()
+    recorder.start('player:a')
+    helpers[0].say({ capture: 'stopped', reason: 'failed', message: '0x88890004' })
+    expect(recorder.problem).toBeNull()
+  })
+
+  it('ignores what an earlier helper still says', () => {
+    const recorder = new AudioRecorder()
+    const onSilence = vi.fn()
+    recorder.on('silence-warning', onSilence)
+    recorder.start('player:a')
+    helpers[0].emit('close', 0, null)
+    recorder.start('player:b')
+    helpers[0].say({ capture: 'silence' })
+    helpers[0].say({ capture: 'stopped', reason: 'notFound', message: 'late' })
+    expect(onSilence).not.toHaveBeenCalled()
+    expect(recorder.problem).toBeNull()
+  })
+
+  it('asks the helper to stop with "q", as it does ffmpeg', async () => {
+    const recorder = new AudioRecorder()
+    const path = recorder.start('player:a')
+    const stopped = recorder.stop()
+    expect(helpers[0].stdin.write).toHaveBeenCalledWith('q')
+    helpers[0].emit('close', 0, null)
+    expect(await stopped).toBe(path)
+    expect(recorder.lastExit?.abnormal).toBe(false)
   })
 })

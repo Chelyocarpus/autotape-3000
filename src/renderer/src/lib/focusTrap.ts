@@ -5,8 +5,14 @@ const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 function getFocusable(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  const all = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  // Tab stops once per group of radio buttons, on the chosen one. Counting the others would make the
+  // trap miss that it is at the first or last stop, and let focus out of the dialog.
+  const chosen = new Set(all.filter(isRadio).filter((r) => r.checked).map((r) => r.name))
+  return all.filter((el) => !isRadio(el) || el.checked || !chosen.has(el.name))
 }
+
+const isRadio = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'radio'
 
 /**
  * Robustness / pitfalls guarded against:

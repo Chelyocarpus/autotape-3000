@@ -5,8 +5,8 @@
  * Every time here is in seconds after the moment the player says the new song began.
  */
 
-/** Measured with one player and one virtual cable; see docs/cut-timing-measurements.md. */
-export const DEFAULT_CUT_AFTER_RAN_OUT_SEC = 1.2
+/** Measured with one player, through a virtual cable and straight from the player; see docs/cut-timing-measurements.md. */
+export const DEFAULT_CUT_AFTER_RAN_OUT_SEC = 1.3
 export const DEFAULT_CUT_AFTER_BY_HAND_SEC = 0.25
 
 export const MIN_CUT_SEC = 0

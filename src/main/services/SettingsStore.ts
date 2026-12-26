@@ -7,6 +7,8 @@ import type { UserSettings } from '../../shared/types'
 import { DEFAULT_CUT_AFTER_BY_HAND_SEC, DEFAULT_CUT_AFTER_RAN_OUT_SEC } from '../../shared/cutCalibration'
 import { fitFormatAndBitrate } from './settingsValidation'
 import { logWarn } from './log'
+import { canCapturePlayer } from './PlayerHelper'
+import { AUTO_DEVICE_ID, PLAYER_DEVICE_ID } from '../../shared/audioDevice'
 
 export type { UserSettings } from '../../shared/types'
 
@@ -14,7 +16,7 @@ const DEFAULTS: UserSettings = {
   outputDir: join(homedir(), 'Music', 'Autotape 3000'),
   format: 'mp3',
   bitrate: 320,
-  deviceId: 'default',
+  deviceId: canCapturePlayer() ? PLAYER_DEVICE_ID : AUTO_DEVICE_ID,
   duplicateAction: 'increment',
   sessionFilter: 'auto',
   minSaveSeconds: 0,

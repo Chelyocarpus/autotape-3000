@@ -163,6 +163,8 @@ describe('sanitizeSettings', () => {
 
   it('only accepts device ids the app can list', () => {
     expect(sanitizeSettings({ ...current, deviceId: 'dshow:audio=Mic' }, current).settings.deviceId).toBe('dshow:audio=Mic')
+    expect(sanitizeSettings({ ...current, deviceId: 'player' }, current).settings.deviceId).toBe('player')
+    expect(sanitizeSettings({ ...current, deviceId: 'player:some.app' }, current).settings.deviceId).toBe('default')
     expect(sanitizeSettings({ ...current, deviceId: 'video=Camera' }, current).settings.deviceId).toBe('default')
     expect(sanitizeSettings({ ...current, deviceId: 'dshow:audio=' + 'x'.repeat(600) }, current).settings.deviceId).toBe('default')
   })

@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-12-26
+
+### Added
+
+- **Record only your music player, without a virtual cable** Pick **Music player only** as the audio device. Calls, notification sounds and other apps stay out of your songs, and you hear your music as usual. When you switch to another player, Autotape moves along. New installs on Windows 11 start with it. If you already use Autotape, your audio device stays as it is until you change it in Settings. Windows 10 still needs a virtual cable.
+
+### Changed
+
+- **A simpler setup** Setup now has two steps instead of three. The first one shows the song you are playing, so you can see that Autotape found your player before you record.
+- **A new audio device counts from the next song** The next song could still come from the old device.
+- **Cleaner cuts when a song plays to its end** Some songs still had the first moment of the next one at their end. Autotape now goes by the moment your player jumps to the new song, and new installs cut at 1.3 seconds. If you already use Autotape, it keeps your own number, but some of these songs are now cut up to half a second earlier than before. If they start with a bit of the song before, press **Reset** under **Calibrate cuts**.
+
+### Fixed
+
+- **A song joined midway no longer starts with the one before** This could happen when you paused a song and then went on with another one partway through.
+
 ## [2.7.6] - 2026-12-25
 
 ### Changed

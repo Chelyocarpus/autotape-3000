@@ -313,7 +313,8 @@ function CassetteReel({ cx, packR, isRecording, paused }: { cx: number; packR: n
   )
 }
 
-function TapeCassette({
+/** The cassette of the record button. The setup wizard shows it too, as what the music ends up on. */
+export function TapeCassette({
   isRecording,
   paused,
   elapsed,
